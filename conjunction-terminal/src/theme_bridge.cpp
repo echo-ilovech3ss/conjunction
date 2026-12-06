@@ -31,13 +31,13 @@ void ThemeBridge::initDBus()
         return;
     }
 
-    // Connect to org.conjunction.Settings SettingChanged signal
+    // Connect to org.conjunction.Settings SettingChanged signal (QDBusVariant for Qt6 (sv)!)
     bus.connect(QStringLiteral("org.conjunction.Settings"),
                 QStringLiteral("/org/conjunction/Settings"),
                 QStringLiteral("org.conjunction.Settings"),
                 QStringLiteral("SettingChanged"),
                 this,
-                SLOT(onSettingChanged(QString, QVariant)));
+                SLOT(onSettingChanged(QString, QDBusVariant)));
 
     // Fetch initial appearance setting from D-Bus if service is active
     QDBusInterface iface(QStringLiteral("org.conjunction.Settings"),
@@ -64,7 +64,7 @@ void ThemeBridge::loadFromConfigFile()
     QString configPath = QDir::homePath() + QStringLiteral("/.config/conjunction/settings.ini");
     if (QFile::exists(configPath)) {
         QSettings settings(configPath, QSettings::IniFormat);
-        QString mode = settings.value(QStringLiteral("Appearance/mode"), QStringLiteral("light")).toString();
+        QString mode = settings.value(QStringLiteral("Appearance/mode"), QStringLiteral("dark")).toString();
         if (!m_forced) {
             m_isDark = (mode == QStringLiteral("dark"));
         }
@@ -86,9 +86,10 @@ void ThemeBridge::setForcedLight(bool light)
     emit themeChanged();
 }
 
-void ThemeBridge::onSettingChanged(const QString &key, const QVariant &value)
+void ThemeBridge::onSettingChanged(const QString &key, const QDBusVariant &dbusValue)
 {
     if (m_forced) return;
+    const QVariant value = dbusValue.variant();
 
     if (key == QStringLiteral("appearance.mode")) {
         QString mode = value.toString();
@@ -145,41 +146,61 @@ QColor ThemeBridge::accentColor() const
     return m_isDark ? QColor(0x00, 0x91, 0xFF) : QColor(0x00, 0x88, 0xFF);
 }
 
+static QString cssRgba(const QColor &c)
+{
+    return QStringLiteral("rgba(%1, %2, %3, %4)")
+        .arg(c.red())
+        .arg(c.green())
+        .arg(c.blue())
+        .arg(QString::number(c.alphaF(), 'f', 3));
+}
+
 QString ThemeBridge::windowStyleSheet() const
 {
-    QString bg = backgroundColor().name();
-    QString surface = surfaceColor().name();
-    QString elevated = surfaceElevatedColor().name();
-    QString text = textPrimaryColor().name();
-    QString textSec = textSecondaryColor().name();
-    QString sep = separatorColor().name();
-    QString accent = accentColor().name();
+    // Use rgba() for translucent tokens — QColor::name() strips alpha and turns borders harsh #ffffff!
+    const QString bg = cssRgba(backgroundColor());
+    const QString surface = cssRgba(surfaceColor());
+    const QString elevated = cssRgba(surfaceElevatedColor());
+    const QString text = cssRgba(textPrimaryColor());
+    const QString textSec = cssRgba(textSecondaryColor());
+    const QString sep = cssRgba(separatorColor());
+    const QString accent = cssRgba(accentColor());
+    const QString hoverPill = m_isDark ? QStringLiteral("rgba(255, 255, 255, 0.08)")
+                                       : QStringLiteral("rgba(0, 0, 0, 0.06)");
+    const QString scrollHandle = m_isDark ? QStringLiteral("rgba(255, 255, 255, 0.24)")
+                                          : QStringLiteral("rgba(0, 0, 0, 0.24)");
+    const QString scrollHandleHover = m_isDark ? QStringLiteral("rgba(255, 255, 255, 0.42)")
+                                               : QStringLiteral("rgba(0, 0, 0, 0.40)");
 
     return QString(
         "QMainWindow { background-color: %1; color: %4; }\n"
         "QMenuBar { background-color: %2; color: %4; border-bottom: 1px solid %6; padding: 2px 8px; }\n"
-        "QMenuBar::item { background: transparent; padding: 4px 8px; border-radius: 4px; }\n"
+        "QMenuBar::item { background: transparent; padding: 4px 8px; border-radius: 6px; }\n"
         "QMenuBar::item:selected { background-color: %7; color: #FFFFFF; }\n"
-        "QMenu { background-color: %3; color: %4; border: 1px solid %6; border-radius: 6px; padding: 4px; }\n"
-        "QMenu::item { padding: 5px 20px 5px 12px; border-radius: 4px; }\n"
+        "QMenu { background-color: %3; color: %4; border: 1px solid %6; border-radius: 10px; padding: 4px; }\n"
+        "QMenu::item { padding: 5px 20px 5px 12px; border-radius: 6px; }\n"
         "QMenu::item:selected { background-color: %7; color: #FFFFFF; }\n"
         "QMenu::separator { height: 1px; background-color: %6; margin: 4px 8px; }\n"
-        "QTabWidget::pane { border: none; background-color: transparent; }\n"
-        "QTabBar { background-color: %2; border-bottom: 1px solid %6; }\n"
-        "QTabBar::tab { background-color: %2; color: %5; padding: 6px 16px; border: none; border-bottom: 2px solid transparent; min-width: 120px; font-weight: 500; }\n"
-        "QTabBar::tab:selected { background-color: %1; color: %4; border-bottom: 2px solid %7; font-weight: 600; }\n"
-        "QTabBar::tab:hover:!selected { background-color: %3; color: %4; }\n"
-        "QTabBar::close-button { subcontrol-position: right; margin: 2px; padding: 2px; }\n"
-        "QTabBar::close-button:hover { background-color: %6; border-radius: 2px; }\n"
-        "QLineEdit { background-color: %3; color: %4; border: 1px solid %6; border-radius: 6px; padding: 4px 8px; }\n"
+        "QTabWidget::pane { border: none; background-color: %1; }\n"
+        "QTabBar { background-color: %2; border-bottom: 1px solid %6; qproperty-drawBase: 0; }\n"
+        "QTabBar::tab { background-color: transparent; color: %5; padding: 6px 14px; margin: 4px 2px; border: none; border-radius: 8px; min-width: 112px; font-weight: 500; }\n"
+        "QTabBar::tab:selected { background-color: %1; color: %4; border: 1px solid %6; font-weight: 600; }\n"
+        "QTabBar::tab:hover:!selected { background-color: %8; color: %4; }\n"
+        "QTabBar::close-button { subcontrol-position: right; margin: 2px; padding: 2px; border-radius: 4px; }\n"
+        "QTabBar::close-button:hover { background-color: %8; }\n"
+        "QLineEdit { background-color: %3; color: %4; border: 1px solid %6; border-radius: 8px; padding: 4px 8px; }\n"
         "QLineEdit:focus { border: 1px solid %7; }\n"
-        "QPushButton { background-color: %2; color: %4; border: 1px solid %6; border-radius: 6px; padding: 4px 12px; font-weight: 500; }\n"
+        "QPushButton { background-color: %2; color: %4; border: 1px solid %6; border-radius: 8px; padding: 4px 12px; font-weight: 500; }\n"
         "QPushButton:hover { background-color: %3; }\n"
-        "QPushButton:pressed { background-color: %6; }\n"
-        "QToolButton { background-color: transparent; color: %4; border: none; border-radius: 4px; padding: 3px; }\n"
-        "QToolButton:hover { background-color: %6; }\n"
+        "QPushButton:pressed { background-color: %8; }\n"
+        "QToolButton { background-color: transparent; color: %4; border: none; border-radius: 6px; padding: 3px 6px; }\n"
+        "QToolButton:hover { background-color: %8; }\n"
         "QLabel { color: %4; }\n"
-    ).arg(bg, surface, elevated, text, textSec, sep, accent);
+        "QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }\n"
+        "QScrollBar::handle:vertical { background: %9; border-radius: 4px; min-height: 24px; }\n"
+        "QScrollBar::handle:vertical:hover { background: %10; }\n"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }\n"
+    ).arg(bg, surface, elevated, text, textSec, sep, accent, hoverPill, scrollHandle, scrollHandleHover);
 }
 
 } // namespace Conjunction

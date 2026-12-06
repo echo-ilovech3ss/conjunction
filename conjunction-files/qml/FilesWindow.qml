@@ -23,7 +23,7 @@ Window {
         }
         return "Files";
     }
-    color: isDarkTheme ? "#1E1E1E" : "#ECECEC"
+    color: Theme.windowBackgroundColor
 
     property int viewMode: {
         if (initialViewMode === "list") return 1;
@@ -35,8 +35,18 @@ Window {
     property bool showStatusBar: true
     property bool showInspector: viewMode === 3
 
+    function syncAppearance() {
+        Appearance.setMode(FilesTheme.isDark ? "dark" : "light");
+        Appearance.setAccent(FilesTheme.accent);
+    }
+
+    Connections {
+        target: FilesTheme
+        function onThemeChanged() { window.syncAppearance(); }
+    }
+
     Component.onCompleted: {
-        Appearance.setMode(isDarkTheme ? "dark" : "light");
+        window.syncAppearance();
         if (typeof initialRtl !== "undefined" && initialRtl) Appearance.setLayoutDirection(Qt.RightToLeft);
         if (typeof initialFontScale !== "undefined" && initialFontScale > 0) Appearance.setFontScale(initialFontScale);
         if (typeof initialStressMode !== "undefined" && initialStressMode) Appearance.setStressMode(true);

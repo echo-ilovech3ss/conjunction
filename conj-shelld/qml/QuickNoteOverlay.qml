@@ -17,6 +17,9 @@ Item {
         cornerRadius: 22
         shadowPreset: "window"
         backdropItem: root.backdropItem
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorWindowTag: "overlay"
+        compositorRegionId: "quick-note"
 
         ColumnLayout {
             anchors.fill: parent

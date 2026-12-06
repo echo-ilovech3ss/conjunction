@@ -100,6 +100,51 @@ void MenuRegistrar::onServiceUnregistered(const QString &serviceName)
     }
 }
 
+static QString cleanMnemonic(QString label)
+{
+    // Strip Qt/GTK mnemonic markers ('&File' / '_File') while preserving '&&' / '__'
+    label.replace(QLatin1String("&&"), QLatin1String("\x01"));
+    label.remove(QLatin1Char('&'));
+    label.replace(QLatin1String("\x01"), QLatin1String("&"));
+    label.replace(QLatin1String("__"), QLatin1String("\x02"));
+    label.remove(QLatin1Char('_'));
+    label.replace(QLatin1String("\x02"), QLatin1String("_"));
+    return label.trimmed();
+}
+
+static QString formatShortcut(const QVariant &shortcutVar)
+{
+    if (!shortcutVar.isValid()) return QString();
+    QStringList parts;
+    if (shortcutVar.canConvert<QDBusArgument>()) {
+        const QDBusArgument outer = shortcutVar.value<QDBusArgument>();
+        outer.beginArray();
+        if (!outer.atEnd()) {
+            outer.beginArray();
+            while (!outer.atEnd()) {
+                QString tok;
+                outer >> tok;
+                parts.append(tok);
+            }
+            outer.endArray();
+        }
+        outer.endArray();
+    } else if (shortcutVar.canConvert<QStringList>()) {
+        parts = shortcutVar.toStringList();
+    }
+    if (parts.isEmpty()) return QString();
+    QString out;
+    for (const QString &p : parts) {
+        const QString low = p.toLower();
+        if (low == "control" || low == "ctrl") out += QStringLiteral("⌃");
+        else if (low == "shift") out += QStringLiteral("⇧");
+        else if (low == "alt") out += QStringLiteral("⌥");
+        else if (low == "super" || low == "meta") out += QStringLiteral("⌘");
+        else out += p.toUpper();
+    }
+    return out;
+}
+
 static QVariantMap parseDBusMenuItem(const QDBusArgument &arg)
 {
     QVariantMap itemMap;
@@ -116,34 +161,39 @@ static QVariantMap parseDBusMenuItem(const QDBusArgument &arg)
         QDBusVariant varChild;
         arg >> varChild;
         QDBusArgument childArg = varChild.variant().value<QDBusArgument>();
-        children.append(parseDBusMenuItem(childArg));
+        QVariantMap child = parseDBusMenuItem(childArg);
+        if (child.value("visible", true).toBool()) {
+            children.append(child);
+        }
     }
     arg.endArray();
     arg.endStructure();
 
+    const QString type = props.value("type").toString();
     itemMap["id"] = id;
-    itemMap["label"] = props.value("label").toString();
+    itemMap["separator"] = (type == QLatin1String("separator"));
+    itemMap["label"] = cleanMnemonic(props.value("label").toString());
     itemMap["enabled"] = props.value("enabled", true).toBool();
     itemMap["visible"] = props.value("visible", true).toBool();
     itemMap["iconName"] = props.value("icon-name").toString();
+    itemMap["shortcut"] = formatShortcut(props.value("shortcut"));
     itemMap["children"] = children;
 
     return itemMap;
 }
 
-QVariantList MenuRegistrar::fetchLayoutForWindow(uint windowId)
+QVariantList MenuRegistrar::fetchLayout(const QString &service, const QString &objectPath)
 {
-    if (!m_registrations.contains(windowId)) {
+    if (service.isEmpty() || objectPath.isEmpty()) {
         return {};
     }
 
-    const auto &reg = m_registrations[windowId];
-    QDBusInterface dbusmenu(reg.service, reg.objectPath, "com.canonical.dbusmenu", QDBusConnection::sessionBus());
+    QDBusInterface dbusmenu(service, objectPath, "com.canonical.dbusmenu", QDBusConnection::sessionBus());
     if (!dbusmenu.isValid()) {
         return {};
     }
 
-    QDBusMessage reply = dbusmenu.call("GetLayout", 0, 2, QStringList());
+    QDBusMessage reply = dbusmenu.call(QDBus::Block, "GetLayout", 0, 2, QStringList());
     if (reply.type() == QDBusMessage::ErrorMessage) {
         return {};
     }
@@ -158,6 +208,31 @@ QVariantList MenuRegistrar::fetchLayoutForWindow(uint windowId)
     return rootItem.value("children").toList();
 }
 
+QVariantList MenuRegistrar::fetchLayoutForWindow(uint windowId)
+{
+    if (!m_registrations.contains(windowId)) {
+        return {};
+    }
+
+    const auto &reg = m_registrations[windowId];
+    return fetchLayout(reg.service, reg.objectPath);
+}
+
+bool MenuRegistrar::triggerAction(const QString &service, const QString &objectPath, int actionId)
+{
+    if (service.isEmpty() || objectPath.isEmpty()) {
+        return false;
+    }
+
+    QDBusInterface dbusmenu(service, objectPath, "com.canonical.dbusmenu", QDBusConnection::sessionBus());
+    if (!dbusmenu.isValid()) {
+        return false;
+    }
+
+    QDBusMessage reply = dbusmenu.call("Event", actionId, "clicked", QVariant::fromValue(QDBusVariant(0)), 0u);
+    return reply.type() != QDBusMessage::ErrorMessage;
+}
+
 bool MenuRegistrar::triggerAction(uint windowId, int actionId)
 {
     if (!m_registrations.contains(windowId)) {
@@ -165,11 +240,5 @@ bool MenuRegistrar::triggerAction(uint windowId, int actionId)
     }
 
     const auto &reg = m_registrations[windowId];
-    QDBusInterface dbusmenu(reg.service, reg.objectPath, "com.canonical.dbusmenu", QDBusConnection::sessionBus());
-    if (!dbusmenu.isValid()) {
-        return false;
-    }
-
-    QDBusMessage reply = dbusmenu.call("Event", actionId, "clicked", QVariant::fromValue(QDBusVariant(0)), 0u);
-    return reply.type() != QDBusMessage::ErrorMessage;
+    return triggerAction(reg.service, reg.objectPath, actionId);
 }

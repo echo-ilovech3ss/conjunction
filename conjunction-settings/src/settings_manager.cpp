@@ -7,6 +7,7 @@
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusInterface>
+#include <QDBusReply>
 #include <QDBusVariant>
 #include <QProcess>
 #include <QSet>
@@ -32,8 +33,23 @@ SettingsManager::SettingsManager(QObject *parent)
             "org.conjunction.Settings",
             "SettingChanged",
             this,
-            SLOT(onDBusSettingChanged(QString, QVariant))
+            SLOT(onDBusSettingChanged(QString, QDBusVariant))
         );
+        QDBusInterface shell(
+            QStringLiteral("org.conjunction.Settings"),
+            QStringLiteral("/org/conjunction/Settings"),
+            QStringLiteral("org.conjunction.Settings"),
+            bus);
+        if (shell.isValid()) {
+            QDBusReply<QDBusVariant> mode = shell.call(QStringLiteral("GetSetting"), QStringLiteral("appearance.mode"));
+            if (mode.isValid() && !mode.value().variant().toString().isEmpty()) {
+                m_appearanceMode = mode.value().variant().toString();
+            }
+            QDBusReply<QDBusVariant> accent = shell.call(QStringLiteral("GetSetting"), QStringLiteral("appearance.accent"));
+            if (accent.isValid() && !accent.value().variant().toString().isEmpty()) {
+                m_appearanceAccent = accent.value().variant().toString();
+            }
+        }
     }
 }
 
@@ -44,7 +60,7 @@ void SettingsManager::loadSettings()
     QString path = settingsFilePath();
     QSettings s(path, QSettings::IniFormat);
 
-    m_appearanceMode = s.value("Appearance/mode", "light").toString();
+    m_appearanceMode = s.value("Appearance/mode", "dark").toString();
     m_appearanceAccent = s.value("Appearance/accent", "blue").toString();
     m_reducedMotion = s.value("Accessibility/reducedMotion", s.value("Accessibility/reduced_motion", false)).toBool();
     m_reduceTransparency = s.value("Accessibility/reduceTransparency", false).toBool();
@@ -105,8 +121,9 @@ void SettingsManager::writeSetting(const QString &key, const QVariant &value)
     }
 }
 
-void SettingsManager::onDBusSettingChanged(const QString &key, const QVariant &value)
+void SettingsManager::onDBusSettingChanged(const QString &key, const QDBusVariant &dbusValue)
 {
+    const QVariant value = dbusValue.variant();
     if (key == "appearance.mode") {
         QString m = value.toString();
         if (m_appearanceMode != m) {
@@ -202,6 +219,12 @@ void SettingsManager::onDBusSettingChanged(const QString &key, const QVariant &v
         if (m_hotCornerBottomRight != code) {
             m_hotCornerBottomRight = code;
             Q_EMIT hotCornerBottomRightChanged();
+        }
+    } else if (key == "desktop.wallpaper") {
+        QString wp = value.toString();
+        if (m_desktopWallpaper != wp) {
+            m_desktopWallpaper = wp;
+            Q_EMIT desktopWallpaperChanged();
         }
     }
 }
@@ -453,6 +476,7 @@ QVariantList SettingsManager::pages() const
     };
 
     addPage("about", "General", "System", "help-about");
+    addPage("windows", "Windows Apps", "System", "application-x-ms-dos-executable");
     addPage("appearance", "Appearance", "Personalization", "preferences-desktop-theme");
     addPage("default-apps", "Default Apps", "Personalization", "preferences-desktop-default-applications");
     addPage("shortcuts", "Shortcuts", "Personalization", "preferences-desktop-keyboard");

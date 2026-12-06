@@ -5,6 +5,6 @@ Name=Windows Program Runner
 Comment=Open Windows programs and installers with Wine
 Exec=conj-open %f
 Icon=wine
-MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-dosexec;application/x-ms-ne-executable;application/x-msi;
+MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-dosexec;application/x-ms-ne-executable;application/x-msi;application/x-ms-shortcut;application/x-bat;application/x-msdos-program;application/x-ms-regedit;
 NoDisplay=true
 Terminal=false

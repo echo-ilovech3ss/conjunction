@@ -21,6 +21,12 @@ Item {
     width: Math.min(292 + 2 * shadowPad, parent ? parent.width - 8 : 292 + 2 * shadowPad)
     height: Math.min(ccColumn.implicitHeight + 2 * shadowPad, parent ? parent.height - 124 : ccColumn.implicitHeight + 2 * shadowPad)
 
+    transformOrigin: Item.TopRight
+    opacity: visible ? 1.0 : 0.0
+    scale: visible ? 1.0 : 0.94
+    Behavior on opacity { NumberAnimation { duration: Motion.duration(140); easing.type: Easing.OutCubic } }
+    Behavior on scale { NumberAnimation { duration: Motion.duration(160); easing.type: Easing.OutBack; easing.overshoot: 0.7 } }
+
     GlassSurface {
         id: ccPanel
         anchors.fill: parent
@@ -29,6 +35,9 @@ Item {
         cornerRadius: 30
         shadowPreset: "popover"
         backdropItem: root.backdropItem
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorWindowTag: "overlay"
+        compositorRegionId: "control-center"
     }
 
     Flickable {
@@ -55,13 +64,14 @@ Item {
                 width: 140
                 spacing: 12
 
-                // Wi-Fi 2x1 (140x64)
+                // Wi-Fi / Network 2x1 (140x64)
                 GlassSurface {
                     width: 140; height: 64
                     variant: "clear"
                     cornerRadius: 26
                     shadowPreset: "none"
                     backdropItem: root.backdropItem
+                    compositorGlass: ShellState.layerShellMode && root.backdropItem === null
 
                     RowLayout {
                         anchors.fill: parent
@@ -70,16 +80,29 @@ Item {
                         spacing: 10
                         Rectangle {
                             width: 38; height: 38; radius: 19
-                            color: ShellState.wifiEnabled ? Theme.systemBlue : (Appearance.isDark ? Qt.rgba(1,1,1,0.12) : Qt.rgba(0,0,0,0.08))
-                            Icon { anchors.centerIn: parent; name: ShellState.wifiEnabled ? "wifi" : "wifi-off"; size: 19; color: ShellState.wifiEnabled ? "#FFFFFF" : Theme.labelColor }
+                            color: (ShellState.networkType !== "offline" && (ShellState.networkType === "ethernet" || ShellState.wifiEnabled))
+                                ? Theme.systemBlue
+                                : (Appearance.isDark ? Qt.rgba(1,1,1,0.12) : Qt.rgba(0,0,0,0.08))
+                            Icon {
+                                anchors.centerIn: parent
+                                name: ShellState.networkType === "ethernet" ? "globe" : (ShellState.wifiEnabled ? "wifi" : "wifi-off")
+                                size: 19
+                                color: (ShellState.networkType !== "offline" && (ShellState.networkType === "ethernet" || ShellState.wifiEnabled)) ? "#FFFFFF" : Theme.labelColor
+                            }
                         }
                         Column {
                             Layout.fillWidth: true
-                            Text { text: "Wi-Fi"; color: Theme.labelColor; font: Typography.headline; elide: Text.ElideRight; width: 68 }
-                            Text { text: ShellState.wifiEnabled ? ShellState.wifiSsid : "Off"; color: Theme.secondaryLabelColor; font: Typography.subheadline; elide: Text.ElideRight; width: 68 }
+                            Text { text: ShellState.wifiAvailable ? "Wi-Fi" : "Network"; color: Theme.labelColor; font: Typography.headline; elide: Text.ElideRight; width: 68 }
+                            Text { text: ShellState.networkLabel; color: Theme.secondaryLabelColor; font: Typography.subheadline; elide: Text.ElideRight; width: 68 }
                         }
                     }
-                    MouseArea { anchors.fill: parent; onClicked: ShellState.toggleWifi() }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (ShellState.wifiAvailable) ShellState.toggleWifi();
+                            else ShellState.OpenSetting("network");
+                        }
+                    }
                 }
 
                 // Bluetooth 2x1 (140x64)
@@ -89,6 +112,7 @@ Item {
                     cornerRadius: 26
                     shadowPreset: "none"
                     backdropItem: root.backdropItem
+                    compositorGlass: ShellState.layerShellMode && root.backdropItem === null
 
                     RowLayout {
                         anchors.fill: parent
@@ -97,16 +121,24 @@ Item {
                         spacing: 10
                         Rectangle {
                             width: 38; height: 38; radius: 19
-                            color: ShellState.bluetoothEnabled ? Theme.systemBlue : (Appearance.isDark ? Qt.rgba(1,1,1,0.12) : Qt.rgba(0,0,0,0.08))
-                            Icon { anchors.centerIn: parent; name: ShellState.bluetoothEnabled ? "bluetooth" : "bluetooth-disabled"; size: 19; color: ShellState.bluetoothEnabled ? "#FFFFFF" : Theme.labelColor }
+                            color: (ShellState.bluetoothAvailable && ShellState.bluetoothEnabled)
+                                ? Theme.systemBlue
+                                : (Appearance.isDark ? Qt.rgba(1,1,1,0.12) : Qt.rgba(0,0,0,0.08))
+                            Icon { anchors.centerIn: parent; name: (ShellState.bluetoothAvailable && ShellState.bluetoothEnabled) ? "bluetooth" : "bluetooth-disabled"; size: 19; color: (ShellState.bluetoothAvailable && ShellState.bluetoothEnabled) ? "#FFFFFF" : Theme.labelColor }
                         }
                         Column {
                             Layout.fillWidth: true
                             Text { text: "Bluetooth"; color: Theme.labelColor; font: Typography.headline; elide: Text.ElideRight; width: 68 }
-                            Text { text: ShellState.bluetoothEnabled ? "On" : "Off"; color: Theme.secondaryLabelColor; font: Typography.subheadline; elide: Text.ElideRight; width: 68 }
+                            Text { text: !ShellState.bluetoothAvailable ? "Unavailable" : (ShellState.bluetoothEnabled ? "On" : "Off"); color: Theme.secondaryLabelColor; font: Typography.subheadline; elide: Text.ElideRight; width: 68 }
                         }
                     }
-                    MouseArea { anchors.fill: parent; onClicked: ShellState.toggleBluetooth() }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (ShellState.bluetoothAvailable) ShellState.toggleBluetooth();
+                            else ShellState.OpenSetting("bluetooth");
+                        }
+                    }
                 }
 
                 // Nearby Share 2x1 (140x64)
@@ -116,6 +148,7 @@ Item {
                     cornerRadius: 26
                     shadowPreset: "none"
                     backdropItem: root.backdropItem
+                    compositorGlass: ShellState.layerShellMode && root.backdropItem === null
 
                     RowLayout {
                         anchors.fill: parent
@@ -142,27 +175,37 @@ Item {
                 width: 140
                 spacing: 12
 
-                // 2x2 Media Transport (140x140, cr=26)
+                // 2x2 Media Transport (140x140, cr=26, real MPRIS2)
                 GlassSurface {
                     width: 140; height: 140
                     variant: "clear"
                     cornerRadius: 26
                     shadowPreset: "none"
                     backdropItem: root.backdropItem
+                    compositorGlass: ShellState.layerShellMode && root.backdropItem === null
 
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 14
-                        spacing: 8
+                        spacing: 6
                         Rectangle {
                             width: 40; height: 40; radius: 10
-                            color: Appearance.isDark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.08)
-                            Icon { anchors.centerIn: parent; name: "sound"; size: 20; color: Theme.secondaryLabelColor }
+                            color: ShellState.mediaAvailable ? Theme.systemBlue : (Appearance.isDark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.08))
+                            Icon { anchors.centerIn: parent; name: "sound"; size: 20; color: ShellState.mediaAvailable ? "#FFFFFF" : Theme.secondaryLabelColor }
                         }
                         Text {
-                            text: "Not Playing"
+                            text: ShellState.mediaAvailable ? ShellState.mediaTitle : "Not Playing"
                             color: Theme.labelColor
                             font: Typography.headline
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            visible: ShellState.mediaAvailable && ShellState.mediaArtist !== ""
+                            text: ShellState.mediaArtist
+                            color: Theme.secondaryLabelColor
+                            font: Typography.caption1
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             elide: Text.ElideRight
@@ -170,11 +213,23 @@ Item {
                         Item { Layout.fillHeight: true }
                         RowLayout {
                             Layout.fillWidth: true
-                            Icon { name: "prev"; size: 22; color: Theme.secondaryLabelColor }
+                            Item {
+                                width: 28; height: 28
+                                Icon { anchors.centerIn: parent; name: "prev"; size: 20; color: ShellState.mediaAvailable ? Theme.labelColor : Theme.secondaryLabelColor }
+                                MouseArea { anchors.fill: parent; enabled: ShellState.mediaAvailable; onClicked: ShellState.mediaPrevious() }
+                            }
                             Item { Layout.fillWidth: true }
-                            Icon { name: "play"; size: 26; color: Theme.labelColor }
+                            Item {
+                                width: 32; height: 32
+                                Icon { anchors.centerIn: parent; name: ShellState.mediaPlaying ? "pause" : "play"; size: 24; color: Theme.labelColor }
+                                MouseArea { anchors.fill: parent; enabled: ShellState.mediaAvailable; onClicked: ShellState.mediaPlayPause() }
+                            }
                             Item { Layout.fillWidth: true }
-                            Icon { name: "next"; size: 22; color: Theme.secondaryLabelColor }
+                            Item {
+                                width: 28; height: 28
+                                Icon { anchors.centerIn: parent; name: "next"; size: 20; color: ShellState.mediaAvailable ? Theme.labelColor : Theme.secondaryLabelColor }
+                                MouseArea { anchors.fill: parent; enabled: ShellState.mediaAvailable; onClicked: ShellState.mediaNext() }
+                            }
                         }
                     }
                 }
@@ -190,6 +245,7 @@ Item {
                         cornerRadius: 32
                         shadowPreset: "none"
                         backdropItem: root.backdropItem
+                        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
                         tintColor: ShellState.stageManagerEnabled ? Qt.rgba(0, 0.533, 1.0, 0.45) : Qt.rgba(0, 0, 0, 0)
                         Icon { anchors.centerIn: parent; name: "stage"; size: 24; color: Theme.labelColor }
                         MouseArea { anchors.fill: parent; onClicked: ShellState.toggleStageManager() }
@@ -201,6 +257,7 @@ Item {
                         cornerRadius: 32
                         shadowPreset: "none"
                         backdropItem: root.backdropItem
+                        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
                         Icon { anchors.centerIn: parent; name: "mirror"; size: 24; color: Theme.labelColor }
                         MouseArea { anchors.fill: parent; onClicked: ShellState.toggleOverview() }
                     }
@@ -223,6 +280,7 @@ Item {
                     cornerRadius: 32
                     shadowPreset: "none"
                     backdropItem: root.backdropItem
+                    compositorGlass: ShellState.layerShellMode && root.backdropItem === null
                 }
                 Rectangle {
                     anchors.fill: parent
@@ -246,6 +304,7 @@ Item {
                 cornerRadius: 32
                 shadowPreset: "none"
                 backdropItem: root.backdropItem
+                compositorGlass: ShellState.layerShellMode && root.backdropItem === null
                 tintColor: ShellState.nightShiftEnabled ? Qt.rgba(1.0, 0.55, 0.16, 0.45) : Qt.rgba(0, 0, 0, 0)
                 Icon { anchors.centerIn: parent; name: "brightness"; size: 24; color: Theme.labelColor }
                 MouseArea { anchors.fill: parent; onClicked: ShellState.toggleNightShift() }
@@ -258,6 +317,7 @@ Item {
                 cornerRadius: 26
                 shadowPreset: "none"
                 backdropItem: root.backdropItem
+                compositorGlass: ShellState.layerShellMode && root.backdropItem === null
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 12
@@ -281,13 +341,15 @@ Item {
             }
         }
 
-        // ---- Row 5: Display Brightness 4x1 (292x64, 6pt white track + 20x20 thumb) ----
+        // ---- Row 5: Display Brightness 4x1 (292x64, honest availability) ----
         GlassSurface {
             width: 292; height: 64
             variant: "clear"
             cornerRadius: 26
             shadowPreset: "none"
             backdropItem: root.backdropItem
+            compositorGlass: ShellState.layerShellMode && root.backdropItem === null
+            opacity: ShellState.brightnessAvailable ? 1.0 : 0.72
 
             ColumnLayout {
                 anchors.fill: parent
@@ -296,7 +358,11 @@ Item {
                 anchors.topMargin: 10
                 anchors.bottomMargin: 10
                 spacing: 4
-                Text { text: "Display"; color: Theme.labelColor; font: Typography.headline }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text { text: "Display"; color: Theme.labelColor; font: Typography.headline; Layout.fillWidth: true }
+                    Text { visible: !ShellState.brightnessAvailable; text: "External"; color: Theme.secondaryLabelColor; font: Typography.caption2 }
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
@@ -324,8 +390,8 @@ Item {
                         }
                         MouseArea {
                             anchors.fill: parent
-                            onPressed: (m) => ShellState.brightness = Math.round(Math.max(0, Math.min(1, m.x / width)) * 100)
-                            onPositionChanged: (m) => { if (pressed) ShellState.brightness = Math.round(Math.max(0, Math.min(1, m.x / width)) * 100) }
+                            onPressed: (m) => ShellState.brightness = Math.round(Math.max(5, Math.min(100, (m.x / width) * 100)))
+                            onPositionChanged: (m) => { if (pressed) ShellState.brightness = Math.round(Math.max(5, Math.min(100, (m.x / width) * 100))) }
                         }
                     }
                     Icon { name: "sun"; size: 17; color: Theme.labelColor }
@@ -333,13 +399,14 @@ Item {
             }
         }
 
-        // ---- Row 6: Sound Volume 4x1 (292x64, 6pt white track + 20x20 thumb + trailing 36pt output btn) ----
+        // ---- Row 6: Sound Volume 4x1 (292x64, real PipeWire wpctl) ----
         GlassSurface {
             width: 292; height: 64
             variant: "clear"
             cornerRadius: 26
             shadowPreset: "none"
             backdropItem: root.backdropItem
+            compositorGlass: ShellState.layerShellMode && root.backdropItem === null
 
             RowLayout {
                 anchors.fill: parent
@@ -349,11 +416,19 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 4
-                    Text { Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight; text: "Sound"; color: Theme.labelColor; font: Typography.headline }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight; text: "Sound"; color: Theme.labelColor; font: Typography.headline }
+                        Text { text: ShellState.muted ? "Muted" : (ShellState.volume + "%"); color: Theme.secondaryLabelColor; font: Typography.caption2 }
+                    }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
-                        Icon { name: ShellState.volume === 0 ? "volume-mute" : "volume"; size: 15; color: Theme.secondaryLabelColor }
+                        Item {
+                            width: 18; height: 18
+                            Icon { anchors.centerIn: parent; name: (ShellState.muted || ShellState.volume === 0) ? "volume-mute" : "volume"; size: 15; color: Theme.secondaryLabelColor }
+                            MouseArea { anchors.fill: parent; onClicked: ShellState.toggleMute() }
+                        }
                         Item {
                             Layout.fillWidth: true
                             height: 20
@@ -362,7 +437,7 @@ Item {
                                 width: parent.width; height: 6; radius: 3
                                 color: Appearance.isDark ? Qt.rgba(1,1,1,0.20) : Qt.rgba(0,0,0,0.14)
                                 Rectangle {
-                                    width: Math.max(6, (ShellState.volume / 100.0) * parent.width)
+                                    width: Math.max(6, ((ShellState.muted ? 0 : ShellState.volume) / 100.0) * parent.width)
                                     height: parent.height; radius: 3
                                     color: "#FFFFFF"
                                 }
@@ -372,7 +447,7 @@ Item {
                                 color: "#FFFFFF"
                                 border.width: 0.75; border.color: Qt.rgba(0,0,0,0.18)
                                 anchors.verticalCenter: parent.verticalCenter
-                                x: Math.max(0, Math.min(parent.width - width, (ShellState.volume / 100.0) * (parent.width - width)))
+                                x: Math.max(0, Math.min(parent.width - width, ((ShellState.muted ? 0 : ShellState.volume) / 100.0) * (parent.width - width)))
                             }
                             MouseArea {
                                 anchors.fill: parent
@@ -389,6 +464,7 @@ Item {
                     cornerRadius: 18
                     shadowPreset: "none"
                     backdropItem: root.backdropItem
+                    compositorGlass: ShellState.layerShellMode && root.backdropItem === null
                     Icon { anchors.centerIn: parent; name: "sound"; size: 18; color: Theme.labelColor }
                     MouseArea { anchors.fill: parent; onClicked: ShellState.OpenSetting("sound") }
                 }
@@ -407,6 +483,7 @@ Item {
                 cornerRadius: height * 0.5
                 shadowPreset: "none"
                 backdropItem: root.backdropItem
+                compositorGlass: ShellState.layerShellMode && root.backdropItem === null
                 Text {
                     id: ccEditText
                     anchors.centerIn: parent
@@ -417,7 +494,7 @@ Item {
                     elide: Text.ElideRight
                     horizontalAlignment: Text.AlignHCenter
                 }
-                MouseArea { anchors.fill: parent; onClicked: ShellState.OpenSetting("controlcenter") }
+                MouseArea { anchors.fill: parent; onClicked: { ShellState.controlCenterVisible = false; ShellState.OpenSetting("dock"); } }
             }
         }
         }

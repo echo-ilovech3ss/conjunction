@@ -12,12 +12,20 @@ Item {
     height: Math.max(138, 108 + Math.ceil(Typography.subheadlineBold.pixelSize * 1.6))
     clip: true
 
+    opacity: visible ? 1.0 : 0.0
+    scale: visible ? 1.0 : 0.96
+    Behavior on opacity { NumberAnimation { duration: Motion.duration(120); easing.type: Easing.OutCubic } }
+    Behavior on scale { NumberAnimation { duration: Motion.duration(130); easing.type: Easing.OutCubic } }
+
     GlassSurface {
         anchors.fill: parent
         variant: "clear"
         cornerRadius: 26
         shadowPreset: "window"
         backdropItem: root.backdropItem
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorWindowTag: "overlay"
+        compositorRegionId: "app-switcher"
 
         Flickable {
             anchors.fill: parent
@@ -53,26 +61,12 @@ Item {
                             border.color: Theme.systemBlue
                         }
 
-                        // 72 pt app icon tile
-                        Rectangle {
+                        // 72 pt full-color AppIcon tile
+                        AppIcon {
                             anchors.centerIn: parent
-                            width: 72; height: 72; radius: 16
-                            color: modelData.id === "org.conjunction.files" ? "#1E88E5"
-                                : modelData.id === "org.conjunction.terminal" ? "#26282C"
-                                : modelData.id === "org.conjunction.settings" ? "#6E737D"
-                                : Theme.systemBlue
-                            Image {
-                                id: hudThemeImg
-                                anchors.centerIn: parent
-                                width: 42; height: 42
-                                sourceSize: Qt.size(84, 84)
-                                fillMode: Image.PreserveAspectFit
-                                smooth: true
-                                source: (modelData.icon && modelData.icon !== "" && Icons.getMaterialGlyph(modelData.icon) === "" && Icons.getPath(modelData.icon) === "")
-                                    ? ("image://icon/" + encodeURIComponent(modelData.icon)) : ""
-                                visible: status === Image.Ready
-                            }
-                            Icon { visible: !hudThemeImg.visible; anchors.centerIn: parent; name: modelData.icon || "applications"; size: 38; color: "#FFFFFF" }
+                            width: 72; height: 72
+                            appId: modelData.id || ""
+                            iconName: modelData.icon || ""
                         }
 
                         MouseArea {

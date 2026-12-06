@@ -149,6 +149,22 @@ void WindowManager::WindowMinimizedChanged(const QString &internalId, const QStr
     Q_EMIT windowListChanged();
 }
 
+void WindowManager::WindowAppMenuChanged(const QString &internalId, const QString &serviceName, const QString &objectPath)
+{
+    if (!m_windows.contains(internalId)) {
+        return;
+    }
+    auto &entry = m_windows[internalId];
+    if (entry.menuService == serviceName && entry.menuObjectPath == objectPath) {
+        return;
+    }
+    entry.menuService = serviceName;
+    entry.menuObjectPath = objectPath;
+    if (m_activeWindowId == internalId) {
+        Q_EMIT activeWindowChanged(internalId);
+    }
+}
+
 void WindowManager::activateWindow(const QString &internalId)
 {
     sendBridgeCommand(QStringLiteral("activate"), internalId);

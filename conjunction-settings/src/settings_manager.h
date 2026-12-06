@@ -6,6 +6,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QSettings>
+#include <QDBusVariant>
 
 class SettingsManager : public QObject {
     Q_OBJECT
@@ -151,14 +152,14 @@ Q_SIGNALS:
     void searchResultsChanged();
 
 private Q_SLOTS:
-    void onDBusSettingChanged(const QString &key, const QVariant &value);
+    void onDBusSettingChanged(const QString &key, const QDBusVariant &value);
 
 private:
     void loadSettings();
     void writeSetting(const QString &key, const QVariant &value);
     void performSearch(const QString &query);
 
-    QString m_appearanceMode = "light";
+    QString m_appearanceMode = "dark";
     QString m_appearanceAccent = "blue";
     int m_dockSize = 54;
     bool m_dockMagnification = true;

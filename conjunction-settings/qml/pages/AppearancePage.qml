@@ -114,7 +114,9 @@ ScrollView {
                     spacing: 8
                     Repeater {
                         model: [
+                            { "id": "amber",    "hex": "#E08E2B" },
                             { "id": "blue",     "hex": "#007AFF" },
+                            { "id": "teal",     "hex": "#00C3D0" },
                             { "id": "purple",   "hex": "#CB30E0" },
                             { "id": "pink",     "hex": "#FF2D55" },
                             { "id": "orange",   "hex": "#FF8D28" },

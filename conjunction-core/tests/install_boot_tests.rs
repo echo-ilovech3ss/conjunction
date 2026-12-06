@@ -15,11 +15,15 @@ fn test_os_release_identity() {
     let os = OsRelease::parse(&content);
 
     assert_eq!(os.name, "Conjunction");
-    assert_eq!(os.pretty_name, "Conjunction Linux 45");
+    assert_eq!(os.pretty_name, "Conjunction OS 45");
     assert_eq!(os.id, "conjunction");
     assert_eq!(os.id_like, "fedora");
     assert_eq!(os.raw.get("VERSION_ID").map(String::as_str), Some("45"));
     assert_eq!(os.raw.get("LOGO").map(String::as_str), Some("conjunction"));
+    assert_eq!(
+        os.raw.get("VENDOR_NAME").map(String::as_str),
+        Some("Shreyas (@echo-ilovech3ss)")
+    );
     assert_eq!(
         os.raw.get("VARIANT_ID").map(String::as_str),
         Some("conjunction")
@@ -47,6 +51,8 @@ fn test_fedora_bootc_containerfiles_present() {
     assert!(cf.contains("conj-bundle"));
     assert!(cf.contains("conj-appctl"));
     assert!(cf.contains("conj-sysd"));
+    assert!(cf.contains("conjunction-setup"));
+    assert!(cf.contains("conj-reboot-windows"));
     assert!(cf.contains("kwin"));
     assert!(cf.contains("plasma/look-and-feel"));
     assert!(cf.contains("data/dolphin-plugin"));
@@ -99,6 +105,9 @@ fn test_fedora_overlays_and_bundle_integration() {
         "data/mime/packages/conjunction-bundles.xml",
         "data/polkit-1/rules.d/50-conjunction-cdmg.rules",
         "data/dolphin-plugin/CMakeLists.txt",
+        "data/applications/conjunction-setup.desktop",
+        "scripts/dual-boot/conj-reboot-windows.sh",
+        "scripts/dual-boot/sync-bt-keys-from-windows.py",
         "engine.py",
         "cli.py",
     ] {

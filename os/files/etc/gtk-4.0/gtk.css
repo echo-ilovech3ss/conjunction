@@ -1,0 +1,38 @@
+/* Conjunction OS — Adaptive GTK4 / Libadwaita Traffic Lights & Accent Tokens (SPEC §2.8 & §4.6) */
+windowcontrols button.close,
+windowcontrols button.minimize,
+windowcontrols button.maximize {
+    min-width: 14px;
+    min-height: 14px;
+    padding: 0;
+    margin: 0 4px;
+    border-radius: 9999px;
+    border: 1px solid rgba(0, 0, 0, 0.18);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30);
+    color: transparent;
+    background-image: none;
+    transition: background-color 100ms ease, color 100ms ease;
+}
+
+windowcontrols button.close { background-color: #E2685B; }
+windowcontrols button.minimize { background-color: #F4C32C; }
+windowcontrols button.maximize { background-color: #62BD2E; }
+
+window:backdrop windowcontrols button.close,
+window:backdrop windowcontrols button.minimize,
+window:backdrop windowcontrols button.maximize {
+    background-color: rgba(128, 128, 134, 0.45);
+    border-color: rgba(0, 0, 0, 0.10);
+    box-shadow: none;
+}
+
+windowcontrols:hover button.close { background-color: #E2685B; color: rgba(0, 0, 0, 0.65); }
+windowcontrols:hover button.minimize { background-color: #F4C32C; color: rgba(0, 0, 0, 0.65); }
+windowcontrols:hover button.maximize { background-color: #62BD2E; color: rgba(0, 85, 0, 0.85); }
+
+:root {
+    --accent-bg-color: #007AFF;
+    --accent-fg-color: #FFFFFF;
+    --accent-color: #0088FF;
+    --destructive-bg-color: #FF383C;
+}

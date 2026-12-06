@@ -347,7 +347,7 @@ bool GlassDecoration::init()
         QStringLiteral("org.conjunction.Settings"),
         QStringLiteral("SettingChanged"),
         this,
-        SLOT(onShellSettingChanged(QString, QVariant)));
+        SLOT(onShellSettingChanged(QString, QDBusVariant)));
 
     updateLayout();
     updateShadow();
@@ -359,7 +359,7 @@ void GlassDecoration::reloadAppearance()
     const QString iniPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
                             + QStringLiteral("/conjunction/settings.ini");
     QSettings qs(iniPath, QSettings::IniFormat);
-    const QString mode = qs.value(QStringLiteral("Appearance/mode"), QStringLiteral("light")).toString();
+    const QString mode = qs.value(QStringLiteral("Appearance/mode"), QStringLiteral("dark")).toString();
     m_darkMode = (mode == QStringLiteral("dark"));
     m_reduceTransparency = qs.value(QStringLiteral("Accessibility/reduceTransparency"), false).toBool();
     m_increaseContrast = qs.value(QStringLiteral("Accessibility/increaseContrast"), false).toBool();
@@ -391,8 +391,9 @@ void GlassDecoration::reloadAppearance()
     update();
 }
 
-void GlassDecoration::onShellSettingChanged(const QString &key, const QVariant &value)
+void GlassDecoration::onShellSettingChanged(const QString &key, const QDBusVariant &dbusValue)
 {
+    const QVariant value = dbusValue.variant();
     if (key == QStringLiteral("appearance.mode") || key == QStringLiteral("Appearance/mode")) {
         m_darkMode = (value.toString() == QStringLiteral("dark"));
     } else if (key == QStringLiteral("accessibility.reduceTransparency") || key == QStringLiteral("Accessibility/reduceTransparency")) {
@@ -505,13 +506,14 @@ void GlassDecoration::paint(QPainter *painter, const QRectF &repaintArea)
     }() : buildContinuousTopTitlebarPath(m_titleBarRect, 16.0);
 
     // Translucent Liquid Glass header tint (or Reduce Transparency chrome #ECECEC/#282828)
+    // Lower alpha lets KWin LiquidGlassEffect refracted backdrop shine clearly through the titlebar.
     QColor bg;
     if (m_reduceTransparency) {
         bg = m_darkMode ? QColor(0x28, 0x28, 0x28) : QColor(0xEC, 0xEC, 0xEC);
     } else if (m_darkMode) {
-        bg = win->isActive() ? QColor(34, 34, 38, 175) : QColor(28, 28, 32, 195);
+        bg = win->isActive() ? QColor(30, 32, 38, 140) : QColor(26, 28, 34, 168);
     } else {
-        bg = win->isActive() ? QColor(246, 247, 250, 178) : QColor(238, 238, 240, 200);
+        bg = win->isActive() ? QColor(246, 247, 250, 148) : QColor(238, 238, 240, 176);
     }
 
     painter->setClipPath(barPath);

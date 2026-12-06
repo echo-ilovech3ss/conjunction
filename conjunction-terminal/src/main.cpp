@@ -32,7 +32,7 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName(QStringLiteral("conjunction-terminal"));
     QApplication::setApplicationDisplayName(QStringLiteral("Terminal"));
     QApplication::setOrganizationName(QStringLiteral("Conjunction"));
-    QApplication::setDesktopFileName(QStringLiteral("conjunction-terminal"));
+    QApplication::setDesktopFileName(QStringLiteral("org.conjunction.terminal"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Conjunction Terminal - Modern Desktop Terminal Host"));

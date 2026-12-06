@@ -175,6 +175,18 @@ enum Commands {
         #[arg(long, help = "Optional icon file (.png or .svg)")]
         icon: Option<PathBuf>,
     },
+
+    #[command(about = "One-command wrap a Windows .exe into ~/Applications/<Name>.app with auto-extracted PE icon")]
+    PackWindows {
+        #[arg(help = "Path to Windows .exe file")]
+        exe: PathBuf,
+        #[arg(long, help = "Display name (defaults to executable filename)")]
+        name: Option<String>,
+        #[arg(long, help = "Use an isolated Wine prefix inside the bundle")]
+        isolated: bool,
+        #[arg(long, help = "Optional output directory (defaults to ~/Applications)")]
+        output_dir: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -472,6 +484,22 @@ fn main() -> ExitCode {
             init_prefix,
             icon,
         } => wrap_exe_cmd(&exe, &output, &id, &name, &version, prefix_dir.as_deref(), init_prefix, icon.as_deref()),
+
+        Commands::PackWindows {
+            exe,
+            name,
+            isolated,
+            output_dir,
+        } => match conjunction_core::pack_windows_app_bundle(&exe, name.as_deref(), isolated, output_dir.as_deref()) {
+            Ok(app_dir) => {
+                println!("Created Windows app bundle: {}", app_dir.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 

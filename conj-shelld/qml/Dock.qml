@@ -28,6 +28,48 @@ Item {
     property string hoveredTitle: ""
     property real hoveredCenterX: 0
 
+    // Right-click Dock context menu (macOS behavior: Open, Keep/Remove, Hide, Quit, Empty Trash)
+    property bool contextMenuOpen: false
+    property real contextMenuX: 0
+    property string contextMenuAppId: ""
+    property var contextMenuEntries: []
+
+    function closeContextMenu() {
+        contextMenuOpen = false;
+        contextMenuAppId = "";
+        contextMenuEntries = [];
+    }
+
+    function openAppContextMenu(item, xCenter) {
+        contextMenuAppId = item.id;
+        contextMenuX = xCenter;
+        var entries = [];
+        entries.push({ "label": item.running ? "Show Windows" : "Open", "action": "open" });
+        if (item.pinned) {
+            entries.push({ "label": "Remove from Dock", "action": "unpin" });
+        } else {
+            entries.push({ "label": "Keep in Dock", "action": "pin" });
+        }
+        if (item.running) {
+            entries.push({ "separator": true });
+            entries.push({ "label": "Hide", "action": "hide" });
+            entries.push({ "label": "Quit", "action": "quit" });
+        }
+        contextMenuEntries = entries;
+        contextMenuOpen = true;
+    }
+
+    function openTrashContextMenu(xCenter) {
+        contextMenuAppId = "trash";
+        contextMenuX = xCenter;
+        contextMenuEntries = [
+            { "label": "Open Trash", "action": "openTrash" },
+            { "separator": true },
+            { "label": "Empty Trash...", "action": "emptyTrash", "enabled": ShellState.trashFull }
+        ];
+        contextMenuOpen = true;
+    }
+
     // Cosine bell magnification factor w(d) = 0.5*(1 + cos(pi * d / R))
     function computeMagScale(centerXInCapsule) {
         if (!ShellState.dockMagnification || !root.pointerInside) return 1.0;
@@ -36,6 +78,13 @@ Item {
         if (dist >= root.magRadius) return 1.0;
         var w = 0.5 * (1.0 + Math.cos(Math.PI * dist / root.magRadius));
         return 1.0 + (root.maxScale - 1.0) * w;
+    }
+
+    // Smooth auto-hide offset when dockAutoHide is enabled
+    readonly property bool dockHidden: ShellState.dockAutoHide && !pointerInside && !contextMenuOpen && !dragging
+    transform: Translate {
+        y: root.dockHidden ? (root.capsuleHeight + 12) : 0
+        Behavior on y { NumberAnimation { duration: Motion.duration(220); easing.type: Easing.OutCubic } }
     }
 
     readonly property var pinnedItems: (ShellState.dockItems || []).filter(function (i) { return i.section !== "recent"; })
@@ -79,13 +128,33 @@ Item {
         Item {
             id: appSlot
             readonly property string appId: modelData.id
-            width: root.baseTileSize
+            readonly property real baseW: root.baseTileSize
+            readonly property real targetScale: root.dragging ? 1.0 : root.computeMagScale(x + baseW * 0.5 + 12)
+            // Smooth neighbor push during magnification (macOS Dock parabolic spread)
+            width: Math.round(baseW * (1.0 + (targetScale - 1.0) * 0.55))
+            Behavior on width { NumberAnimation { duration: Appearance.reducedMotion ? 70 : 110; easing.type: Easing.OutCubic } }
             height: root.baseTileSize + 14
             readonly property real cx: x + width * 0.5
-            readonly property real targetScale: root.dragging ? 1.0 : root.computeMagScale(cx + 12)
             property real bounceY: 0
             opacity: root.dragAppId === appId ? 0.25 : 1.0
             Behavior on opacity { NumberAnimation { duration: 120 } }
+
+            // Report exact screen-space dock icon rect to KWin MotionEffect for authentic Genie minimize
+            function syncDockRects() {
+                if (!ShellState.layerShellMode || !modelData.windowIds || modelData.windowIds.length === 0) return;
+                var pt = appSlot.mapToItem(null, 0, 0);
+                var winX = (Screen.width - Math.max(480, root.width)) * 0.5 + pt.x;
+                var winY = Screen.height - root.height + pt.y;
+                for (var i = 0; i < modelData.windowIds.length; ++i) {
+                    ShellState.reportWindowDockRect(modelData.windowIds[i], winX, winY, appSlot.width, appSlot.height);
+                }
+            }
+            onXChanged: syncDockRects()
+            Component.onCompleted: Qt.callLater(syncDockRects)
+            Connections {
+                target: ShellState
+                function onDockItemsChanged() { appSlot.syncDockRects(); }
+            }
 
             // SPEC §4.2 Launch Bounce: 680 ms keyframes 0 -> -22 -> 0 -> -10 -> 0 -> -3 -> 0 pt
             SequentialAnimation {
@@ -129,15 +198,20 @@ Item {
             MouseArea {
                 anchors.fill: parent
                 hoverEnabled: true
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
                 property point pressPos
                 property bool movedFar: false
                 onEntered: {
                     root.hoveredTitle = modelData.name || modelData.id;
                     root.hoveredCenterX = appSlot.cx + 12;
                 }
-                onPressed: (m) => { pressPos = Qt.point(m.x, m.y); movedFar = false; }
+                onPressed: (m) => {
+                    if (m.button === Qt.RightButton) return;
+                    pressPos = Qt.point(m.x, m.y);
+                    movedFar = false;
+                }
                 onPositionChanged: (m) => {
-                    if (!pressed) return;
+                    if (!pressed || (m.buttons & Qt.RightButton)) return;
                     if (!movedFar && Math.abs(m.x - pressPos.x) + Math.abs(m.y - pressPos.y) > 10) {
                         movedFar = true;
                         root.dragFromPinned = modelData.section !== "recent";
@@ -147,8 +221,13 @@ Item {
                 }
                 onReleased: { if (movedFar) root.finishDrag(); }
                 onCanceled: root.dragAppId = ""
-                onClicked: {
+                onClicked: (m) => {
+                    if (m.button === Qt.RightButton) {
+                        root.openAppContextMenu(modelData, capsule.x + appSlot.cx + 12);
+                        return;
+                    }
                     if (movedFar) return;
+                    root.closeContextMenu();
                     if (!modelData.running && !Appearance.reducedMotion) {
                         bounceAnim.restart();
                     }
@@ -180,7 +259,7 @@ Item {
     // Floating 26 pt Clear Glass tooltip 8 pt above magnified icon (SPEC §4.2)
     GlassSurface {
         id: tooltipPill
-        visible: (root.pointerInside && root.hoveredTitle !== "" && !root.dragging) || (root.dragOutside && root.dragFromPinned)
+        visible: !root.contextMenuOpen && ((root.pointerInside && root.hoveredTitle !== "" && !root.dragging) || (root.dragOutside && root.dragFromPinned))
         x: Math.max(8, Math.min(root.width - width - 8, capsule.x + root.hoveredCenterX - width * 0.5))
         y: capsule.y - (root.baseTileSize * (root.maxScale - 1.0)) - height - 8
         width: Math.min(tipText.implicitWidth + 24, root.width - 16)
@@ -189,6 +268,9 @@ Item {
         cornerRadius: 13
         shadowPreset: "pill"
         backdropItem: root.backdropItem
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && visible
+        compositorWindowTag: "dock"
+        compositorRegionId: "dock-tooltip"
         z: 20
 
         Text {
@@ -203,6 +285,86 @@ Item {
         }
     }
 
+    // Floating Right-Click Context Menu above Dock icon
+    GlassSurface {
+        id: dockCtxMenu
+        visible: root.contextMenuOpen && root.contextMenuEntries.length > 0
+        width: 196
+        height: ctxCol.implicitHeight + 12
+        x: Math.max(8, Math.min(root.width - width - 8, root.contextMenuX - width * 0.5))
+        y: capsule.y - height - 10
+        variant: "regular"
+        cornerRadius: Geometry.radiusMenu
+        shadowPreset: "popover"
+        backdropItem: root.backdropItem
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && visible
+        compositorWindowTag: "dock"
+        compositorRegionId: "dock-ctxmenu"
+        opacity: visible ? 1.0 : 0.0
+        Behavior on opacity { NumberAnimation { duration: Motion.duration(70); easing.type: Easing.OutCubic } }
+        z: 50
+
+        Column {
+            id: ctxCol
+            anchors.fill: parent
+            anchors.margins: 6
+            spacing: 1
+            Repeater {
+                model: root.contextMenuEntries
+                delegate: Item {
+                    width: ctxCol.width
+                    height: modelData.separator ? 9 : 24
+                    Rectangle {
+                        visible: !!modelData.separator
+                        anchors.centerIn: parent
+                        width: parent.width - 16
+                        height: 1
+                        color: Theme.menuSeparatorColor
+                    }
+                    Rectangle {
+                        visible: !modelData.separator
+                        anchors.fill: parent
+                        radius: 8
+                        color: ctxMouse.containsMouse && (modelData.enabled !== false) ? Theme.systemBlue : "transparent"
+                    }
+                    Text {
+                        visible: !modelData.separator
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        text: modelData.label || ""
+                        color: ctxMouse.containsMouse && (modelData.enabled !== false)
+                            ? "#FFFFFF"
+                            : (modelData.enabled === false ? Theme.tertiaryLabelColor : Theme.labelColor)
+                        font: Typography.body
+                        elide: Text.ElideRight
+                    }
+                    MouseArea {
+                        id: ctxMouse
+                        visible: !modelData.separator
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: {
+                            if (modelData.enabled === false) return;
+                            var act = modelData.action || "";
+                            var target = root.contextMenuAppId;
+                            if (act === "open") ShellState.focusApp(target);
+                            else if (act === "pin") ShellState.pinApp(target);
+                            else if (act === "unpin") ShellState.unpinApp(target);
+                            else if (act === "hide") ShellState.hideApp(target);
+                            else if (act === "quit") ShellState.quitApp(target);
+                            else if (act === "openTrash") ShellState.openTrash();
+                            else if (act === "emptyTrash") ShellState.emptyTrash();
+                            root.closeContextMenu();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     GlassSurface {
         id: capsule
         anchors.horizontalCenter: parent.horizontalCenter
@@ -214,6 +376,9 @@ Item {
         cornerRadius: Math.min(height * 0.28, 24)
         shadowPreset: "popover"
         backdropItem: root.backdropItem
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && !root.dockHidden
+        compositorWindowTag: "dock"
+        compositorRegionId: "dock-capsule"
         z: 10
     }
 
@@ -418,7 +583,7 @@ Item {
                 AppIcon {
                     anchors.fill: parent
                     visible: !trashSlot.showEject
-                    appId: "trash"
+                    appId: ShellState.trashFull ? "trash-full" : "trash"
                     glyph: "trash"
                     topColor: "#D7DBE1"
                     bottomColor: "#9097A2"
@@ -436,16 +601,22 @@ Item {
             MouseArea {
                 anchors.fill: parent
                 hoverEnabled: true
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onEntered: {
-                    root.hoveredTitle = trashSlot.showEject ? "Eject Volume" : "Trash";
+                    root.hoveredTitle = trashSlot.showEject ? "Eject Volume" : (ShellState.trashFull ? "Trash (Items)" : "Trash");
                     root.hoveredCenterX = trashSlot.cx + 12;
                 }
-                onClicked: {
+                onClicked: (m) => {
+                    if (m.button === Qt.RightButton) {
+                        root.openTrashContextMenu(capsule.x + trashSlot.cx + 12);
+                        return;
+                    }
+                    root.closeContextMenu();
                     if (trashSlot.showEject && ShellState.draggingItemId !== "") {
                         ShellState.ejectVolume(ShellState.draggingItemId);
                         ShellState.setDraggingDockItem(false);
                     } else {
-                        ShellState.openPath("trash:///");
+                        ShellState.openTrash();
                     }
                 }
             }

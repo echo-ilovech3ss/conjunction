@@ -1,4 +1,4 @@
-#include <QGuiApplication>
+#include <QApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
@@ -6,6 +6,7 @@
 #include <QIcon>
 #include <QQuickImageProvider>
 #include <QPainter>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QDir>
 #include <QDebug>
@@ -19,6 +20,27 @@
 #include "bluetooth_backend.h"
 #include "display_backend.h"
 #include "audio_backend.h"
+#include "windows_backend.h"
+
+class AvatarImageProvider : public QQuickImageProvider {
+public:
+    AvatarImageProvider() : QQuickImageProvider(QQuickImageProvider::Pixmap) {}
+
+    QPixmap requestPixmap(const QString &id, QSize *size, const QSize &requestedSize) override {
+        Q_UNUSED(id);
+        QString path = QDir::homePath() + QStringLiteral("/.face.icon");
+        if (!QFile::exists(path)) {
+            path = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+                   + QStringLiteral("/conjunction/avatar.png");
+        }
+        QPixmap pix(path);
+        if (!pix.isNull() && requestedSize.isValid() && requestedSize.width() > 0 && requestedSize.height() > 0) {
+            pix = pix.scaled(requestedSize, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        }
+        if (size) *size = pix.size();
+        return pix;
+    }
+};
 
 class IconImageProvider : public QQuickImageProvider {
 public:
@@ -68,8 +90,10 @@ public:
 
 int main(int argc, char *argv[])
 {
-    QGuiApplication::setApplicationName("conjunction-settings");
-    QGuiApplication::setOrganizationName("Conjunction");
+    QApplication::setApplicationName("conjunction-settings");
+    QApplication::setApplicationDisplayName("System Settings");
+    QApplication::setOrganizationName("Conjunction");
+    QApplication::setDesktopFileName("org.conjunction.settings");
 
     if (QIcon::themeName().isEmpty() || QIcon::themeName() == "hicolor") {
         QIcon::setThemeName("breeze-dark");
@@ -81,7 +105,7 @@ int main(int argc, char *argv[])
         }
     }
 
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
 
     QCommandLineParser parser;
     parser.setApplicationDescription("Conjunction System Settings");
@@ -132,6 +156,7 @@ int main(int argc, char *argv[])
     auto *bluetoothBackend = new BluetoothBackend(&app);
     auto *displayBackend = new DisplayBackend(&app);
     auto *audioBackend = new AudioBackend(&app);
+    auto *windowsBackend = new WindowsBackend(&app);
 
     if (parser.isSet(darkOption)) {
         settingsMgr->setAppearanceMode("dark");
@@ -161,6 +186,7 @@ int main(int argc, char *argv[])
 
     QQmlApplicationEngine engine;
     engine.addImageProvider("icon", new IconImageProvider());
+    engine.addImageProvider("avatar", new AvatarImageProvider());
 
     QString appDir = QCoreApplication::applicationDirPath();
     engine.addImportPath("/usr/lib/qt6/qml");
@@ -182,6 +208,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("BluetoothBackend", bluetoothBackend);
     engine.rootContext()->setContextProperty("DisplayBackend", displayBackend);
     engine.rootContext()->setContextProperty("AudioBackend", audioBackend);
+    engine.rootContext()->setContextProperty("WindowsBackend", windowsBackend);
     engine.rootContext()->setContextProperty("initialRtl", reqRtl);
     engine.rootContext()->setContextProperty("initialFontScale", parser.value(fontScaleOption).toDouble());
     engine.rootContext()->setContextProperty("initialStressMode", parser.isSet(stressModeOption));
@@ -207,7 +234,7 @@ int main(int argc, char *argv[])
     if (parser.isSet(auditOverflowOption)) {
         const QString reqPage = parser.value(pageOption);
         QStringList pages = (reqPage.isEmpty() || reqPage == QLatin1String("all"))
-            ? QStringList{"about", "appearance", "dock", "displays", "sound", "network", "bluetooth", "shortcuts", "default-apps", "search"}
+            ? QStringList{"about", "appearance", "dock", "displays", "sound", "network", "bluetooth", "windows", "shortcuts", "default-apps", "search"}
             : QStringList{reqPage};
         auto failures = std::make_shared<int>(0);
         auto runNext = std::make_shared<std::function<void(int)>>();

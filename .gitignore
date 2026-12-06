@@ -18,6 +18,8 @@ target/
 *.jpg
 !assets/**/*.png
 !assets/*.png
+!data/wallpapers/*.jpg
+!data/plymouth-theme/**/*.png
 !docs/design/screenshots/*.png
 docs/design/macos-reference/
 

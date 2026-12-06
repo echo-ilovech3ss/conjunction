@@ -36,6 +36,9 @@ Item {
                 cornerRadius: 24
                 shadowPreset: "popover"
                 backdropItem: root.backdropItem
+                compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+                compositorWindowTag: "overlay"
+                compositorRegionId: "nc-calendar"
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -83,6 +86,9 @@ Item {
                 cornerRadius: 24
                 shadowPreset: "popover"
                 backdropItem: root.backdropItem
+                compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+                compositorWindowTag: "overlay"
+                compositorRegionId: "nc-system"
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -91,13 +97,13 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 6
-                        Icon { name: "battery"; size: 16; color: Theme.systemGreen }
-                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "SYSTEM"; color: Theme.systemGreen; font: Typography.caption2; elide: Text.ElideRight }
+                        Icon { name: ShellState.hasBattery ? "battery" : "activity"; size: 16; color: Theme.systemGreen }
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: ShellState.hasBattery ? "BATTERY" : "SYSTEM"; color: Theme.systemGreen; font: Typography.caption2; elide: Text.ElideRight }
                     }
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: "100%"
+                        text: ShellState.hasBattery ? (ShellState.batteryPercent + "%") : (ShellState.muted ? "Muted" : (ShellState.volume + "%"))
                         color: Theme.labelColor
                         font: Typography.makeSpecFont(30, Font.DemiBold, -0.01, false, true)
                         elide: Text.ElideRight
@@ -106,8 +112,8 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 6
-                        Icon { name: "wifi"; size: 14; color: Theme.systemBlue }
-                        Text { text: ShellState.wifiEnabled ? ShellState.wifiSsid : "Offline"; color: Theme.secondaryLabelColor; font: Typography.subheadline; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                        Icon { name: ShellState.networkType === "ethernet" ? "globe" : "wifi"; size: 14; color: Theme.systemBlue }
+                        Text { text: ShellState.networkLabel; color: Theme.secondaryLabelColor; font: Typography.subheadline; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                     }
                 }
             }
@@ -189,6 +195,9 @@ Item {
             cornerRadius: 22
             shadowPreset: "pill"
             backdropItem: root.backdropItem
+            compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible && visible
+            compositorWindowTag: "overlay"
+            compositorRegionId: "nc-empty"
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 16

@@ -24,6 +24,9 @@ Item {
                 cornerRadius: 22
                 shadowPreset: "popover"
                 backdropItem: root.backdropItem
+                compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+                compositorWindowTag: "overlay"
+                compositorRegionId: "banner-" + modelData.id
 
                 RowLayout {
                     id: innerRow

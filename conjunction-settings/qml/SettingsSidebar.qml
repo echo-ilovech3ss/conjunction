@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Effects
 import Conjunction.Design
 import Conjunction.Controls as Controls
 
@@ -28,13 +29,14 @@ Item {
             onTextChanged: SettingsManager.searchQuery = text
         }
 
-        // User Profile Summary Row
+        // User Profile Summary Row (click to customize profile photo)
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 54
             radius: Geometry.radiusSidebarPill
             color: profHover.hovered ? Theme.controlFillHover : "transparent"
             HoverHandler { id: profHover }
+            TapHandler { onTapped: SystemInfo.pickAvatar() }
 
             RowLayout {
                 anchors.fill: parent
@@ -44,15 +46,49 @@ Item {
 
                 Rectangle {
                     width: 36; height: 36; radius: 18
-                    color: Theme.systemBlue
-                    Icon { anchors.centerIn: parent; name: "user"; size: 22; color: "#FFFFFF" }
+                    color: Theme.accent
+                    clip: true
+
+                    Text {
+                        visible: !SystemInfo.hasAvatar || sideAvatarImg.status !== Image.Ready
+                        anchors.centerIn: parent
+                        text: SystemInfo.userDisplayName.charAt(0).toUpperCase()
+                        font: Typography.headline
+                        color: "#FFFFFF"
+                    }
+
+                    Image {
+                        id: sideAvatarImg
+                        anchors.fill: parent
+                        source: SystemInfo.hasAvatar ? SystemInfo.avatarSource : ""
+                        fillMode: Image.PreserveAspectCrop
+                        smooth: true
+                        cache: false
+                        visible: false
+                    }
+
+                    Rectangle {
+                        id: sideAvatarMask
+                        anchors.fill: parent
+                        radius: 18
+                        visible: false
+                        layer.enabled: true
+                    }
+
+                    MultiEffect {
+                        anchors.fill: parent
+                        source: sideAvatarImg
+                        maskEnabled: true
+                        maskSource: sideAvatarMask
+                        visible: SystemInfo.hasAvatar && sideAvatarImg.status === Image.Ready
+                    }
                 }
 
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 1
-                    Text { text: "Conjunction User"; font: Typography.headline; color: Theme.labelColor; elide: Text.ElideRight; Layout.fillWidth: true }
-                    Text { text: "Local Account"; font: Typography.caption1; color: Theme.secondaryLabelColor; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Text { text: SystemInfo.userDisplayName; font: Typography.headline; color: Theme.labelColor; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Text { text: SystemInfo.userName + " • Local Account"; font: Typography.caption1; color: Theme.secondaryLabelColor; elide: Text.ElideRight; Layout.fillWidth: true }
                 }
             }
         }

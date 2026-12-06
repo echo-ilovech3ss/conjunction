@@ -14,4 +14,15 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+
+  <action id="org.conjunction.dualboot.reboot-windows">
+    <description>Set UEFI BootNext to Windows Boot Manager and reboot</description>
+    <message>Authentication is required to restart into Windows Boot Manager.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/conj-reboot-windows</annotate>
+  </action>
 </policyconfig>

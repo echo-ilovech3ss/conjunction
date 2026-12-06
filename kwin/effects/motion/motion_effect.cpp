@@ -89,22 +89,37 @@ MotionEffect::MotionEffect()
         connect(w, &KWin::EffectWindow::minimizedChanged, this, &MotionEffect::slotWindowMinimizedChanged);
     }
 
-    QDBusConnection::sessionBus().connect(
+    auto bus = QDBusConnection::sessionBus();
+    bus.registerObject(
+        QStringLiteral("/org/conjunction/KWin/Motion"),
+        this,
+        QDBusConnection::ExportScriptableSlots);
+    bus.connect(
         QStringLiteral("org.conjunction.Settings"),
         QStringLiteral("/org/conjunction/Settings"),
         QStringLiteral("org.conjunction.Settings"),
         QStringLiteral("SettingChanged"),
         this,
-        SLOT(onSettingChanged(QString, QVariant)));
+        SLOT(onSettingChanged(QString, QDBusVariant)));
 }
 
 MotionEffect::~MotionEffect()
 {
+    QDBusConnection::sessionBus().unregisterObject(QStringLiteral("/org/conjunction/KWin/Motion"));
     for (int i = 0; i < KWin::ELECTRIC_COUNT; ++i) {
         if (m_cornerActions[i] > 1) {
             KWin::effects->unreserveElectricBorder(static_cast<KWin::ElectricBorder>(i), this);
         }
     }
+}
+
+void MotionEffect::SetWindowDockRect(const QString &internalId, double x, double y, double w, double h)
+{
+    if (internalId.isEmpty() || w <= 2.0 || h <= 2.0) {
+        m_dockRects.remove(internalId);
+        return;
+    }
+    m_dockRects.insert(internalId, QRectF(x, y, w, h));
 }
 
 bool MotionEffect::supported()
@@ -156,8 +171,9 @@ void MotionEffect::updateHotCorners()
     }
 }
 
-void MotionEffect::onSettingChanged(const QString &key, const QVariant &value)
+void MotionEffect::onSettingChanged(const QString &key, const QDBusVariant &dbusValue)
 {
+    const QVariant value = dbusValue.variant();
     if (key == QStringLiteral("accessibility.reducedMotion") || key == QStringLiteral("Accessibility/reducedMotion")) {
         m_reducedMotion = value.toBool();
     } else if (key == QStringLiteral("dock.minimizeEffect") || key == QStringLiteral("Dock/minimizeEffect")) {
@@ -177,7 +193,7 @@ bool MotionEffect::borderActivated(KWin::ElectricBorder border)
         return false;
     }
 
-    // Map SPEC §5.3 Corner Action codes to Conjunction Shell D-Bus actions
+    // Map SPEC §5.3 Corner Action codes to Conjunction Settings/Shell D-Bus actions
     QString method;
     switch (actionCode) {
     case 2: method = QStringLiteral("toggleOverview"); break;
@@ -190,7 +206,7 @@ bool MotionEffect::borderActivated(KWin::ElectricBorder border)
     }
 
     QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.conjunction.Shell"),
+        QStringLiteral("org.conjunction.Settings"),
         QStringLiteral("/org/conjunction/Settings"),
         QStringLiteral("org.conjunction.Settings"),
         method);
@@ -218,6 +234,12 @@ bool MotionEffect::shouldAnimateWindow(KWin::EffectWindow *w) const
 
 QRectF MotionEffect::resolveTargetIconRect(KWin::EffectWindow *w) const
 {
+    if (w) {
+        const QString id = w->internalId().toString();
+        if (m_dockRects.contains(id)) {
+            return m_dockRects.value(id);
+        }
+    }
     const KWin::RectF iconG = w->iconGeometry();
     if (iconG.isValid() && iconG.width() > 2.0 && iconG.height() > 2.0) {
         return QRectF(iconG.x(), iconG.y(), iconG.width(), iconG.height());
@@ -229,6 +251,9 @@ QRectF MotionEffect::resolveTargetIconRect(KWin::EffectWindow *w) const
 
 void MotionEffect::startAnim(KWin::EffectWindow *w, AnimKind kind, bool keepDeleted, bool keepVisible)
 {
+    if (m_anims.isEmpty()) {
+        m_lastNs = m_frameTimer.nsecsElapsed();
+    }
     if (m_anims.contains(w)) {
         const auto prev = m_anims.value(w);
         if (prev.kind == AnimKind::MinimizeGenie || prev.kind == AnimKind::UnminimizeGenie) {
@@ -319,7 +344,7 @@ void MotionEffect::slotWindowMinimizedChanged(KWin::EffectWindow *w)
 void MotionEffect::prePaintScreen(KWin::ScreenPrePaintData &data)
 {
     const qint64 nowNs = m_frameTimer.nsecsElapsed();
-    const double dtMs = std::max(0.1, std::min(50.0, (nowNs - m_lastNs) / 1e6));
+    const double dtMs = std::max(0.1, std::min(100.0, (nowNs - m_lastNs) / 1e6));
     m_lastNs = nowNs;
 
     if (!m_anims.isEmpty()) {
@@ -336,6 +361,13 @@ void MotionEffect::prePaintScreen(KWin::ScreenPrePaintData &data)
             if (anim.kind == AnimKind::MinimizeGenie || anim.kind == AnimKind::UnminimizeGenie) {
                 unredirect(w);
             }
+            if (w->data(KWin::WindowAddedGrabRole).value<void *>() == static_cast<void *>(this)) {
+                w->setData(KWin::WindowAddedGrabRole, QVariant());
+            }
+            if (w->data(KWin::WindowClosedGrabRole).value<void *>() == static_cast<void *>(this)) {
+                w->setData(KWin::WindowClosedGrabRole, QVariant());
+            }
+            m_needsFinalRepaint = true;
         }
     }
 
@@ -344,7 +376,8 @@ void MotionEffect::prePaintScreen(KWin::ScreenPrePaintData &data)
 
 void MotionEffect::postPaintScreen()
 {
-    if (!m_anims.isEmpty()) {
+    if (!m_anims.isEmpty() || m_needsFinalRepaint) {
+        m_needsFinalRepaint = false;
         KWin::effects->addRepaintFull();
     }
     KWin::effects->postPaintScreen();

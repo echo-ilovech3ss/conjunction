@@ -15,6 +15,8 @@ struct ShellWindowEntry {
     bool isFullscreen = false;
     bool active = false;
     bool minimized = false;
+    QString menuService;
+    QString menuObjectPath;
 };
 
 class WindowManager : public QObject, protected QDBusContext {
@@ -42,6 +44,7 @@ public Q_SLOTS:
     Q_SCRIPTABLE void WindowActivated(const QString &internalId, const QString &title, const QString &appId, const QString &pid, bool isFullscreen);
     Q_SCRIPTABLE void WindowChanged(const QString &internalId, const QString &title, bool isFullscreen);
     Q_SCRIPTABLE void WindowMinimizedChanged(const QString &internalId, const QString &title, const QString &appId, bool minimized);
+    Q_SCRIPTABLE void WindowAppMenuChanged(const QString &internalId, const QString &serviceName, const QString &objectPath);
     // Called by the KWin bridge script after it is poked; returns "verb:internalId" items.
     Q_SCRIPTABLE QStringList TakePendingCommands();
 

@@ -4,6 +4,7 @@
 #include <effect/globals.h>
 #include <effect/offscreeneffect.h>
 
+#include <QDBusVariant>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QRectF>
@@ -14,6 +15,7 @@ namespace Conjunction
 class MotionEffect : public KWin::OffscreenEffect
 {
     Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.conjunction.KWin.Motion")
 public:
     explicit MotionEffect();
     ~MotionEffect() override;
@@ -31,13 +33,14 @@ public:
 
 public Q_SLOTS:
     bool borderActivated(KWin::ElectricBorder border) override;
+    Q_SCRIPTABLE void SetWindowDockRect(const QString &internalId, double x, double y, double w, double h);
 
 private Q_SLOTS:
     void slotWindowAdded(KWin::EffectWindow *w);
     void slotWindowClosed(KWin::EffectWindow *w);
     void slotWindowDeleted(KWin::EffectWindow *w);
     void slotWindowMinimizedChanged(KWin::EffectWindow *w);
-    void onSettingChanged(const QString &key, const QVariant &value);
+    void onSettingChanged(const QString &key, const QDBusVariant &value);
 
 private:
     enum class AnimKind {
@@ -68,8 +71,10 @@ private:
     void apply(KWin::EffectWindow *window, int mask, KWin::WindowPaintData &data, KWin::WindowQuadList &quads) override;
 
     QHash<KWin::EffectWindow *, WindowAnim> m_anims;
+    QHash<QString, QRectF> m_dockRects;
     QElapsedTimer m_frameTimer;
     qint64 m_lastNs = 0;
+    bool m_needsFinalRepaint = false;
 
     bool m_reducedMotion = false;
     bool m_useGenie = true;

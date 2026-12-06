@@ -8,12 +8,12 @@ Item {
     property Item backdropItem: null
     height: ShellState.notchBar ? 39 : 28 // SPEC §4.1: 39 pt notched / 28 pt standard
 
-    property int openMenuIndex: -2 // -1 = System Menu, 0..N = Global Menu
+    property int openMenuIndex: -3 // -2 = App Menu, -1 = System Menu, 0..N = Global Menu
     property var activeMenuChildren: []
     property real activeMenuX: 16
 
     function closeMenus() {
-        openMenuIndex = -2;
+        openMenuIndex = -3;
         activeMenuChildren = [];
     }
 
@@ -42,6 +42,9 @@ Item {
         cornerRadius: 0
         shadowPreset: "none"
         backdropItem: root.backdropItem
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
+        compositorWindowTag: "topbar"
+        compositorRegionId: "topbar-strip"
 
         Rectangle {
             anchors.left: parent.left
@@ -98,7 +101,7 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 onEntered: {
-                    if (root.openMenuIndex !== -2 && root.openMenuIndex !== -1) {
+                    if (root.openMenuIndex !== -3 && root.openMenuIndex !== -1) {
                         root.openSystemMenu();
                     }
                 }
@@ -109,7 +112,7 @@ Item {
             }
         }
 
-        // 2. Active Application Title (Bold 13pt, 16pt padding visual separation)
+        // 2. Active Application Title (Bold 13pt, opens macOS Application Menu)
         Item {
             id: appTitleBtn
             Layout.preferredWidth: Math.min(appTitleText.implicitWidth + 20, Math.max(72, Math.round(root.width * 0.22)))
@@ -121,9 +124,12 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 radius: 6
-                color: appTitleArea.containsMouse
-                    ? (Appearance.isDark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06))
-                    : "transparent"
+                color: root.openMenuIndex === -2
+                    ? Theme.systemBlue
+                    : (appTitleArea.containsMouse
+                        ? (Appearance.isDark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06))
+                        : "transparent")
+                Behavior on color { ColorAnimation { duration: Motion.hoverSwap } }
             }
 
             Text {
@@ -131,7 +137,7 @@ Item {
                 width: Math.min(implicitWidth, Math.max(0, parent.width - 12))
                 anchors.centerIn: parent
                 text: ShellState.activeAppName
-                color: Theme.labelColor
+                color: root.openMenuIndex === -2 ? "#FFFFFF" : Theme.labelColor
                 font: Typography.headlineBold
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignHCenter
@@ -141,7 +147,15 @@ Item {
                 id: appTitleArea
                 anchors.fill: parent
                 hoverEnabled: true
-                onClicked: ShellState.openMenuIndex = -2
+                onEntered: {
+                    if (root.openMenuIndex !== -3 && root.openMenuIndex !== -2) {
+                        root.openAppMenu(appTitleBtn.mapToItem(root, 0, 0).x);
+                    }
+                }
+                onClicked: {
+                    if (root.openMenuIndex === -2) root.closeMenus();
+                    else root.openAppMenu(appTitleBtn.mapToItem(root, 0, 0).x);
+                }
             }
         }
 
@@ -202,7 +216,7 @@ Item {
                             hoverEnabled: true
                             property bool openedOnPress: false
                             onEntered: {
-                                if (root.openMenuIndex >= -1) {
+                                if (root.openMenuIndex >= -2) {
                                     root.openGlobalMenu(index, menuBtn.mapToItem(root, 0, 0).x, modelData.children || []);
                                 }
                             }
@@ -220,10 +234,79 @@ Item {
             }
         }
 
-        // 4. Right Status Tray (Search, Wi-Fi, Bluetooth, Control Center, Clock + Notifications)
+        // 4. Right Status Tray (Audio, Network, Conditional Battery, Search, Control Center, Clock + Badge)
         RowLayout {
             Layout.alignment: Qt.AlignVCenter
             spacing: 2
+
+            // Audio Volume (scroll wheel adjusts ±5%, click opens Control Center, right-click toggles mute)
+            Item {
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 22
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 6
+                    color: volArea.containsMouse ? (Appearance.isDark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06)) : "transparent"
+                }
+                Icon {
+                    anchors.centerIn: parent
+                    name: (ShellState.muted || ShellState.volume === 0) ? "volume-mute" : "volume"
+                    size: 15
+                    color: (ShellState.muted || ShellState.volume === 0) ? Theme.secondaryLabelColor : Theme.labelColor
+                }
+                MouseArea {
+                    id: volArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: (m) => {
+                        if (m.button === Qt.RightButton) ShellState.toggleMute();
+                        else ShellState.toggleControlCenter();
+                    }
+                    onWheel: (w) => {
+                        ShellState.adjustVolume(w.angleDelta.y > 0 ? 5 : -5);
+                    }
+                }
+            }
+
+            // Conditional Battery Pill (only when laptop/UPS battery exists — Law L08!)
+            Item {
+                visible: ShellState.hasBattery
+                Layout.preferredWidth: visible ? (batRow.implicitWidth + 12) : 0
+                Layout.preferredHeight: 22
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 6
+                    color: batArea.containsMouse ? (Appearance.isDark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06)) : "transparent"
+                }
+                Row {
+                    id: batRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    Icon { name: "battery"; size: 15; color: ShellState.batteryCharging ? Theme.systemGreen : Theme.labelColor; anchors.verticalCenter: parent.verticalCenter }
+                    Text { text: ShellState.batteryPercent + "%"; color: Theme.labelColor; font: Typography.caption1; anchors.verticalCenter: parent.verticalCenter }
+                }
+                MouseArea { id: batArea; anchors.fill: parent; hoverEnabled: true; onClicked: ShellState.OpenSetting("about") }
+            }
+
+            // Honest Network Status (Wi-Fi vs Ethernet vs Offline)
+            Item {
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 22
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 6
+                    color: wfArea.containsMouse ? (Appearance.isDark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06)) : "transparent"
+                }
+                Icon {
+                    anchors.centerIn: parent
+                    name: ShellState.networkType === "offline" ? "wifi-off"
+                        : (ShellState.networkType === "ethernet" ? "globe" : (ShellState.wifiEnabled ? "wifi" : "wifi-off"))
+                    size: 15
+                    color: ShellState.networkType === "offline" ? Theme.secondaryLabelColor : Theme.labelColor
+                }
+                MouseArea { id: wfArea; anchors.fill: parent; hoverEnabled: true; onClicked: ShellState.toggleControlCenter() }
+            }
 
             // Search / Quick Search Trigger
             Item {
@@ -238,24 +321,6 @@ Item {
                 }
                 Icon { anchors.centerIn: parent; name: "search"; size: 15; color: Theme.labelColor }
                 MouseArea { id: spArea; anchors.fill: parent; hoverEnabled: true; onClicked: ShellState.toggleSpotlight() }
-            }
-
-            // Wi-Fi Status
-            Item {
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 22
-                Rectangle {
-                    anchors.fill: parent
-                    radius: 6
-                    color: wfArea.containsMouse ? (Appearance.isDark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06)) : "transparent"
-                }
-                Icon {
-                    anchors.centerIn: parent
-                    name: ShellState.wifiEnabled ? "wifi" : "wifi-off"
-                    size: 15
-                    color: ShellState.wifiEnabled ? Theme.labelColor : Theme.secondaryLabelColor
-                }
-                MouseArea { id: wfArea; anchors.fill: parent; hoverEnabled: true; onClicked: ShellState.toggleControlCenter() }
             }
 
             // Control Center Toggle
@@ -273,9 +338,9 @@ Item {
                 MouseArea { id: ccArea; anchors.fill: parent; hoverEnabled: true; onClicked: ShellState.toggleControlCenter() }
             }
 
-            // Notification Center + Tabular-Numeral Clock (SPEC §4.1: ~118+ pt w/ tnum)
+            // Notification Center + Tabular-Numeral Clock + Unread Badge
             Item {
-                Layout.preferredWidth: Math.max(122, clockTxt.implicitWidth + 18)
+                Layout.preferredWidth: Math.max(122, clockTxt.implicitWidth + (ShellState.notificationHistory.length > 0 ? 28 : 18))
                 Layout.preferredHeight: 22
                 Rectangle {
                     anchors.fill: parent
@@ -284,12 +349,22 @@ Item {
                         ? (Appearance.isDark ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.10))
                         : (clkArea.containsMouse ? (Appearance.isDark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06)) : "transparent")
                 }
-                Text {
-                    id: clockTxt
+                Row {
                     anchors.centerIn: parent
-                    text: ShellState.systemTime
-                    color: Theme.labelColor
-                    font: Typography.menuBarClock // Inter 13pt tabular figures (tnum)
+                    spacing: 5
+                    Text {
+                        id: clockTxt
+                        text: ShellState.systemTime
+                        color: Theme.labelColor
+                        font: Typography.menuBarClock
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Rectangle {
+                        visible: ShellState.notificationHistory.length > 0
+                        width: 6; height: 6; radius: 3
+                        color: Theme.systemBlue
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
                 }
                 MouseArea { id: clkArea; anchors.fill: parent; hoverEnabled: true; onClicked: ShellState.toggleNotificationCenter() }
             }
@@ -300,17 +375,45 @@ Item {
     function openSystemMenu() {
         root.openMenuIndex = -1;
         root.activeMenuX = 8;
-        root.activeMenuChildren = [
+        var items = [
             { "id": -10, "label": "About This Computer", "action": "about", "shortcut": "", "enabled": true },
+            { "id": -97, "separator": true },
             { "id": -11, "label": "System Settings...", "action": "settings", "shortcut": "", "enabled": true },
+            { "id": -18, "label": "App Store...", "action": "appstore", "shortcut": "", "enabled": true },
             { "id": -99, "separator": true },
             { "id": -12, "label": "App Launcher...", "action": "launcher", "shortcut": "", "enabled": true },
+            { "id": -19, "label": "Force Quit...", "action": "forcequit", "shortcut": "⌥⌘⎋", "enabled": true },
+            { "id": -96, "separator": true },
             { "id": -13, "label": "Sleep", "action": "suspend", "shortcut": "", "enabled": true },
-            { "id": -14, "label": "Restart...", "action": "restart", "shortcut": "", "enabled": true },
+            { "id": -14, "label": "Restart...", "action": "restart", "shortcut": "", "enabled": true }
+        ];
+        if (ShellState.hasWindowsDualBoot) {
+            items.push({ "id": -26, "label": "Restart into Windows...", "action": "restartWindows", "shortcut": "", "enabled": true });
+        }
+        items.push(
             { "id": -15, "label": "Shut Down...", "action": "shutdown", "shortcut": "", "enabled": true },
             { "id": -98, "separator": true },
             { "id": -16, "label": "Lock Screen", "action": "lock", "shortcut": "⌃⌘Q", "enabled": true },
             { "id": -17, "label": "Log Out...", "action": "logout", "shortcut": "⇧⌘Q", "enabled": true }
+        );
+        root.activeMenuChildren = items;
+    }
+
+    function openAppMenu(xPos) {
+        var name = ShellState.activeAppName || "Application";
+        var hasWin = ShellState.activeWindowId !== "";
+        root.openMenuIndex = -2;
+        root.activeMenuX = xPos;
+        root.activeMenuChildren = [
+            { "id": -20, "label": "About " + name, "action": "aboutApp", "shortcut": "", "enabled": true },
+            { "id": -91, "separator": true },
+            { "id": -21, "label": "Settings...", "action": "settings", "shortcut": "⌘,", "enabled": true },
+            { "id": -92, "separator": true },
+            { "id": -22, "label": "Hide " + name, "action": "hideApp", "shortcut": "⌘H", "enabled": hasWin },
+            { "id": -23, "label": "Hide Others", "action": "hideOthers", "shortcut": "⌥⌘H", "enabled": hasWin },
+            { "id": -24, "label": "Show All", "action": "showAll", "shortcut": "", "enabled": true },
+            { "id": -93, "separator": true },
+            { "id": -25, "label": "Quit " + name, "action": "quitApp", "shortcut": "⌘Q", "enabled": hasWin }
         ];
     }
 
@@ -326,7 +429,7 @@ Item {
 
     GlassSurface {
         id: menuPopup
-        visible: root.openMenuIndex >= -1 && root.activeMenuChildren.length > 0
+        visible: root.openMenuIndex >= -2 && root.activeMenuChildren.length > 0
         x: Math.max(8, Math.min(root.activeMenuX, root.width - width - 8))
         y: root.height + 2
         width: Math.min(340, Math.max(236, root.width - 16))
@@ -335,6 +438,9 @@ Item {
         cornerRadius: Geometry.radiusMenu
         shadowPreset: "popover"
         backdropItem: root.backdropItem
+        compositorGlass: false
+        opacity: visible ? 0.96 : 0.0
+        Behavior on opacity { NumberAnimation { duration: Motion.duration(65); easing.type: Easing.OutCubic } }
         z: 999
 
         MouseArea {
@@ -417,7 +523,14 @@ Item {
                             // ShellState is not defined), so no menu entry ever fired.
                             if (act === "settings") ShellState.OpenSetting("");
                             else if (act === "launcher") ShellState.toggleAppLauncher();
+                            else if (act === "appstore") ShellState.focusApp("org.kde.discover");
+                            else if (act === "forcequit") ShellState.toggleForceQuit();
                             else if (act === "about") ShellState.OpenSetting("about");
+                            else if (act === "aboutApp") ShellState.aboutCurrentApp();
+                            else if (act === "hideApp") ShellState.hideCurrentApp();
+                            else if (act === "hideOthers") ShellState.hideOthers();
+                            else if (act === "showAll") ShellState.showAll();
+                            else if (act === "quitApp") ShellState.quitCurrentApp();
                             else if (act === "closeWindow") ShellState.closeWindow(ShellState.activeWindowId);
                             else if (act === "minimizeWindow") ShellState.minimizeWindow(ShellState.activeWindowId);
                             else if (act !== "") ShellState.requestSystemAction(act);

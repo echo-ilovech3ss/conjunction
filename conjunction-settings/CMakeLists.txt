@@ -4,7 +4,7 @@ project(conjunction-settings LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Qml DBus)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Qml DBus Widgets)
 find_package(KF6Config REQUIRED)
 find_package(KF6Solid REQUIRED)
 find_package(KF6NetworkManagerQt REQUIRED)
@@ -20,6 +20,7 @@ set(SOURCES
     src/bluetooth_backend.cpp
     src/display_backend.cpp
     src/audio_backend.cpp
+    src/windows_backend.cpp
 )
 
 set(HEADERS
@@ -29,6 +30,7 @@ set(HEADERS
     src/bluetooth_backend.h
     src/display_backend.h
     src/audio_backend.h
+    src/windows_backend.h
 )
 
 add_executable(conjunction-settings
@@ -42,6 +44,7 @@ target_link_libraries(conjunction-settings PRIVATE
     Qt6::Quick
     Qt6::Qml
     Qt6::DBus
+    Qt6::Widgets
     KF6::ConfigCore
     KF6::ConfigGui
     KF6::Solid

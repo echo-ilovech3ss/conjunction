@@ -35,12 +35,20 @@ Item {
     height: Math.min(hasResults || ShellState.searchQuery !== "" ? 430 : 54, parent ? parent.height - 148 : 430)
     Behavior on height { NumberAnimation { duration: Motion.duration(Motion.quickSearchOpen); easing.type: Easing.OutCubic } }
 
+    opacity: visible ? 1.0 : 0.0
+    scale: visible ? 1.0 : 0.96
+    Behavior on opacity { NumberAnimation { duration: Motion.duration(150); easing.type: Easing.OutCubic } }
+    Behavior on scale { NumberAnimation { duration: Motion.duration(170); easing.type: Easing.OutCubic } }
+
     GlassSurface {
         anchors.fill: parent
         variant: "clear"
         cornerRadius: 20
         shadowPreset: "window"
         backdropItem: root.backdropItem
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorWindowTag: "overlay"
+        compositorRegionId: "spotlight"
 
         ColumnLayout {
             anchors.fill: parent
@@ -193,15 +201,10 @@ Item {
                             anchors.rightMargin: 10
                             spacing: 10
 
-                            Rectangle {
-                                width: 28; height: 28; radius: 7
-                                color: selected ? Qt.rgba(1,1,1,0.22) : (Appearance.isDark ? Qt.rgba(1,1,1,0.10) : Qt.rgba(0,0,0,0.06))
-                                Icon {
-                                    anchors.centerIn: parent
-                                    name: modelData.icon || "applications"
-                                    size: 17
-                                    color: selected ? "#FFFFFF" : Theme.systemBlue
-                                }
+                            AppIcon {
+                                width: 30; height: 30
+                                appId: (modelData.category === "Apps" || modelData.category === "Top Hits" || modelData.category === "Applications") ? (modelData.id || "") : ""
+                                iconName: modelData.icon || "applications"
                             }
 
                             ColumnLayout {
@@ -295,16 +298,11 @@ Item {
                         spacing: 10
                         visible: parent.cur !== null
 
-                        Rectangle {
+                        AppIcon {
                             Layout.alignment: Qt.AlignHCenter
-                            width: 72; height: 72; radius: 18
-                            color: Appearance.isDark ? Qt.rgba(1,1,1,0.10) : Qt.rgba(0,0,0,0.06)
-                            Icon {
-                                anchors.centerIn: parent
-                                name: parent.parent.parent.cur ? (parent.parent.parent.cur.icon || "applications") : "applications"
-                                size: 38
-                                color: Theme.systemBlue
-                            }
+                            width: 72; height: 72
+                            appId: parent.parent.cur ? (parent.parent.cur.id || "") : ""
+                            iconName: parent.parent.cur ? (parent.parent.cur.icon || "applications") : "applications"
                         }
 
                         Text {

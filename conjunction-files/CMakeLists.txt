@@ -11,6 +11,7 @@ qt_standard_project_setup()
 
 add_executable(conjunction-files
     src/main.cpp
+    src/files_theme.h
     src/file_item.cpp
     src/files_model.cpp
     src/sidebar_model.cpp

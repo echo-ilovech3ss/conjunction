@@ -1,50 +1,67 @@
 import QtQuick
 import Conjunction.Design
 
-// Procedural light/dark Conjunction desktop wallpaper. Used as the backdrop of the
-// composite verification window and as the Wayland background layer surface.
+// Conjunction OS Dynamic Wallpaper ("Obsidian Dunes" Dark / "Warm Dunes" Light / Custom Photo)
+// Supports automatic Dark<->Light crossfade plus live Setup/Settings wallpaper selection.
 Item {
     id: wallpaper
 
+    readonly property string wpPref: ShellState.desktopWallpaper || "obsidian-dunes"
+    readonly property bool isCustomPhoto: wpPref.indexOf("/") !== -1 && wpPref !== "conjunction-dark.svg" && wpPref !== "conjunction-light.svg"
+    readonly property bool forceWarmLight: wpPref === "warm-dunes"
+    readonly property string darkUrl: "file:///usr/share/wallpapers/Conjunction/conjunction-dark.jpg"
+    readonly property string lightUrl: "file:///usr/share/wallpapers/Conjunction/conjunction-light.jpg"
+    readonly property string customUrl: isCustomPhoto ? (wpPref.startsWith("file://") ? wpPref : ("file://" + wpPref)) : ""
+
+    // Clean obsidian / warm-alabaster fallback while images load or in minimal headless containers
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
             orientation: Gradient.Vertical
-            GradientStop { position: 0.0; color: Appearance.isDark ? "#0A1A36" : "#4CA5E8" }
-            GradientStop { position: 0.45; color: Appearance.isDark ? "#132E52" : "#80C7F2" }
-            GradientStop { position: 0.85; color: Appearance.isDark ? "#1F1D48" : "#F3D3B8" }
-            GradientStop { position: 1.0; color: Appearance.isDark ? "#0F1224" : "#E59876" }
+            GradientStop { position: 0.00; color: Appearance.isDark ? "#08080A" : "#F3ECE4" }
+            GradientStop { position: 0.55; color: Appearance.isDark ? "#1C1411" : "#E5D5C3" }
+            GradientStop { position: 1.00; color: Appearance.isDark ? "#0C0908" : "#C4A080" }
         }
     }
 
-    // Abstract layered coastal/ridge contours for natural refraction detail
-    Canvas {
+    Image {
+        id: lightImg
         anchors.fill: parent
-        property bool dark: Appearance.isDark
-        onDarkChanged: requestPaint()
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        onPaint: {
-            var ctx = getContext("2d");
-            ctx.clearRect(0, 0, width, height);
-
-            ctx.fillStyle = dark ? "rgba(38, 125, 195, 0.28)" : "rgba(255, 255, 255, 0.26)";
-            ctx.beginPath();
-            ctx.moveTo(0, height * 0.62);
-            ctx.bezierCurveTo(width * 0.28, height * 0.44, width * 0.55, height * 0.72, width, height * 0.48);
-            ctx.lineTo(width, height);
-            ctx.lineTo(0, height);
-            ctx.closePath();
-            ctx.fill();
-
-            ctx.fillStyle = dark ? "rgba(18, 42, 82, 0.45)" : "rgba(48, 128, 196, 0.22)";
-            ctx.beginPath();
-            ctx.moveTo(0, height * 0.78);
-            ctx.bezierCurveTo(width * 0.35, height * 0.65, width * 0.72, height * 0.86, width, height * 0.68);
-            ctx.lineTo(width, height);
-            ctx.lineTo(0, height);
-            ctx.closePath();
-            ctx.fill();
+        source: wallpaper.lightUrl
+        fillMode: Image.PreserveAspectCrop
+        smooth: true
+        mipmap: true
+        asynchronous: false
+        visible: !wallpaper.isCustomPhoto
+        opacity: (wallpaper.forceWarmLight || !Appearance.isDark) ? 1.0 : 0.0
+        Behavior on opacity {
+            NumberAnimation { duration: Motion.duration(320); easing.type: Easing.InOutCubic }
         }
+    }
+
+    Image {
+        id: darkImg
+        anchors.fill: parent
+        source: wallpaper.darkUrl
+        fillMode: Image.PreserveAspectCrop
+        smooth: true
+        mipmap: true
+        asynchronous: false
+        visible: !wallpaper.isCustomPhoto && !wallpaper.forceWarmLight
+        opacity: (!wallpaper.forceWarmLight && Appearance.isDark) ? 1.0 : 0.0
+        Behavior on opacity {
+            NumberAnimation { duration: Motion.duration(320); easing.type: Easing.InOutCubic }
+        }
+    }
+
+    Image {
+        id: customImg
+        anchors.fill: parent
+        source: wallpaper.customUrl
+        fillMode: Image.PreserveAspectCrop
+        smooth: true
+        mipmap: true
+        asynchronous: false
+        visible: wallpaper.isCustomPhoto && status === Image.Ready
     }
 }
