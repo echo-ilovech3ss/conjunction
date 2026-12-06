@@ -22,6 +22,7 @@
 
 #include <QSettings>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusVariant>
 #include <QDBusArgument>
@@ -1273,15 +1274,26 @@ void ShellState::shutdownSystem()
 
 void ShellState::logoutSession()
 {
-    QDBusMessage call = QDBusMessage::createMethodCall(
-        QStringLiteral("org.kde.ksmserver"),
-        QStringLiteral("/KSMServer"),
-        QStringLiteral("org.kde.KSMServerInterface"),
-        QStringLiteral("logout")
-    );
-    call << 0 << 0 << 0;
-    QDBusConnection::sessionBus().call(call, QDBus::NoBlock);
     Q_EMIT systemActionTriggered("logout");
+
+    // Inside a Plasma session ksmserver owns logout. The Conjunction session has no
+    // ksmserver: conjunction-session-init keeps KWin alive for exactly as long as
+    // conjunction-session.target is active, so stopping the target logs out.
+    QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
+    if (bus && bus->isServiceRegistered(QStringLiteral("org.kde.ksmserver"))) {
+        QDBusMessage call = QDBusMessage::createMethodCall(
+            QStringLiteral("org.kde.ksmserver"),
+            QStringLiteral("/KSMServer"),
+            QStringLiteral("org.kde.KSMServerInterface"),
+            QStringLiteral("logout")
+        );
+        call << 0 << 0 << 0;
+        QDBusConnection::sessionBus().call(call, QDBus::NoBlock);
+        return;
+    }
+    QProcess::startDetached(QStringLiteral("systemctl"),
+                            {QStringLiteral("--user"), QStringLiteral("stop"),
+                             QStringLiteral("conjunction-session.target")});
 }
 
 void ShellState::requestSystemAction(const QString &action)
@@ -1812,6 +1824,12 @@ void ShellState::bindLayerShell(QObject *windowObj, const QString &role, int exc
         ls->setExclusiveZone(exclusiveZone > 0 ? exclusiveZone : (m_notchBar ? 39 : 28));
         ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);
         ls->setScope(QStringLiteral("conjunction-topbar"));
+    } else if (role == QStringLiteral("background")) {
+        ls->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorBottom | LayerShellQt::Window::AnchorLeft | LayerShellQt::Window::AnchorRight));
+        ls->setLayer(LayerShellQt::Window::LayerBackground);
+        ls->setExclusiveZone(-1);
+        ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+        ls->setScope(QStringLiteral("conjunction-background"));
     } else if (role == QStringLiteral("dock")) {
         ls->setAnchors(LayerShellQt::Window::AnchorBottom);
         ls->setLayer(LayerShellQt::Window::LayerTop);

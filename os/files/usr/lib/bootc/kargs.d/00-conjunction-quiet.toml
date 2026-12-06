@@ -1,0 +1,2 @@
+# Silent boot: show the Plymouth splash instead of scrolling kernel/systemd text.
+kargs = ["rhgb", "quiet"]

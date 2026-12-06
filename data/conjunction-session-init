@@ -1,15 +1,38 @@
 #!/usr/bin/env bash
-# conjunction-session-init - Initializer for Conjunction user services under KWin Wayland
-set -e
+# conjunction-session-init - runs as `kwin_wayland --exit-with-session` child.
+#
+# KWin quits as soon as this script exits, so it must live exactly as long as the
+# session. (It used to start the systemd target, find the daemons already running,
+# skip its fallbacks and fall straight through `wait` - ending the session ~2 s
+# after login.)
+set -u
 
-# Try activating systemd user session target first
-if command -v systemctl >/dev/null 2>&1 && systemctl --user is-system-running >/dev/null 2>&1; then
-    systemctl --user start conjunction-session.target 2>/dev/null || true
+# KWin has set WAYLAND_DISPLAY for us by now; hand it to systemd/D-Bus activated
+# services before they start.
+SESSION_VARS="WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM QT_WAYLAND_DISABLE_WINDOWDECORATION GDK_BACKEND MOZ_ENABLE_WAYLAND"
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    dbus-update-activation-environment --systemd $SESSION_VARS 2>/dev/null || true
+elif command -v systemctl >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    systemctl --user import-environment $SESSION_VARS 2>/dev/null || true
 fi
 
-# Fallback daemon launch if not running via systemd
-pgrep -x conj-appd >/dev/null 2>&1 || (/usr/bin/conj-appd &)
-pgrep -x conj-notificationd >/dev/null 2>&1 || (/usr/bin/conj-notificationd &)
-pgrep -x conj-shelld >/dev/null 2>&1 || (/usr/bin/conj-shelld &)
+if command -v systemctl >/dev/null 2>&1 && systemctl --user start conjunction-session.target 2>/dev/null; then
+    end_session() {
+        systemctl --user stop conjunction-session.target graphical-session.target 2>/dev/null || true
+    }
+    trap end_session EXIT
+    trap 'exit 0' INT TERM HUP
+    # Log Out stops conjunction-session.target; that ends this loop, then KWin.
+    while systemctl --user is-active --quiet conjunction-session.target; do
+        sleep 2
+    done
+    exit 0
+fi
 
-wait
+# No usable systemd user manager: run the daemons as children and keep the session
+# alive for as long as the shell runs.
+/usr/bin/conj-appd &
+/usr/bin/conj-notificationd &
+exec /usr/bin/conj-shelld

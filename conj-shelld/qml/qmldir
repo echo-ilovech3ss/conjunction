@@ -11,3 +11,4 @@ OverviewOverlay 1.0 OverviewOverlay.qml
 ControlCenter 1.0 ControlCenter.qml
 NotificationBanner 1.0 NotificationBanner.qml
 NotificationCenter 1.0 NotificationCenter.qml
+DesktopWallpaper 1.0 DesktopWallpaper.qml
