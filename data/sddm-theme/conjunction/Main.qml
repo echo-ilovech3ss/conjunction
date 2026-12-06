@@ -20,10 +20,24 @@ Item {
         return userModel.data(idx, Qt.UserRole + 1) || userModel.data(idx, Qt.DisplayRole) || "tester";
     }
     readonly property string currentDisplayName: {
-        if (!userModel || userModel.count === 0) return "Conjunction User";
+        if (!userModel || userModel.count === 0) return "Shreyas";
         var idx = userModel.index(userIndex, 0);
         var realName = userModel.data(idx, Qt.UserRole + 2);
         return (realName && String(realName).length > 0) ? String(realName) : currentUserName;
+    }
+    readonly property string currentAvatarSource: {
+        if (userModel && userModel.count > 0) {
+            var idx = userModel.index(userIndex, 0);
+            var iconPath = userModel.data(idx, Qt.UserRole + 4);
+            if (iconPath && String(iconPath).length > 0 && String(iconPath).indexOf("face.icon") !== -1) {
+                var s = String(iconPath);
+                return s.startsWith("file://") ? s : ("file://" + s);
+            }
+            if (iconPath && String(iconPath).startsWith("/") && String(iconPath).indexOf("default") === -1) {
+                return "file://" + String(iconPath);
+            }
+        }
+        return "file:///home/" + currentUserName + "/.face.icon";
     }
     readonly property string currentSessionName: {
         if (!sessionModel || sessionModel.count === 0) return "Conjunction";
@@ -68,26 +82,26 @@ Item {
         Behavior on blur { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
     }
 
-    // Subtle atmospheric scrims for guaranteed WCAG AAA typography legibility
+    // Subtle atmospheric scrims for crisp typography legibility
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0.00; color: Qt.rgba(0.02, 0.02, 0.03, 0.36) }
-            GradientStop { position: 0.35; color: Qt.rgba(0.02, 0.02, 0.03, 0.08) }
-            GradientStop { position: 0.72; color: Qt.rgba(0.02, 0.02, 0.03, 0.24) }
-            GradientStop { position: 1.00; color: Qt.rgba(0.02, 0.02, 0.03, 0.58) }
+            GradientStop { position: 0.00; color: Qt.rgba(0.02, 0.02, 0.03, 0.34) }
+            GradientStop { position: 0.35; color: Qt.rgba(0.02, 0.02, 0.03, 0.06) }
+            GradientStop { position: 0.72; color: Qt.rgba(0.02, 0.02, 0.03, 0.22) }
+            GradientStop { position: 1.00; color: Qt.rgba(0.02, 0.02, 0.03, 0.56) }
         }
     }
 
-    // 2. Top macOS-inspired translucent status strip with Conjunction branding & session picker
+    // 2. Clean minimalist top status bar (pure bare typography — zero oval pills or dots!)
     RowLayout {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.topMargin: 12
-        anchors.leftMargin: 22
-        anchors.rightMargin: 22
-        spacing: 12
+        anchors.topMargin: 14
+        anchors.leftMargin: 24
+        anchors.rightMargin: 24
+        spacing: 16
 
         RowLayout {
             spacing: 8
@@ -109,36 +123,21 @@ Item {
 
         Item { Layout.fillWidth: true }
 
-        // Interactive Session Switcher Pill (Conjunction / Plasma)
-        Rectangle {
-            id: sessionPill
-            Layout.preferredHeight: 26
-            Layout.preferredWidth: sessionRow.implicitWidth + 22
-            radius: 13
-            color: sessionMouse.containsMouse ? Qt.rgba(1, 0.97, 0.94, 0.18) : Qt.rgba(1, 0.97, 0.94, 0.10)
-            border.width: 1
-            border.color: Qt.rgba(1, 0.97, 0.94, 0.18)
+        // Clean typographic session switcher (no oval box, no dot!)
+        Text {
+            text: root.currentSessionName + " ▾"
+            color: sessionMouse.containsMouse
+                ? Qt.rgba(1.0, 0.98, 0.95, 1.0)
+                : Qt.rgba(0.95, 0.93, 0.90, 0.78)
+            font.family: "Inter"
+            font.pixelSize: 13
+            font.weight: Font.Medium
             Behavior on color { ColorAnimation { duration: 120 } }
 
-            RowLayout {
-                id: sessionRow
-                anchors.centerIn: parent
-                spacing: 6
-                Rectangle {
-                    width: 6; height: 6; radius: 3
-                    color: "#DFB88C"
-                }
-                Text {
-                    text: root.currentSessionName + " ▾"
-                    color: Qt.rgba(0.97, 0.96, 0.94, 0.92)
-                    font.family: "Inter"
-                    font.pixelSize: 12
-                    font.weight: Font.Medium
-                }
-            }
             MouseArea {
                 id: sessionMouse
                 anchors.fill: parent
+                anchors.margins: -6
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
@@ -149,12 +148,11 @@ Item {
             }
         }
 
-        // Hostname label
         Text {
             text: (typeof sddm !== "undefined" && sddm.hostName) ? sddm.hostName : "conjunction"
-            color: Qt.rgba(0.95, 0.93, 0.90, 0.65)
+            color: Qt.rgba(0.95, 0.93, 0.90, 0.52)
             font.family: "Inter"
-            font.pixelSize: 12
+            font.pixelSize: 13
             font.weight: Font.Medium
         }
     }
@@ -174,7 +172,6 @@ Item {
             font.family: "Inter"
             font.pixelSize: 22
             font.weight: Font.DemiBold
-            style: Text.Normal
         }
 
         Text {
@@ -200,7 +197,7 @@ Item {
         }
     }
 
-    // 4. Lower-Third macOS User Avatar & Liquid Glass Pill Password Entry
+    // 4. Lower-Third macOS User Avatar (supports real custom ~/.face.icon photo!) & Glass Password Entry
     ColumnLayout {
         id: loginCluster
         anchors.bottom: parent.bottom
@@ -208,12 +205,10 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         spacing: 14
 
-        // Circular User Avatar with brushed platinum-champagne ring
         RowLayout {
             Layout.alignment: Qt.AlignHCenter
             spacing: 18
 
-            // Previous user button (only when >1 user)
             Rectangle {
                 visible: userModel && userModel.count > 1
                 width: 28; height: 28; radius: 14
@@ -225,10 +220,11 @@ Item {
                 }
             }
 
+            // Brushed champagne-platinum circular avatar ring
             Rectangle {
-                width: 86
-                height: 86
-                radius: 43
+                width: 90
+                height: 90
+                radius: 45
                 gradient: Gradient {
                     GradientStop { position: 0.0; color: "#EBD7C0" }
                     GradientStop { position: 0.5; color: "#B89E84" }
@@ -236,15 +232,19 @@ Item {
                 }
 
                 Rectangle {
+                    id: avatarInner
                     anchors.fill: parent
                     anchors.margins: 2.5
-                    radius: 41
+                    radius: 43
+                    clip: true
                     gradient: Gradient {
                         GradientStop { position: 0.0; color: "#2D2927" }
                         GradientStop { position: 1.0; color: "#151312" }
                     }
 
+                    // Fallback monogram when no custom profile picture is set
                     Text {
+                        visible: avatarImg.status !== Image.Ready
                         anchors.centerIn: parent
                         text: root.currentDisplayName.charAt(0).toUpperCase()
                         color: "#F6EFE6"
@@ -252,10 +252,36 @@ Item {
                         font.pixelSize: 34
                         font.weight: Font.DemiBold
                     }
+
+                    // Real custom user profile picture (circular masked via MultiEffect!)
+                    Image {
+                        id: avatarImg
+                        anchors.fill: parent
+                        source: root.currentAvatarSource
+                        fillMode: Image.PreserveAspectCrop
+                        smooth: true
+                        mipmap: true
+                        visible: false
+                    }
+
+                    Rectangle {
+                        id: avatarCircleMask
+                        anchors.fill: parent
+                        radius: width / 2
+                        visible: false
+                        layer.enabled: true
+                    }
+
+                    MultiEffect {
+                        anchors.fill: parent
+                        source: avatarImg
+                        maskEnabled: true
+                        maskSource: avatarCircleMask
+                        visible: avatarImg.status === Image.Ready
+                    }
                 }
             }
 
-            // Next user button (only when >1 user)
             Rectangle {
                 visible: userModel && userModel.count > 1
                 width: 28; height: 28; radius: 14
@@ -278,7 +304,7 @@ Item {
             font.weight: Font.DemiBold
         }
 
-        // Frosted Liquid Glass Pill Password Field with spring-shake error feedback
+        // Frosted Liquid Glass Password Field with spring-shake error feedback
         Item {
             Layout.alignment: Qt.AlignHCenter
             width: 264
@@ -295,7 +321,6 @@ Item {
                     ? Qt.rgba(0.96, 0.88, 0.78, 0.42)
                     : Qt.rgba(1.0, 0.98, 0.95, 0.20)
 
-                // Top specular glass highlight
                 Rectangle {
                     anchors.top: parent.top
                     anchors.left: parent.left
@@ -336,7 +361,7 @@ Item {
 
                     Text {
                         anchors.fill: parent
-                        verticalAlignment: Text.AlignVCenter
+                        verticalAlignment: TextInput.AlignVCenter
                         text: "Enter Password"
                         color: Qt.rgba(0.95, 0.92, 0.88, 0.46)
                         font.family: "Inter"
@@ -345,7 +370,6 @@ Item {
                     }
                 }
 
-                // Inline macOS circular submit arrow button
                 Rectangle {
                     anchors.right: parent.right
                     anchors.rightMargin: 5
@@ -379,7 +403,6 @@ Item {
             }
         }
 
-        // Subtitle / Caps Lock / Error feedback
         Text {
             Layout.alignment: Qt.AlignHCenter
             text: root.errorText.length > 0
@@ -394,51 +417,13 @@ Item {
         }
     }
 
-    // 5. Conjunction Quirk — Bottom-Left Live Readiness Pill
-    Rectangle {
-        anchors.bottom: parent.bottom
-        anchors.left: parent.left
-        anchors.bottomMargin: 22
-        anchors.leftMargin: 24
-        height: 28
-        width: quirkRow.implicitWidth + 24
-        radius: 14
-        color: Qt.rgba(0.08, 0.08, 0.09, 0.52)
-        border.width: 1
-        border.color: Qt.rgba(1, 0.96, 0.92, 0.14)
-
-        RowLayout {
-            id: quirkRow
-            anchors.centerIn: parent
-            spacing: 8
-
-            Rectangle {
-                width: 7; height: 7; radius: 3.5
-                color: "#DFB88C"
-                SequentialAnimation on opacity {
-                    loops: Animation.Infinite
-                    NumberAnimation { to: 0.42; duration: 1500; easing.type: Easing.InOutSine }
-                    NumberAnimation { to: 1.00; duration: 1500; easing.type: Easing.InOutSine }
-                }
-            }
-
-            Text {
-                text: "Conjunction OS 45  •  Wayland  •  Windows Layer Ready"
-                color: Qt.rgba(0.92, 0.89, 0.85, 0.78)
-                font.family: "Inter"
-                font.pixelSize: 11
-                font.weight: Font.Medium
-            }
-        }
-    }
-
-    // 6. Bottom-Right macOS Circular Frosted Power Pill Row (Sleep / Restart / Shut Down)
+    // 5. Bottom-Right macOS Circular Frosted Power Controls (Sleep / Restart / Shut Down)
     RowLayout {
         anchors.bottom: parent.bottom
         anchors.right: parent.right
-        anchors.bottomMargin: 20
-        anchors.rightMargin: 24
-        spacing: 14
+        anchors.bottomMargin: 22
+        anchors.rightMargin: 26
+        spacing: 16
 
         Repeater {
             model: [

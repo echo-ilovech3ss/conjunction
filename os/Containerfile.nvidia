@@ -50,14 +50,18 @@ RUN set -euo pipefail; \
     # Build open kernel modules (Turing+ GPUs) deterministically without host lspci detection.
     printf '%s\n' '%_with_kmod_nvidia_open 1' > /etc/rpm/macros.nvidia-kmod; \
     chmod 0644 /etc/rpm/macros.nvidia-kmod; \
+    # PAM limits (* nofile 1048576 for bare-metal Wine esync) exceed container RLIMIT_NOFILE
+    # caps on CI runners, causing runuser inside akmods to fail with EPERM. Remove in this
+    # ephemeral builder stage only; Stage 2 preserves the file cleanly on the final image.
+    rm -f /etc/security/limits.d/80-conjunction-nofile.conf; \
     dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y akmod-nvidia; \
     mkdir -p /run/akmods /out/kmods; \
-    if ! akmods --force --kernels "${KVER}" --kmod nvidia; then \
+    akmods --force --kernels "${KVER}" --kmod nvidia || true; \
+    MODPATH="$(find "/usr/lib/modules/${KVER}/extra/nvidia" -maxdepth 1 -type f -name 'nvidia.ko*' 2>/dev/null | head -n 1 || true)"; \
+    if [ -z "${MODPATH}" ]; then \
       find /var/cache/akmods/nvidia -maxdepth 1 -type f -name '*.log' -exec cat {} + >&2 || true; \
       exit 1; \
     fi; \
-    MODPATH="$(find "/usr/lib/modules/${KVER}/extra/nvidia" -maxdepth 1 -type f -name 'nvidia.ko*' | head -n 1)"; \
-    test -n "${MODPATH}"; \
     modinfo -F license "${MODPATH}" | tee /dev/stderr | grep -qiE 'MIT|GPL'; \
     find /var/cache/akmods/nvidia -maxdepth 1 -type f -name 'kmod-nvidia-*.rpm' ! -name '*-debuginfo-*' -exec cp -t /out/kmods {} +; \
     test -n "$(ls -A /out/kmods)"

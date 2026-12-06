@@ -55,7 +55,9 @@ class ShellState : public QObject {
     Q_PROPERTY(QString systemTime READ systemTime NOTIFY systemTimeChanged)
     Q_PROPERTY(bool isDark READ isDark WRITE setIsDark NOTIFY themeChanged)
     Q_PROPERTY(QString accentColor READ accentColor WRITE setAccentColor NOTIFY accentColorChanged)
+    Q_PROPERTY(QString desktopWallpaper READ desktopWallpaper WRITE setDesktopWallpaper NOTIFY desktopWallpaperChanged)
     Q_PROPERTY(bool notchBar READ notchBar WRITE setNotchBar NOTIFY notchBarChanged)
+    Q_PROPERTY(bool hasWindowsDualBoot READ hasWindowsDualBoot NOTIFY windowsDualBootChanged)
     Q_PROPERTY(bool trashFull READ trashFull NOTIFY trashFullChanged)
 
     // Search / Quick Search + Quick Look
@@ -143,8 +145,11 @@ public:
     void setIsDark(bool dark);
     QString accentColor() const;
     void setAccentColor(const QString &accent);
+    QString desktopWallpaper() const;
+    void setDesktopWallpaper(const QString &wallpaper);
     bool notchBar() const;
     void setNotchBar(bool notch);
+    bool hasWindowsDualBoot() const;
     bool trashFull() const;
 
     bool spotlightVisible() const;
@@ -369,7 +374,9 @@ Q_SIGNALS:
     void systemTimeChanged();
     void themeChanged();
     void accentColorChanged();
+    void desktopWallpaperChanged();
     void notchBarChanged();
+    void windowsDualBootChanged();
     void trashFullChanged();
     void systemActionTriggered(const QString &action);
 
@@ -436,6 +443,7 @@ private:
     void syncWineThemeAsync();
     void loadQuickNote();
     void saveQuickNote();
+    void probeWindowsDualBoot();
     void pollMprisMedia();
     void pollBattery();
     void pollBacklight();
@@ -471,7 +479,10 @@ private:
     QString m_systemTime;
     bool m_isDark = true;
     QString m_accentColor = "blue";
+    QString m_desktopWallpaper = "obsidian-dunes";
     bool m_notchBar = false;
+    bool m_windowsEfiEntryFound = false;
+    bool m_windowsBootMenuEnabled = true;
     bool m_trashFull = false;
 
     bool m_spotlightVisible = false;

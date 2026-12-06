@@ -95,7 +95,7 @@ jobs:
         run: |
           sudo podman run --rm "localhost/conjunction:45-${{ matrix.arch }}" /bin/bash -euo pipefail -c '
             bootc container lint --fatal-warnings
-            for bin in conj-appd conj-open conj-bundle conj-appctl conj-sysd conj-shelld conj-notificationd conjunction-files conjunction-settings conjunction-terminal; do
+            for bin in conj-appd conj-open conj-bundle conj-appctl conj-sysd conj-shelld conj-notificationd conjunction-files conjunction-settings conjunction-terminal conjunction-setup conj-reboot-windows; do
               test -x "/usr/bin/${bin}"
             done
             test -L /Applications

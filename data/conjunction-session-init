@@ -25,6 +25,13 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 if command -v systemctl >/dev/null 2>&1 && systemctl --user start conjunction-session.target 2>/dev/null; then
+    # Launch customizable Setup Assistant once on first interactive desktop login
+    if [ ! -f "${HOME}/.config/conjunction/setup-complete" ] \
+       && [ -x /usr/bin/conjunction-setup ] \
+       && [ -z "${CONJUNCTION_SKIP_SETUP:-}" ] \
+       && [ "${USER:-}" != "root" ]; then
+        (sleep 1 && /usr/bin/conjunction-setup >/dev/null 2>&1) &
+    fi
     end_session() {
         systemctl --user stop conjunction-session.target graphical-session.target 2>/dev/null || true
     }

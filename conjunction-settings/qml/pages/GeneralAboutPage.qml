@@ -31,20 +31,14 @@ ScrollView {
                 anchors.margins: 20
                 spacing: 20
 
-                // Operating System Logo / Badge
-                Rectangle {
+                // Official Conjunction OS Logo
+                Image {
                     Layout.preferredWidth: 72
                     Layout.preferredHeight: 72
-                    radius: 18
-                    color: Theme.accent
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "CJ"
-                        font.pixelSize: 26
-                        font.bold: true
-                        color: "#FFFFFF"
-                    }
+                    source: "file:///usr/share/conjunction/assets/conjunction.png"
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
                 }
 
                 ColumnLayout {
@@ -58,6 +52,15 @@ ScrollView {
                         text: Appearance.stressMode ? Appearance.stressLongTitle : SystemInfo.osName
                         font: Typography.title
                         color: Theme.textPrimary
+                        elide: Text.ElideRight
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: "Created by " + SystemInfo.creatorCredit
+                        font: Typography.headline
+                        color: Theme.accent
                         elide: Text.ElideRight
                     }
 
@@ -79,6 +82,25 @@ ScrollView {
                         elide: Text.ElideRight
                     }
                 }
+            }
+        }
+
+        // Personalization & Setup Actions
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+
+            Controls.Button {
+                Layout.fillWidth: true
+                text: "Change Profile Photo..."
+                onClicked: SystemInfo.pickAvatar()
+            }
+
+            Controls.Button {
+                Layout.fillWidth: true
+                text: "Open Setup Assistant..."
+                isDefault: true
+                onClicked: SystemInfo.openSetupAssistant()
             }
         }
 
@@ -161,6 +183,49 @@ ScrollView {
                     }
                     Text {
                         text: Appearance.stressMode ? Appearance.stressCompoundWord : SystemInfo.graphicsDevice
+                        font: Typography.body
+                        color: Theme.textPrimary
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.separator }
+
+                // Creator & Repository
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "Creator"
+                        font: Typography.controlLabel
+                        color: Theme.textSecondary
+                        Layout.preferredWidth: 140
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        text: SystemInfo.creatorCredit
+                        font: Typography.body
+                        color: Theme.textPrimary
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.separator }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "Repository"
+                        font: Typography.controlLabel
+                        color: Theme.textSecondary
+                        Layout.preferredWidth: 140
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        text: "github.com/echo-ilovech3ss/conjunction"
                         font: Typography.body
                         color: Theme.textPrimary
                         Layout.fillWidth: true

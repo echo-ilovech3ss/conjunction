@@ -224,7 +224,7 @@ case "${1:-help}" in
         podman exec cjbuild bash -c '
             mkdir -p /tmp/cj-src
             rm -rf /tmp/cj-src/*
-            cp -a /src/Cargo.toml /src/Cargo.lock /src/engine.py /src/cli.py /src/docs /src/assets /src/conjunction-core /src/conj-open /src/conj-bundle /src/conj-appd /src/conj-appctl /src/conj-sysd /src/application /src/cj /src/app_sync /src/conjunction-design /src/conj-shelld /src/conjunction-files /src/conjunction-settings /src/conjunction-terminal /src/conj-notificationd /src/kwin /src/data /src/plasma /src/os /tmp/cj-src/
+            cp -a /src/Cargo.toml /src/Cargo.lock /src/engine.py /src/cli.py /src/docs /src/assets /src/scripts /src/conjunction-core /src/conj-open /src/conj-bundle /src/conj-appd /src/conj-appctl /src/conj-sysd /src/application /src/cj /src/app_sync /src/conjunction-design /src/conj-shelld /src/conjunction-files /src/conjunction-settings /src/conjunction-terminal /src/conjunction-setup /src/conj-notificationd /src/kwin /src/data /src/plasma /src/os /tmp/cj-src/
             find /tmp/cj-src -type f \( -name "*.cpp" -o -name "*.h" -o -name "*.qml" -o -name "*.frag" -o -name "*.vert" -o -name "*.js" -o -name "*.json" -o -name "*.rs" -o -name "*.toml" -o -name "*.sh" -o -name "*.css" -o -name "*.ini" -o -name "*.colors" -o -name "*.conf" -o -name "*.rules" -o -name "*.desktop" -o -name "*.plymouth" -o -name "*.script" -o -name "qmldir" -o -name "CMakeLists.txt" -o -name "kwinrc" -o -name "kdeglobals" \) -exec sed -i "s/\r$//" {} +
         '
         ;;
@@ -265,16 +265,21 @@ case "${1:-help}" in
             cp -a "${R}/conjunction-design/qml/QtQuick" /tmp/stage-out/usr/share/conjunction/qml/
             install -Dm755 "${R}/data/conjunction-session" /tmp/stage-out/usr/bin/conjunction-session
             install -Dm755 "${R}/data/conjunction-session-init" /tmp/stage-out/usr/bin/conjunction-session-init
+            install -Dm755 "${R}/scripts/dual-boot/conj-reboot-windows.sh" /tmp/stage-out/usr/bin/conj-reboot-windows
+            install -Dm755 "${R}/scripts/dual-boot/sync-bt-keys-from-windows.py" /tmp/stage-out/usr/bin/conj-sync-bt-keys
             install -Dm644 "${R}/data/conjunction-kwin-bridge.js" /tmp/stage-out/usr/share/kwin/scripts/conjunction-kwin-bridge/contents/code/main.js
             mkdir -p /tmp/stage-out/usr/share/kwin/effects/conjunction-overview /tmp/stage-out/usr/lib/systemd/user \
                 /tmp/stage-out/usr/share/wallpapers/Conjunction /tmp/stage-out/usr/share/conjunction/assets \
-                /tmp/stage-out/usr/share/plymouth/themes/conjunction /tmp/stage-out/usr/share/sddm/themes/conjunction
+                /tmp/stage-out/usr/share/plymouth/themes/conjunction /tmp/stage-out/usr/share/sddm/themes/conjunction \
+                /tmp/stage-out/usr/share/polkit-1/actions
             cp -a "${R}/data/conjunction-overview/." /tmp/stage-out/usr/share/kwin/effects/conjunction-overview/
             cp -a "${R}/data/systemd/user/." /tmp/stage-out/usr/lib/systemd/user/
             cp -a "${R}/data/wallpapers/." /tmp/stage-out/usr/share/wallpapers/Conjunction/
             cp -a "${R}/assets/." /tmp/stage-out/usr/share/conjunction/assets/
             cp -a "${R}/data/plymouth-theme/conjunction/." /tmp/stage-out/usr/share/plymouth/themes/conjunction/
             cp -a "${R}/data/sddm-theme/conjunction/." /tmp/stage-out/usr/share/sddm/themes/conjunction/
+            install -Dm644 "${R}/data/org.conjunction.packages.policy" /tmp/stage-out/usr/share/polkit-1/actions/org.conjunction.packages.policy
+            install -Dm644 "${R}/data/applications/conjunction-setup.desktop" /tmp/stage-out/usr/share/applications/conjunction-setup.desktop
             install -Dm644 "${R}/data/applications/conjunction-windows.desktop" /tmp/stage-out/usr/share/applications/conjunction-windows.desktop
             install -Dm644 "${R}/data/conjunction-files.desktop" /tmp/stage-out/usr/share/applications/conjunction-files.desktop
             install -Dm644 "${R}/data/conjunction-settings.desktop" /tmp/stage-out/usr/share/applications/conjunction-settings.desktop

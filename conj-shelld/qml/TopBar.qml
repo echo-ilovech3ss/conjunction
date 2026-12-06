@@ -375,7 +375,7 @@ Item {
     function openSystemMenu() {
         root.openMenuIndex = -1;
         root.activeMenuX = 8;
-        root.activeMenuChildren = [
+        var items = [
             { "id": -10, "label": "About This Computer", "action": "about", "shortcut": "", "enabled": true },
             { "id": -97, "separator": true },
             { "id": -11, "label": "System Settings...", "action": "settings", "shortcut": "", "enabled": true },
@@ -385,12 +385,18 @@ Item {
             { "id": -19, "label": "Force Quit...", "action": "forcequit", "shortcut": "⌥⌘⎋", "enabled": true },
             { "id": -96, "separator": true },
             { "id": -13, "label": "Sleep", "action": "suspend", "shortcut": "", "enabled": true },
-            { "id": -14, "label": "Restart...", "action": "restart", "shortcut": "", "enabled": true },
+            { "id": -14, "label": "Restart...", "action": "restart", "shortcut": "", "enabled": true }
+        ];
+        if (ShellState.hasWindowsDualBoot) {
+            items.push({ "id": -26, "label": "Restart into Windows...", "action": "restartWindows", "shortcut": "", "enabled": true });
+        }
+        items.push(
             { "id": -15, "label": "Shut Down...", "action": "shutdown", "shortcut": "", "enabled": true },
             { "id": -98, "separator": true },
             { "id": -16, "label": "Lock Screen", "action": "lock", "shortcut": "⌃⌘Q", "enabled": true },
             { "id": -17, "label": "Log Out...", "action": "logout", "shortcut": "⇧⌘Q", "enabled": true }
-        ];
+        );
+        root.activeMenuChildren = items;
     }
 
     function openAppMenu(xPos) {

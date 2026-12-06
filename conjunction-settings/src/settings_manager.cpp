@@ -220,6 +220,12 @@ void SettingsManager::onDBusSettingChanged(const QString &key, const QDBusVarian
             m_hotCornerBottomRight = code;
             Q_EMIT hotCornerBottomRightChanged();
         }
+    } else if (key == "desktop.wallpaper") {
+        QString wp = value.toString();
+        if (m_desktopWallpaper != wp) {
+            m_desktopWallpaper = wp;
+            Q_EMIT desktopWallpaperChanged();
+        }
     }
 }
 

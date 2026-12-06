@@ -267,6 +267,7 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     refreshTrashState();
     loadDockConfig();
     updateDockItems();
+    probeWindowsDualBoot();
     QTimer::singleShot(300, this, &ShellState::refreshHardwareState);
 }
 
@@ -616,6 +617,9 @@ void ShellState::loadSettings()
     QString mode = s.value("Appearance/mode", "dark").toString();
     m_isDark = (mode == "dark");
     m_accentColor = s.value("Appearance/accent", "blue").toString();
+    m_desktopWallpaper = s.value("Desktop/wallpaper", "obsidian-dunes").toString();
+    m_notchBar = s.value("TopBar/notch", false).toBool();
+    m_windowsBootMenuEnabled = s.value("System/windowsBootMenu", true).toBool();
 
     if (s.contains("Dock/magnification")) {
         m_dockMagnification = s.value("Dock/magnification", true).toBool();
@@ -665,6 +669,12 @@ void ShellState::saveSetting(const QString &key, const QVariant &val)
         s.setValue("Appearance/mode", val.toString());
     } else if (key == "appearance.accent" || key == "Appearance/accent") {
         s.setValue("Appearance/accent", val.toString());
+    } else if (key == "desktop.wallpaper" || key == "Desktop/wallpaper") {
+        s.setValue("Desktop/wallpaper", val.toString());
+    } else if (key == "topbar.notch" || key == "TopBar/notch") {
+        s.setValue("TopBar/notch", val.toBool());
+    } else if (key == "system.windowsBootMenu" || key == "System/windowsBootMenu") {
+        s.setValue("System/windowsBootMenu", val.toBool());
     } else if (key == "dock.size" || key == "Dock/size") {
         s.setValue("Dock/size", val.toInt());
     } else if (key == "dock.magnification") {
@@ -700,6 +710,9 @@ QDBusVariant ShellState::GetSetting(const QString &key) const
 {
     if (key == "appearance.mode" || key == "Appearance/mode") return QDBusVariant(m_isDark ? "dark" : "light");
     if (key == "appearance.accent" || key == "Appearance/accent") return QDBusVariant(m_accentColor);
+    if (key == "desktop.wallpaper" || key == "Desktop/wallpaper") return QDBusVariant(m_desktopWallpaper);
+    if (key == "topbar.notch" || key == "TopBar/notch") return QDBusVariant(m_notchBar);
+    if (key == "system.windowsBootMenu" || key == "System/windowsBootMenu") return QDBusVariant(m_windowsBootMenuEnabled);
     if (key == "dock.size" || key == "Dock/size") return QDBusVariant(m_dockTileSize);
     if (key == "dock.magnification") return QDBusVariant(m_dockMagnification);
     if (key == "dock.magnificationScale") return QDBusVariant(m_dockScaleMax);
@@ -730,6 +743,23 @@ bool ShellState::SetSetting(const QString &key, const QDBusVariant &dbusValue)
     }
     if (key == "appearance.accent" || key == "Appearance/accent") {
         setAccentColor(value.toString().toLower());
+        return true;
+    }
+    if (key == "desktop.wallpaper" || key == "Desktop/wallpaper") {
+        setDesktopWallpaper(value.toString());
+        return true;
+    }
+    if (key == "topbar.notch" || key == "TopBar/notch") {
+        setNotchBar(value.toBool());
+        return true;
+    }
+    if (key == "system.windowsBootMenu" || key == "System/windowsBootMenu") {
+        const bool enabled = value.toBool();
+        if (m_windowsBootMenuEnabled != enabled) {
+            m_windowsBootMenuEnabled = enabled;
+            saveSetting("system.windowsBootMenu", enabled);
+            Q_EMIT windowsDualBootChanged();
+        }
         return true;
     }
     if (key == "dock.size" || key == "Dock/size") {
@@ -806,6 +836,9 @@ QVariantMap ShellState::GetAllSettings() const
     QVariantMap map;
     map["appearance.mode"] = m_isDark ? "dark" : "light";
     map["appearance.accent"] = m_accentColor;
+    map["desktop.wallpaper"] = m_desktopWallpaper;
+    map["topbar.notch"] = m_notchBar;
+    map["system.windowsBootMenu"] = m_windowsBootMenuEnabled;
     map["dock.size"] = m_dockTileSize;
     map["dock.magnification"] = m_dockMagnification;
     map["dock.magnificationScale"] = m_dockScaleMax;
@@ -1891,6 +1924,10 @@ void ShellState::requestSystemAction(const QString &action)
     if (action == "lock") lockScreen();
     else if (action == "suspend" || action == "sleep") suspendSession();
     else if (action == "restart" || action == "reboot") restartSystem();
+    else if (action == "restartWindows") {
+        QProcess::startDetached(QStringLiteral("pkexec"), {QStringLiteral("/usr/bin/conj-reboot-windows")});
+        Q_EMIT systemActionTriggered("restartWindows");
+    }
     else if (action == "shutdown" || action == "poweroff") shutdownSystem();
     else if (action == "logout") logoutSession();
 }
@@ -2211,12 +2248,43 @@ void ShellState::setAccentColor(const QString &accent)
     }
 }
 
+QString ShellState::desktopWallpaper() const { return m_desktopWallpaper; }
+void ShellState::setDesktopWallpaper(const QString &wallpaper)
+{
+    if (m_desktopWallpaper != wallpaper && !wallpaper.isEmpty()) {
+        m_desktopWallpaper = wallpaper;
+        saveSetting("desktop.wallpaper", wallpaper);
+        Q_EMIT desktopWallpaperChanged();
+    }
+}
+
 bool ShellState::notchBar() const { return m_notchBar; }
 void ShellState::setNotchBar(bool notch)
 {
     if (m_notchBar != notch) {
         m_notchBar = notch;
+        saveSetting("topbar.notch", notch);
         Q_EMIT notchBarChanged();
+    }
+}
+
+bool ShellState::hasWindowsDualBoot() const
+{
+    return m_windowsEfiEntryFound && m_windowsBootMenuEnabled;
+}
+
+void ShellState::probeWindowsDualBoot()
+{
+    m_windowsEfiEntryFound = false;
+    if (!QDir(QStringLiteral("/sys/firmware/efi")).exists()
+        || !QFile::exists(QStringLiteral("/usr/bin/conj-reboot-windows"))) {
+        return;
+    }
+    QProcess p;
+    p.start(QStringLiteral("/usr/bin/conj-reboot-windows"), {QStringLiteral("--check")});
+    if (p.waitForFinished(600) && p.exitCode() == 0) {
+        m_windowsEfiEntryFound = true;
+        Q_EMIT windowsDualBootChanged();
     }
 }
 

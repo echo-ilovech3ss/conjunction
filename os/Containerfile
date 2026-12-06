@@ -109,7 +109,7 @@ RUN set -euo pipefail; \
 # 3. Copy repo in one layer, patch MacTahoe trademark icons, build Rust + C++/Qt6/KF6/KWin, and stage /out
 COPY . /src
 
-ARG CMAKE_COMPONENTS="conjunction-design conj-shelld conjunction-files conjunction-settings conjunction-terminal kwin data/dolphin-plugin"
+ARG CMAKE_COMPONENTS="conjunction-design conj-shelld conjunction-files conjunction-settings conjunction-terminal conjunction-setup kwin data/dolphin-plugin"
 
 RUN set -euo pipefail; \
     R="/src"; \
@@ -179,12 +179,15 @@ RUN set -euo pipefail; \
     install -Dm644 "${R}/data/conjunction.desktop" /out/usr/share/wayland-sessions/conjunction.desktop; \
     install -Dm755 "${R}/data/conjunction-session" /out/usr/bin/conjunction-session; \
     install -Dm755 "${R}/data/conjunction-session-init" /out/usr/bin/conjunction-session-init; \
+    install -Dm755 "${R}/scripts/dual-boot/conj-reboot-windows.sh" /out/usr/bin/conj-reboot-windows; \
+    install -Dm755 "${R}/scripts/dual-boot/sync-bt-keys-from-windows.py" /out/usr/bin/conj-sync-bt-keys; \
     install -Dm644 -t /out/usr/share/applications \
       "${R}/data/conjunction-files.desktop" \
       "${R}/data/conjunction-settings.desktop" \
       "${R}/data/conjunction-terminal.desktop" \
       "${R}/data/applications/conjunction-cdmg.desktop" \
       "${R}/data/applications/conjunction-open.desktop" \
+      "${R}/data/applications/conjunction-setup.desktop" \
       "${R}/data/applications/conjunction-windows.desktop"; \
     ln -sfn conjunction-files.desktop /out/usr/share/applications/org.conjunction.files.desktop; \
     ln -sfn conjunction-settings.desktop /out/usr/share/applications/org.conjunction.settings.desktop; \
@@ -225,6 +228,7 @@ ARG TARGETARCH
 
 LABEL org.opencontainers.image.title="Conjunction OS" \
       org.opencontainers.image.description="Conjunction desktop environment on Fedora 45 Kinoite bootc" \
+      org.opencontainers.image.authors="Shreyas (@echo-ilovech3ss)" \
       org.opencontainers.image.source="https://github.com/echo-ilovech3ss/conjunction" \
       containers.bootc="1"
 
@@ -326,6 +330,9 @@ RUN set -euo pipefail; \
     chmod 0755 \
       /usr/bin/conjunction-session \
       /usr/bin/conjunction-session-init \
+      /usr/bin/conjunction-setup \
+      /usr/bin/conj-reboot-windows \
+      /usr/bin/conj-sync-bt-keys \
       /etc/xdg/plasma-workspace/env/conjunction-apps.sh \
       /usr/share/kio/servicemenus/conjunction-app.desktop \
       /usr/share/conjunction/Applications/Terminal.app/Contents/MacOS/conjunction-terminal; \
@@ -374,7 +381,7 @@ RUN set -euo pipefail; \
     if [ -d /var/lib/sddm ] && ! grep -rq '/var/lib/sddm' /usr/lib/tmpfiles.d/ 2>/dev/null; then \
       printf 'd /var/lib/sddm 0750 sddm sddm -\n' > /usr/lib/tmpfiles.d/conjunction-sddm.conf; \
     fi; \
-    # Clean caches/logs/tmp (including hidden dirs like /tmp/.cache/mesa_shader_cache) before bootc lint
+    # Clean caches/logs/tmp (including hidden dirs like /tmp/.cache/mesa_shader_cache and /run/sddm) before bootc lint
     find /tmp /var/tmp -mindepth 1 -delete; \
-    rm -rf /var/cache/libdnf5 /var/cache/dnf /var/cache/ldconfig /var/lib/dnf /var/log/* /run/dnf; \
+    rm -rf /var/cache/libdnf5 /var/cache/dnf /var/cache/ldconfig /var/lib/dnf /var/log/* /run/dnf /run/sddm; \
     bootc container lint --fatal-warnings

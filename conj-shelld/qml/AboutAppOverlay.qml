@@ -9,8 +9,8 @@ Item {
     property Item backdropItem: null
 
     readonly property var info: ShellState.aboutAppInfo || ({})
-    width: Math.min(320, parent ? parent.width - 32 : 320)
-    height: 250
+    width: Math.min(340, parent ? parent.width - 32 : 340)
+    height: 274
     focus: visible
     onVisibleChanged: if (visible) forceActiveFocus()
     Keys.onEscapePressed: ShellState.aboutAppVisible = false
@@ -77,10 +77,20 @@ Item {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
-                text: root.info.id || ""
+                text: (root.info.id || "")
                 color: Theme.tertiaryLabelColor
                 font: Typography.caption1
                 elide: Text.ElideMiddle
+            }
+
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                text: "Conjunction OS · Created by Shreyas (@echo-ilovech3ss)"
+                color: Theme.secondaryLabelColor
+                font: Typography.caption1
+                elide: Text.ElideRight
             }
 
             Item { Layout.fillHeight: true }

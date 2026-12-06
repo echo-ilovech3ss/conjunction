@@ -4,7 +4,7 @@ project(conjunction-settings LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Qml DBus)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Qml DBus Widgets)
 find_package(KF6Config REQUIRED)
 find_package(KF6Solid REQUIRED)
 find_package(KF6NetworkManagerQt REQUIRED)
@@ -44,6 +44,7 @@ target_link_libraries(conjunction-settings PRIVATE
     Qt6::Quick
     Qt6::Qml
     Qt6::DBus
+    Qt6::Widgets
     KF6::ConfigCore
     KF6::ConfigGui
     KF6::Solid

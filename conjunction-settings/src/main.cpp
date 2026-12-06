@@ -1,4 +1,4 @@
-#include <QGuiApplication>
+#include <QApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
@@ -6,6 +6,7 @@
 #include <QIcon>
 #include <QQuickImageProvider>
 #include <QPainter>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QDir>
 #include <QDebug>
@@ -20,6 +21,26 @@
 #include "display_backend.h"
 #include "audio_backend.h"
 #include "windows_backend.h"
+
+class AvatarImageProvider : public QQuickImageProvider {
+public:
+    AvatarImageProvider() : QQuickImageProvider(QQuickImageProvider::Pixmap) {}
+
+    QPixmap requestPixmap(const QString &id, QSize *size, const QSize &requestedSize) override {
+        Q_UNUSED(id);
+        QString path = QDir::homePath() + QStringLiteral("/.face.icon");
+        if (!QFile::exists(path)) {
+            path = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+                   + QStringLiteral("/conjunction/avatar.png");
+        }
+        QPixmap pix(path);
+        if (!pix.isNull() && requestedSize.isValid() && requestedSize.width() > 0 && requestedSize.height() > 0) {
+            pix = pix.scaled(requestedSize, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        }
+        if (size) *size = pix.size();
+        return pix;
+    }
+};
 
 class IconImageProvider : public QQuickImageProvider {
 public:
@@ -69,10 +90,10 @@ public:
 
 int main(int argc, char *argv[])
 {
-    QGuiApplication::setApplicationName("conjunction-settings");
-    QGuiApplication::setApplicationDisplayName("System Settings");
-    QGuiApplication::setOrganizationName("Conjunction");
-    QGuiApplication::setDesktopFileName("org.conjunction.settings");
+    QApplication::setApplicationName("conjunction-settings");
+    QApplication::setApplicationDisplayName("System Settings");
+    QApplication::setOrganizationName("Conjunction");
+    QApplication::setDesktopFileName("org.conjunction.settings");
 
     if (QIcon::themeName().isEmpty() || QIcon::themeName() == "hicolor") {
         QIcon::setThemeName("breeze-dark");
@@ -84,7 +105,7 @@ int main(int argc, char *argv[])
         }
     }
 
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
 
     QCommandLineParser parser;
     parser.setApplicationDescription("Conjunction System Settings");
@@ -165,6 +186,7 @@ int main(int argc, char *argv[])
 
     QQmlApplicationEngine engine;
     engine.addImageProvider("icon", new IconImageProvider());
+    engine.addImageProvider("avatar", new AvatarImageProvider());
 
     QString appDir = QCoreApplication::applicationDirPath();
     engine.addImportPath("/usr/lib/qt6/qml");
