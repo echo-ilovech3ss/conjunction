@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Conjunction
+Description=Conjunction OS custom macOS-inspired obsidian boot animation with luminous convergence glow
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/conjunction
+ScriptFile=/usr/share/plymouth/themes/conjunction/conjunction.script

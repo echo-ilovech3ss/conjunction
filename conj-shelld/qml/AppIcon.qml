@@ -14,26 +14,16 @@ Item {
     property string glyph: builtin ? builtin.glyph : (iconName !== "" ? iconName : "applications")
     // Drawn-fallback colours; Conjunction's own apps have fixed ones, others derive
     // a hue from the app id.
-    property color topColor: builtin ? builtin.top : Qt.hsla(hue, 0.78, 0.62, 1.0)
-    property color bottomColor: builtin ? builtin.bottom : Qt.hsla((hue + 0.04) % 1.0, 0.82, 0.44, 1.0)
+    property color topColor: builtin ? builtin.top : "#3B3C42"
+    property color bottomColor: builtin ? builtin.bottom : "#1A1B1F"
 
     readonly property var builtin: ({
-        "org.conjunction.files": { "top": "#7FD0FF", "bottom": "#1468F0", "glyph": "folder" },
-        "org.kde.plasma-systemmonitor": { "top": "#56E08D", "bottom": "#1B9E56", "glyph": "activity" }
+        "org.conjunction.files": { "top": "#C4B4A2", "bottom": "#6E6256", "glyph": "folder" },
+        "org.kde.plasma-systemmonitor": { "top": "#2D3B38", "bottom": "#121817", "glyph": "activity" }
     })[appId]
 
-    // Dark symbolic theme icons (e.g. System Monitor) disappear into the Dark Glass Dock;
-    // render them inside a luminous macOS 27 layered squircle plate.
-    readonly property bool needsPlate: appId === "org.kde.plasma-systemmonitor"
-        || iconName === "utilities-system-monitor"
-        || iconName === "ksysguardd"
-
-    readonly property real hue: {
-        var h = 0;
-        for (var i = 0; i < appId.length; ++i) h = (h * 31 + appId.charCodeAt(i)) % 360;
-        return h / 360.0;
-    }
-    readonly property string themeIcon: needsPlate ? "" : ShellState.appIconName(appId, iconName)
+    // Prefer bespoke bundled macOS 27 studio icons & theme art; fall back to obsidian/warm-metallic squircle
+    readonly property string themeIcon: ShellState.appIconName(appId, iconName)
 
     implicitWidth: 54
     implicitHeight: 54

@@ -12,6 +12,8 @@
 *.csv text eol=lf
 *.frag text eol=lf
 *.vert text eol=lf
+*.plymouth text eol=lf
+*.script text eol=lf
 kwinrc text eol=lf
 kdeglobals text eol=lf
 archiso/airootfs/usr/local/bin/* text eol=lf

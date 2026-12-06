@@ -200,7 +200,7 @@ RUN set -euo pipefail; \
     install -Dm644 "${R}/data/tmpfiles.d/conjunction-apps.conf" /out/usr/lib/tmpfiles.d/conjunction-apps.conf; \
     install -Dm644 "${R}/data/fontconfig/99-conjunction-fonts.conf" /out/etc/fonts/conf.d/99-conjunction-fonts.conf; \
     install -Dm644 "${R}/data/mimeapps.list" /out/etc/xdg/conjunction-mimeapps.list; \
-    mkdir -p /out/usr/lib/systemd/user /out/usr/share/kwin/scripts/conjunction-kwin-bridge/contents/code /out/usr/share/kwin/effects/conjunction-overview /out/usr/share/conjunction/Applications/Terminal.app /out/usr/share/wallpapers/Conjunction /out/usr/share/plasma/look-and-feel /out/usr/share/conjunction/assets; \
+    mkdir -p /out/usr/lib/systemd/user /out/usr/share/kwin/scripts/conjunction-kwin-bridge/contents/code /out/usr/share/kwin/effects/conjunction-overview /out/usr/share/conjunction/Applications/Terminal.app /out/usr/share/wallpapers/Conjunction /out/usr/share/plasma/look-and-feel /out/usr/share/conjunction/assets /out/usr/share/plymouth/themes/conjunction /out/usr/share/sddm/themes/conjunction; \
     cp -a "${R}/data/systemd/user/." /out/usr/lib/systemd/user/; \
     install -Dm644 "${R}/data/conjunction-kwin-bridge.js" /out/usr/share/kwin/scripts/conjunction-kwin-bridge/contents/code/main.js; \
     cp -a "${R}/data/conjunction-overview/." /out/usr/share/kwin/effects/conjunction-overview/; \
@@ -208,6 +208,8 @@ RUN set -euo pipefail; \
     cp -a "${R}/data/wallpapers/." /out/usr/share/wallpapers/Conjunction/; \
     cp -a "${R}/plasma/look-and-feel/." /out/usr/share/plasma/look-and-feel/; \
     cp -a "${R}/assets/." /out/usr/share/conjunction/assets/; \
+    cp -a "${R}/data/plymouth-theme/conjunction/." /out/usr/share/plymouth/themes/conjunction/; \
+    cp -a "${R}/data/sddm-theme/conjunction/." /out/usr/share/sddm/themes/conjunction/; \
     install -Dm644 "${R}/os/ASSETS-LICENSES.md" /out/usr/share/licenses/conjunction/ASSETS-LICENSES.md; \
     # Fedora bootc overrides + authoritative Plasma globals (kdeglobals, kwinrc)
     cp -a "${R}/os/files/." /out/; \
@@ -260,8 +262,9 @@ RUN set -euo pipefail; \
       gstreamer1-plugins-ugly \
       gstreamer1-plugins-bad-freeworld; \
     ARCH="$(uname -m)"; \
-    # Cross-arch Windows compatibility helpers & metric-compatible Windows fonts
+    # Cross-arch boot/login theming, Windows compatibility helpers & metric-compatible Windows fonts
     dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --skip-unavailable \
+      plymouth-plugin-script sddm sddm-wayland-plasma \
       icoutils 7zip p7zip-plugins liberation-fonts google-carlito-fonts google-caladea-fonts \
       gamemode mangohud gamescope; \
     if [ "${ARCH}" = "x86_64" ]; then \
@@ -327,8 +330,11 @@ RUN set -euo pipefail; \
       /usr/share/kio/servicemenus/conjunction-app.desktop \
       /usr/share/conjunction/Applications/Terminal.app/Contents/MacOS/conjunction-terminal; \
     chmod 0644 /etc/polkit-1/rules.d/50-conjunction-cdmg.rules; \
-    # Enable system & user units (conj-appd runs in both Conjunction and Plasma sessions)
+    # Enable system & user units (SDDM Wayland with Conjunction theme + conj-appd/shelld/notificationd)
     systemctl enable conj-sysd.service; \
+    systemctl disable plasmalogin.service 2>/dev/null || true; \
+    rm -f /etc/systemd/system/display-manager.service; \
+    systemctl enable --force sddm.service 2>/dev/null || true; \
     systemctl --global enable conj-appd.service conj-notificationd.service conj-shelld.service; \
     mkdir -p /usr/lib/systemd/user/graphical-session.target.wants; \
     ln -sfn ../conj-appd.service /usr/lib/systemd/user/graphical-session.target.wants/conj-appd.service; \
@@ -354,15 +360,19 @@ RUN set -euo pipefail; \
     for icon_dir in /usr/share/icons/hicolor /usr/share/icons/MacTahoe*; do \
       [ -d "${icon_dir}" ] && gtk-update-icon-cache -f -t "${icon_dir}" || true; \
     done; \
-    # Rebuild initramfs so updated /usr/lib/os-release and Plymouth watermark are embedded
+    # Set custom Conjunction Plymouth boot animation and rebuild initramfs
+    plymouth-set-default-theme conjunction || true; \
     KVER="$(ls -1 /usr/lib/modules | head -n 1)"; \
     # /root -> /var/roothome is dangling at build time and dracut-install fails on it.
     ROOTHOME="$(readlink -f /root)"; mkdir -p "${ROOTHOME}"; \
     dracut --no-hostonly --kver "${KVER}" --force "/usr/lib/modules/${KVER}/initramfs.img"; \
     rmdir "${ROOTHOME}" 2>/dev/null || true; \
-    # Register winbindd_privileged (pulled in by wine-core on x86_64) so bootc var-tmpfiles lint stays clean
+    # Register var directories created by wine/sddm so bootc var-tmpfiles lint stays clean
     if [ -d /var/lib/samba/winbindd_privileged ] && getent group wbpriv >/dev/null 2>&1; then \
       printf 'd /var/lib/samba/winbindd_privileged 0750 root wbpriv -\n' > /usr/lib/tmpfiles.d/conjunction-wine-samba.conf; \
+    fi; \
+    if [ -d /var/lib/sddm ] && ! grep -rq '/var/lib/sddm' /usr/lib/tmpfiles.d/ 2>/dev/null; then \
+      printf 'd /var/lib/sddm 0750 sddm sddm -\n' > /usr/lib/tmpfiles.d/conjunction-sddm.conf; \
     fi; \
     # Clean caches/logs/tmp (including hidden dirs like /tmp/.cache/mesa_shader_cache) before bootc lint
     find /tmp /var/tmp -mindepth 1 -delete; \

@@ -1,9 +1,10 @@
 [SddmGreeterTheme]
 Name=Conjunction
-Description=Conjunction OS SDDM Theme
+Description=Conjunction OS macOS-inspired Liquid Glass Wayland Login Screen
 Author=Conjunction OS
-Version=1.0
+Version=2.0
 MainScript=Main.qml
 ConfigFile=theme.conf
 Theme-Id=conjunction
 Theme-API=2.0
+QtVersion=6

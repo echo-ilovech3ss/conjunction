@@ -1419,11 +1419,40 @@ void ShellState::pinApp(const QString &appId)
 
 QString ShellState::appIconName(const QString &appId, const QString &icon) const
 {
-    QStringList candidates;
-    // Conjunction's own Files app has its own drawn icon (see AppIcon.qml); the theme's
-    // file-manager art is just a folder.
-    if (appId == QLatin1String("org.conjunction.files"))
+    static const QString dockAssetDir = QStringLiteral("/usr/share/conjunction/assets/icons/dock/");
+    auto bundledIcon = [&](const QString &file) -> QString {
+        const QString full = dockAssetDir + file;
+        return QFile::exists(full) ? full : QString();
+    };
+
+    if (appId == QLatin1String("conjunction.launcher")) {
+        const QString p = bundledIcon(QStringLiteral("conjunction-launcher.png"));
+        if (!p.isEmpty()) return p;
+    }
+    if (appId == QLatin1String("org.conjunction.files") || appId == QLatin1String("conjunction-files")) {
+        const QString p = bundledIcon(QStringLiteral("conjunction-files.png"));
+        if (!p.isEmpty()) return p;
         return QString();
+    }
+    if (appId == QLatin1String("org.kde.plasma-systemmonitor") || appId == QLatin1String("plasma-systemmonitor")
+        || icon == QLatin1String("utilities-system-monitor")) {
+        const QString p = bundledIcon(QStringLiteral("conjunction-sysmon.png"));
+        if (!p.isEmpty()) return p;
+    }
+
+    const QString lowerId = appId.toLower();
+    const QString lowerIcon = icon.toLower();
+    if (lowerId.contains(QStringLiteral("wine")) || lowerId.endsWith(QStringLiteral(".exe"))
+        || lowerIcon == QLatin1String("application-x-ms-dos-executable")
+        || lowerIcon == QLatin1String("wine") || lowerIcon == QLatin1String("winecfg")) {
+        // Keep extracted custom PE icons (absolute PNG paths); replace generic Wine paper icon with studio glass icon.
+        if (!icon.startsWith(QLatin1Char('/')) || !QFile::exists(icon)) {
+            const QString p = bundledIcon(QStringLiteral("conjunction-windows.png"));
+            if (!p.isEmpty()) return p;
+        }
+    }
+
+    QStringList candidates;
     if (appId == QLatin1String("org.conjunction.terminal"))
         candidates << QStringLiteral("utilities-terminal") << QStringLiteral("org.kde.konsole");
     else if (appId == QLatin1String("org.conjunction.settings"))
