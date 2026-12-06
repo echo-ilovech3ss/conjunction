@@ -11,6 +11,9 @@ Item {
 
     width: Math.min(400, parent ? parent.width - 32 : 400)
     height: Math.min(360, parent ? parent.height - 120 : 360)
+    focus: visible
+    onVisibleChanged: if (visible) forceActiveFocus()
+    Keys.onEscapePressed: ShellState.forceQuitVisible = false
 
     opacity: visible ? 1.0 : 0.0
     scale: visible ? 1.0 : 0.96
@@ -82,7 +85,9 @@ Item {
                         spacing: 10
 
                         AppIcon {
-                            width: 24; height: 24
+                            Layout.preferredWidth: 26
+                            Layout.preferredHeight: 26
+                            Layout.alignment: Qt.AlignVCenter
                             appId: modelData.appId || ""
                             iconName: modelData.icon || ""
                         }

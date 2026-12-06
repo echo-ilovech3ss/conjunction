@@ -11,6 +11,9 @@ Item {
     readonly property var info: ShellState.aboutAppInfo || ({})
     width: Math.min(320, parent ? parent.width - 32 : 320)
     height: 250
+    focus: visible
+    onVisibleChanged: if (visible) forceActiveFocus()
+    Keys.onEscapePressed: ShellState.aboutAppVisible = false
 
     opacity: visible ? 1.0 : 0.0
     scale: visible ? 1.0 : 0.96
@@ -44,7 +47,8 @@ Item {
 
             AppIcon {
                 Layout.alignment: Qt.AlignHCenter
-                width: 64; height: 64
+                Layout.preferredWidth: 64
+                Layout.preferredHeight: 64
                 appId: root.info.id || ""
                 iconName: root.info.icon || ""
             }

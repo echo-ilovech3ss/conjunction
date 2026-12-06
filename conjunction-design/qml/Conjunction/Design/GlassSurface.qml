@@ -186,7 +186,7 @@ Item {
     function syncCompositorRegion() {
         if (root.compositorWindowTag === "" || typeof ShellState === "undefined") return;
         var rid = root.compositorRegionId !== "" ? root.compositorRegionId : (root.compositorWindowTag + ":" + Math.round(root.x) + "," + Math.round(root.y));
-        if (!root.compositorGlass || !root.visible || root.opacity <= 0.01 || root.width < 2 || root.height < 2) {
+        if (!root.compositorGlass || !root.visible || root.width < 2 || root.height < 2) {
             ShellState.unregisterGlassRegion(root.compositorWindowTag, rid);
             return;
         }

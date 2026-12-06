@@ -432,10 +432,8 @@ Item {
         cornerRadius: Geometry.radiusMenu
         shadowPreset: "popover"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && visible
-        compositorWindowTag: "topbar"
-        compositorRegionId: "topbar-menu"
-        opacity: visible ? 1.0 : 0.0
+        compositorGlass: false
+        opacity: visible ? 0.96 : 0.0
         Behavior on opacity { NumberAnimation { duration: Motion.duration(65); easing.type: Easing.OutCubic } }
         z: 999
 

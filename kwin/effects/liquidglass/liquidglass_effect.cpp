@@ -371,23 +371,30 @@ QString LiquidGlassEffect::matchWindowTag(KWin::EffectWindow *w) const
         return QString();
     }
     const QString cap = w->caption();
-    if (cap == QLatin1String("conjunction-topbar")) return QStringLiteral("topbar");
-    if (cap == QLatin1String("conjunction-dock")) return QStringLiteral("dock");
-    if (cap == QLatin1String("conjunction-overlay")) return QStringLiteral("overlay");
-    if (cap == QLatin1String("conjunction-background")) return QStringLiteral("background");
-
+    const QString role = w->windowRole();
     const QString cls = w->windowClass().toLower();
-    if (cls.contains(QStringLiteral("conj-shelld"))) {
+    if (cap == QLatin1String("conjunction-topbar") || role == QLatin1String("conjunction-topbar") || cls.contains(QStringLiteral("conjunction-topbar"))) return QStringLiteral("topbar");
+    if (cap == QLatin1String("conjunction-dock") || role == QLatin1String("conjunction-dock") || cls.contains(QStringLiteral("conjunction-dock"))) return QStringLiteral("dock");
+    if (cap == QLatin1String("conjunction-overlay") || role == QLatin1String("conjunction-overlay") || cls.contains(QStringLiteral("conjunction-overlay"))) return QStringLiteral("overlay");
+    if (cap == QLatin1String("conjunction-background") || role == QLatin1String("conjunction-background") || cls.contains(QStringLiteral("conjunction-background"))) return QStringLiteral("background");
+
+    if (cls.contains(QStringLiteral("conj-shelld")) || w->isDock()) {
         const KWin::RectF g = w->frameGeometry();
-        if (g.y() <= 2.0 && g.height() <= 64.0 && g.width() >= 400.0) {
+        if (w->isDesktop()) {
+            return QStringLiteral("background");
+        }
+        // Wayland LayerShell topbar keeps isDock()==true even when expanded to Screen.height for open menus!
+        if (g.y() <= 2.0 && g.width() >= 400.0 && (g.height() <= 64.0 || (w->isDock() && m_registeredRegions.contains(QStringLiteral("topbar"))))) {
             return QStringLiteral("topbar");
         }
-        if (w->isDock() || (g.height() <= 240.0 && g.y() > 400.0)) {
+        if (g.y() > 200.0 && (w->isDock() || g.height() <= 380.0)) {
             return QStringLiteral("dock");
         }
         if (g.height() >= 380.0 && g.width() >= 900.0) {
-            // Distinguish overlay from wallpaper by stacking/desktop status
-            if (w->isDesktop()) return QStringLiteral("background");
+            if (m_registeredRegions.value(QStringLiteral("topbar")).size() > 1
+                && m_registeredRegions.value(QStringLiteral("overlay")).isEmpty()) {
+                return QStringLiteral("topbar");
+            }
             return QStringLiteral("overlay");
         }
     }
