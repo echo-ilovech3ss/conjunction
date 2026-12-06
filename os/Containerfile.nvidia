@@ -23,13 +23,24 @@ RUN set -euo pipefail; \
     export HOME=/tmp; \
     KVER="$(ls -1 /usr/lib/modules | head -n 1)"; \
     KDEV_VER="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core)"; \
-    dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y \
-      "kernel-devel-${KDEV_VER}" \
-    || { \
-      dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y fedora-repos-archive; \
-      dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 --enablerepo=updates-archive install -y \
-        "kernel-devel-${KDEV_VER}"; \
-    }; \
+    # The Kinoite base often ships a kernel that has already rotated out of (or not yet
+    # reached) the fedora/updates repos. Try the repos first, then updates-archive and
+    # updates-testing, and finally fetch the exact build from Koji, which keeps every build.
+    DNF="dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10"; \
+    if ! ${DNF} install -y "kernel-devel-${KDEV_VER}"; then \
+      ${DNF} install -y fedora-repos-archive || true; \
+      if ! ${DNF} --enablerepo=updates-archive --enablerepo=updates-testing install -y "kernel-devel-${KDEV_VER}"; then \
+        K_V="$(rpm -q --qf '%{VERSION}' kernel-core)"; \
+        K_R="$(rpm -q --qf '%{RELEASE}' kernel-core)"; \
+        K_A="$(rpm -q --qf '%{ARCH}' kernel-core)"; \
+        KOJI="https://kojipkgs.fedoraproject.org/packages/kernel/${K_V}/${K_R}/${K_A}"; \
+        ${DNF} install -y \
+          "${KOJI}/kernel-devel-${K_V}-${K_R}.${K_A}.rpm" \
+          "${KOJI}/kernel-devel-matched-${K_V}-${K_R}.${K_A}.rpm" \
+        || ${DNF} install -y "${KOJI}/kernel-devel-${K_V}-${K_R}.${K_A}.rpm"; \
+      fi; \
+    fi; \
+    rpm -q "kernel-devel-${KDEV_VER}"; \
     dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y akmods; \
     # fedora-kinoite:45 sets OSTREE_VERSION= in /etc/os-release while /var is writable
     # during container builds, so akmod-nvidia %post -> akmods-ostree-post fails as root.
