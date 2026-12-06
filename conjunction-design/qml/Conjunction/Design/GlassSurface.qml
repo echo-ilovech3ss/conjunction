@@ -20,6 +20,13 @@ Item {
     // Optional live backdrop Item behind this surface (must be a sibling/background layer, NOT an ancestor containing root)
     property Item backdropItem: null
 
+    // Wayland Compositor Liquid Glass mode: when true (e.g. LayerShell panels with KWin LiquidGlassEffect),
+    // QML renders only the translucent specular rim & glaze while KWin renders the live refracted backdrop.
+    property bool compositorGlass: false
+    property string compositorWindowTag: ""
+    property string compositorRegionId: ""
+    property int cornerMode: 0 // 0=all, 1=topOnly, 2=leftOnly
+
     // Scroll-edge pocket (SPEC §1.3): "none", "soft", "hard"
     property string scrollPocketMode: "none"
     property real pocketHeight: 54.0
@@ -169,10 +176,44 @@ Item {
         readonly property vector4d u_params0: Qt.vector4d(root.isClear ? 1.0 : 0.0, root.darkMode ? 1.0 : 0.0, root.reduceTransparency ? 1.0 : 0.0, root.highContrast ? 1.0 : 0.0)
         readonly property vector4d u_geom: Qt.vector4d(root.width, root.height, root.cornerRadius, root.captureMargin)
         readonly property vector4d u_bgInfo: Qt.vector4d(root.captureRect.width, root.captureRect.height, root.scrollPocketMode === "hard" ? 2.0 : (root.scrollPocketMode === "soft" ? 1.0 : 0.0), root.pocketHeight)
-        readonly property vector4d u_extra: Qt.vector4d(root.hasLiveBackdrop ? 1.0 : 0.0, 0.5, root.rimIntensityScale, root.pocketAtTop ? 1.0 : 0.0)
+        readonly property vector4d u_extra: Qt.vector4d(root.hasLiveBackdrop ? 1.0 : (root.compositorGlass ? 2.0 : 0.0), 0.5, root.rimIntensityScale, root.pocketAtTop ? 1.0 : 0.0)
 
         vertexShader: Qt.resolvedUrl("shaders/liquid_glass.vert.qsb")
         fragmentShader: Qt.resolvedUrl("shaders/liquid_glass.frag.qsb")
+    }
+
+    // Report exact window-local geometry to KWin LiquidGlassEffect via ShellState when in compositorGlass mode
+    function syncCompositorRegion() {
+        if (root.compositorWindowTag === "" || typeof ShellState === "undefined") return;
+        var rid = root.compositorRegionId !== "" ? root.compositorRegionId : (root.compositorWindowTag + ":" + Math.round(root.x) + "," + Math.round(root.y));
+        if (!root.compositorGlass || !root.visible || root.opacity <= 0.01 || root.width < 2 || root.height < 2) {
+            ShellState.unregisterGlassRegion(root.compositorWindowTag, rid);
+            return;
+        }
+        var pt = root.mapToItem(null, 0, 0);
+        ShellState.registerGlassRegion(
+            root.compositorWindowTag,
+            rid,
+            pt.x, pt.y, root.width, root.height,
+            root.cornerRadius, root.isClear, root.cornerMode,
+            root.tintColor.a > 0.001 ? root.tintColor.toString() : ""
+        );
+    }
+
+    onVisibleChanged: syncCompositorRegion()
+    onXChanged: syncCompositorRegion()
+    onYChanged: syncCompositorRegion()
+    onWidthChanged: syncCompositorRegion()
+    onHeightChanged: syncCompositorRegion()
+    onCornerRadiusChanged: syncCompositorRegion()
+    onTintColorChanged: syncCompositorRegion()
+    onCompositorGlassChanged: syncCompositorRegion()
+    Component.onCompleted: Qt.callLater(syncCompositorRegion)
+    Component.onDestruction: {
+        if (root.compositorGlass && root.compositorWindowTag !== "" && typeof ShellState !== "undefined") {
+            var rid = root.compositorRegionId !== "" ? root.compositorRegionId : (root.compositorWindowTag + ":" + Math.round(root.x) + "," + Math.round(root.y));
+            ShellState.unregisterGlassRegion(root.compositorWindowTag, rid);
+        }
     }
 
     // Hidden 1x1 dummy item so sampler binding 1 is always bound cleanly when no backdrop exists

@@ -27,8 +27,11 @@ scaleEnabled=false
 glideEnabled=false
 magiclampEnabled=false
 fadeEnabled=false
+slideEnabled=true
+overviewEnabled=true
 conjunctionglassEnabled=true
 conjunctionmotionEnabled=true
+conjunction-overviewEnabled=false
 conjunction-kwin-bridgeEnabled=true
 
 [Windows]

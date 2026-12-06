@@ -55,7 +55,7 @@ private Q_SLOTS:
     void updateLayout();
     void updateShadow();
     void reloadAppearance();
-    void onShellSettingChanged(const QString &key, const QVariant &value);
+    void onShellSettingChanged(const QString &key, const QDBusVariant &value);
 
 private:
     QRectF clusterHitRect() const;

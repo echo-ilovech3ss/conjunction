@@ -1,4 +1,4 @@
-// Conjunction KWin Script: Bridge window, minimized, desktop, and shortcut events to Conjunction Shell via D-Bus
+// Conjunction KWin Script: Bridge window, minimized, appmenu, desktop, and macOS shortcut events to Conjunction Shell via D-Bus
 // Compatible with KWin 6 / Wayland
 
 // Only real application windows are reported: the shell's own layer-shell panels,
@@ -8,13 +8,28 @@ function isAppWindow(win) {
     return !!win && (win.normalWindow || win.dialog) && !win.specialWindow && !win.skipTaskbar;
 }
 
+function sendAppMenu(win) {
+    if (!isAppWindow(win)) return;
+    var id = win.internalId ? win.internalId.toString() : "";
+    var svc = win.applicationMenuServiceName || "";
+    var path = win.applicationMenuObjectPath || "";
+    if (!id || (!svc && !path)) return;
+    callDBus(
+        "org.conjunction.Shell",
+        "/org/conjunction/Shell/WindowManager",
+        "org.conjunction.Shell.WindowManager",
+        "WindowAppMenuChanged",
+        id, svc, path
+    );
+}
+
 function sendWindowState(method, win) {
     if (!isAppWindow(win)) return;
     var appId = win.desktopFileName || win.resourceClass || win.appId || "";
     var title = win.caption || "";
     var id = win.internalId ? win.internalId.toString() : "";
     var pid = String(win.pid || 0);
-    var isFs = win.fullScreen || false;
+    var isFs = Boolean(win.fullScreen);
 
     callDBus(
         "org.conjunction.Shell",
@@ -23,6 +38,7 @@ function sendWindowState(method, win) {
         method,
         id, title, appId, pid, isFs
     );
+    sendAppMenu(win);
 }
 
 function sendWindowRemoved(win) {
@@ -40,11 +56,20 @@ function sendWindowRemoved(win) {
 function connectWindowSignals(win) {
     if (!win) return;
     win.captionChanged.connect(function () {
-        sendWindowState("WindowActivated", win);
+        if (workspace.activeWindow === win) {
+            sendWindowState("WindowActivated", win);
+        } else {
+            sendWindowState("WindowAdded", win);
+        }
     });
     win.fullScreenChanged.connect(function () {
         sendWindowState("WindowActivated", win);
     });
+    if (win.applicationMenuChanged) {
+        win.applicationMenuChanged.connect(function () {
+            sendAppMenu(win);
+        });
+    }
     win.minimizedChanged.connect(function () {
         var id = win.internalId ? win.internalId.toString() : "";
         var title = win.caption || "";
@@ -128,15 +153,31 @@ function runShellCommands() {
     );
 }
 
+function callShell(method) {
+    callDBus("org.conjunction.Settings", "/org/conjunction/Settings", "org.conjunction.Settings", method);
+}
+
 if (typeof registerShortcut === "function") {
     registerShortcut("ConjunctionShellResync", "Conjunction Shell Resync (internal)", "", resyncShell);
     registerShortcut("ConjunctionBridgeCommand", "Conjunction Shell Command (internal)", "", runShellCommands);
+
+    // Quick Search (Spotlight): Meta+Space and Ctrl+Space
     registerShortcut("ConjunctionQuickSearch", "Conjunction Quick Search", "Meta+Space", function () {
-        callDBus("org.conjunction.Shell", "/org/conjunction/Settings", "org.conjunction.Settings", "toggleSpotlight");
+        callShell("toggleSpotlight");
     });
+    registerShortcut("ConjunctionQuickSearchAlt", "Conjunction Quick Search (Ctrl+Space)", "Ctrl+Space", function () {
+        callShell("toggleSpotlight");
+    });
+
+    // Mission Control: Ctrl+Up and F3
     registerShortcut("ConjunctionMissionControl", "Conjunction Mission Control", "Ctrl+Up", function () {
-        callDBus("org.conjunction.Shell", "/org/conjunction/Settings", "org.conjunction.Settings", "toggleOverview");
+        callShell("toggleOverview");
     });
+    registerShortcut("ConjunctionMissionControlF3", "Conjunction Mission Control (F3)", "F3", function () {
+        callShell("toggleOverview");
+    });
+
+    // Spaces switching: Ctrl+Left / Ctrl+Right
     registerShortcut("ConjunctionSpaceLeft", "Switch Space Left", "Ctrl+Left", function () {
         if (workspace.desktops && workspace.currentDesktop) {
             var idx = workspace.desktops.indexOf(workspace.currentDesktop);
@@ -148,5 +189,39 @@ if (typeof registerShortcut === "function") {
             var idx = workspace.desktops.indexOf(workspace.currentDesktop);
             if (idx >= 0 && idx + 1 < workspace.desktops.length) workspace.currentDesktop = workspace.desktops[idx + 1];
         }
+    });
+
+    // macOS window & app lifecycle shortcuts
+    registerShortcut("ConjunctionAppSwitcher", "Conjunction App Switcher", "Meta+Tab", function () {
+        callShell("showAppSwitcher");
+    });
+    registerShortcut("ConjunctionQuitApp", "Quit Active Application", "Meta+Q", function () {
+        if (workspace.activeWindow && isAppWindow(workspace.activeWindow)) {
+            workspace.activeWindow.closeWindow();
+        }
+    });
+    registerShortcut("ConjunctionCloseWindow", "Close Active Window", "Meta+W", function () {
+        if (workspace.activeWindow && isAppWindow(workspace.activeWindow)) {
+            workspace.activeWindow.closeWindow();
+        }
+    });
+    registerShortcut("ConjunctionMinimizeWindow", "Minimize Active Window", "Meta+M", function () {
+        if (workspace.activeWindow && isAppWindow(workspace.activeWindow)) {
+            workspace.activeWindow.minimized = true;
+        }
+    });
+    registerShortcut("ConjunctionHideWindow", "Hide Active Application", "Meta+H", function () {
+        if (workspace.activeWindow && isAppWindow(workspace.activeWindow)) {
+            workspace.activeWindow.minimized = true;
+        }
+    });
+    registerShortcut("ConjunctionForceQuit", "Force Quit Applications", "Meta+Alt+Esc", function () {
+        callShell("toggleForceQuit");
+    });
+    registerShortcut("ConjunctionScreenshotFull", "Capture Fullscreen Screenshot", "Meta+Shift+3", function () {
+        callDBus("org.conjunction.Settings", "/org/conjunction/Settings", "org.conjunction.Settings", "captureScreenshot", "fullscreen");
+    });
+    registerShortcut("ConjunctionScreenshotRegion", "Capture Region Screenshot", "Meta+Shift+4", function () {
+        callDBus("org.conjunction.Settings", "/org/conjunction/Settings", "org.conjunction.Settings", "captureScreenshot", "region");
     });
 }

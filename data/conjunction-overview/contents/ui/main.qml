@@ -101,8 +101,18 @@ Item {
 
             Rectangle {
                 width: 48; height: 86; radius: 12
-                color: "#22FFFFFF"; border.color: "#44FFFFFF"; border.width: 1
+                color: addDeskHover.hovered ? "#44FFFFFF" : "#22FFFFFF"
+                border.color: "#44FFFFFF"; border.width: 1
                 Text { anchors.centerIn: parent; text: "+"; color: "#FFFFFF"; font.pixelSize: 22 }
+                HoverHandler { id: addDeskHover }
+                TapHandler {
+                    onTapped: {
+                        if (typeof workspace !== "undefined" && typeof workspace.createDesktop === "function") {
+                            var n = workspace.desktops ? workspace.desktops.length : 1;
+                            workspace.createDesktop(n, "Desktop " + (n + 1));
+                        }
+                    }
+                }
             }
         }
     }

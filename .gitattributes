@@ -3,6 +3,17 @@
 *.service text eol=lf
 *.conf text eol=lf
 *.desktop text eol=lf
+*.rules text eol=lf
+*.colors text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.csv text eol=lf
+*.frag text eol=lf
+*.vert text eol=lf
+kwinrc text eol=lf
+kdeglobals text eol=lf
 archiso/airootfs/usr/local/bin/* text eol=lf
 data/conjunction-session text eol=lf
 data/conjunction-session-init text eol=lf

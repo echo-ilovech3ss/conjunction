@@ -6,14 +6,27 @@
 #include <opengl/gltexture.h>
 
 #include <QColor>
+#include <QDBusVariant>
+#include <QHash>
+#include <QList>
+#include <QRectF>
 #include <memory>
 
 namespace Conjunction
 {
 
+struct GlassRegionSpec {
+    QRectF localRect;
+    qreal cornerRadius = 16.0;
+    bool isClear = false;
+    int cornerMode = 0; // 0 = all corners, 1 = top only, 2 = left only
+    QColor tint = QColor(0, 0, 0, 0);
+};
+
 class LiquidGlassEffect : public KWin::Effect
 {
     Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.conjunction.KWin.LiquidGlass")
 public:
     explicit LiquidGlassEffect();
     ~LiquidGlassEffect() override;
@@ -29,18 +42,24 @@ public:
     bool blocksDirectScanout() const override { return false; }
     int requestedEffectChainPosition() const override { return 20; }
 
+public Q_SLOTS:
+    Q_SCRIPTABLE void SetRegions(const QString &windowTag, const QString &jsonRects);
+    Q_SCRIPTABLE void ClearRegions(const QString &windowTag);
+
 private Q_SLOTS:
-    void onSettingChanged(const QString &key, const QVariant &value);
+    void onSettingChanged(const QString &key, const QDBusVariant &value);
 
 private:
     bool ensureShaders();
     bool ensureBuffers(const QSize &texSize);
-    bool shouldApplyGlass(KWin::EffectWindow *w, KWin::RectF &outRegion, qreal &outCornerRadius, bool &outIsClear) const;
+    QString matchWindowTag(KWin::EffectWindow *w) const;
+    bool collectGlassRegions(KWin::EffectWindow *w, QList<GlassRegionSpec> &outRegions) const;
     void renderBackdropGlass(const KWin::RenderTarget &renderTarget,
                              const KWin::RenderViewport &viewport,
                              const KWin::RectF &glassRect,
                              qreal cornerRadius,
                              bool isClear,
+                             int cornerMode,
                              const QColor &tint,
                              qreal opacity);
 
@@ -55,7 +74,9 @@ private:
     std::unique_ptr<KWin::GLFramebuffer> m_blurVFbo;
     QSize m_bufSize;
 
-    bool m_darkMode = false;
+    QHash<QString, QList<GlassRegionSpec>> m_registeredRegions;
+
+    bool m_darkMode = true;
     bool m_reduceTransparency = false;
     bool m_increaseContrast = false;
 };

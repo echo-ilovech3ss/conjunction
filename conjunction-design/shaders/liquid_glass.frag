@@ -26,8 +26,10 @@ float continuousRectSDF(vec2 p, vec2 halfSize, float r) {
     float extR = min(r * mix(1.0, 1.528665, pillBlend), minHalf);
     float expN = mix(2.0, 3.2, pillBlend);
     vec2 q = abs(p) - halfSize + vec2(extR);
-    vec2 k = max(q, 0.0);
-    float cornerDist = pow(pow(k.x, expN) + pow(k.y, expN), 1.0 / expN);
+    vec2 k = max(q, vec2(0.0));
+    float cornerDist = (k.x > 0.0 || k.y > 0.0)
+        ? pow(pow(max(k.x, 1e-6), expN) + pow(max(k.y, 1e-6), expN), 1.0 / expN)
+        : 0.0;
     return -(min(max(q.x, q.y), 0.0) + cornerDist - extR);
 }
 
@@ -74,6 +76,38 @@ void main() {
     vec2 normal = continuousGrad(p, halfSize, cornerR); // points inward (+y at top edge)
     float refrAmp = isClear ? 45.21 : 31.5;
     float dr = (d < 24.0) ? refrAmp * exp(-max(d, 0.0) / 6.79) : 0.0;
+
+    // Mode 2.0: Wayland compositor backdrop mode. KWin LiquidGlassEffect already renders the
+    // real blurred + refracted desktop & windows behind this exact surface region. Draw ONLY
+    // the crisp luminous rim highlight, subtle depth glaze, optional tint, and AX borders so
+    // the live compositor Liquid Glass shines through without opaque grey occlusion!
+    if (u_extra.x > 1.5) {
+        float rimMask = 1.0 - smoothstep(0.0, 1.35, max(d, 0.0));
+        float innerSheen = 1.0 - smoothstep(0.0, 14.0, max(d, 0.0));
+        float dirDot = -normal.y; // +1 top, -1 bottom, 0 sides
+        float specTop = smoothstep(-0.15, isClear ? 0.55 : 0.86, dirDot);
+        float specBottom = smoothstep(0.25, 0.95, -dirDot) * 0.45;
+        vec3 baseTint = isDark ? vec3(0.11, 0.13, 0.18) : vec3(0.98, 0.99, 1.0);
+        float baseAlpha = isClear ? (isDark ? 0.14 : 0.12) : (isDark ? 0.20 : 0.18);
+        if (u_tintColor.a > 0.001) {
+            baseTint = mix(baseTint, u_tintColor.rgb, clamp(u_tintColor.a * 0.85, 0.0, 0.9));
+            baseAlpha = max(baseAlpha, u_tintColor.a * 0.45);
+        }
+        vec3 rimRgb = isDark ? mix(vec3(0.42, 0.46, 0.56), vec3(0.92, 0.95, 1.0), specTop)
+                             : mix(vec3(0.75), vec3(1.0), specTop);
+        float rimAlpha = rimMask * (isClear ? 0.58 : 0.48) * clamp(u_extra.z, 0.0, 1.5) * (0.28 + 0.72 * max(specTop, specBottom));
+        float sheenAlpha = innerSheen * (isDark ? 0.05 : 0.10) * max(specTop, 0.0);
+
+        vec3 col = mix(baseTint, rimRgb, clamp(rimAlpha / max(baseAlpha + rimAlpha, 0.001), 0.0, 1.0));
+        float alpha = clamp(baseAlpha + rimAlpha + sheenAlpha, 0.0, 0.95);
+        if (highContrast && d < 1.0) {
+            col = isDark ? vec3(0.82) : vec3(0.18);
+            alpha = 0.85;
+        }
+        float finalA = alpha * aa * qt_Opacity;
+        fragColor = vec4(col * finalA, finalA);
+        return;
+    }
 
     vec3 blurRGB;
     if (u_extra.x > 0.5 && u_bgInfo.x > 1.0 && u_bgInfo.y > 1.0) {

@@ -1,25 +1,42 @@
 [General]
 AccentColor=0,122,255
-ColorScheme=ConjunctionLight
-Name=Conjunction Light
-fixed=JetBrains Mono,12,-1,5,400,0,0,0,0,0
-font=Inter,13,-1,5,400,0,0,0,0,0
-menuFont=Inter,13,-1,5,400,0,0,0,0,0
-smallestReadableFont=Inter,10,-1,5,400,0,0,0,0,0
-toolBarFont=Inter,11,-1,5,400,0,0,0,0,0
+ColorScheme=ConjunctionDark
+Name=Conjunction Dark
+fixed=JetBrains Mono,11,-1,5,400,0,0,0,0,0
+font=Inter,10,-1,5,400,0,0,0,0,0
+menuFont=Inter,10,-1,5,400,0,0,0,0,0
+smallestReadableFont=Inter,8,-1,5,400,0,0,0,0,0
+toolBarFont=Inter,10,-1,5,400,0,0,0,0,0
 
 [Colors:Window]
-BackgroundAlternate=229,229,229
-BackgroundNormal=236,236,236
-ForegroundInactive=127,127,127
-ForegroundNormal=0,0,0
+BackgroundAlternate=44,44,46
+BackgroundNormal=50,50,50
+DecorationFocus=0,122,255
+DecorationHover=26,169,255
+ForegroundInactive=152,152,157
+ForegroundNormal=235,235,240
 
 [Colors:View]
-BackgroundAlternate=244,245,247
-BackgroundNormal=255,255,255
+BackgroundAlternate=38,38,42
+BackgroundNormal=30,30,30
 DecorationFocus=0,122,255
-DecorationHover=0,136,255
-ForegroundNormal=0,0,0
+DecorationHover=26,169,255
+ForegroundInactive=152,152,157
+ForegroundNormal=235,235,240
+
+[Colors:Button]
+BackgroundAlternate=56,56,60
+BackgroundNormal=52,52,56
+DecorationFocus=0,122,255
+DecorationHover=26,169,255
+ForegroundInactive=152,152,157
+ForegroundNormal=235,235,240
+
+[Colors:Header]
+BackgroundAlternate=44,44,48
+BackgroundNormal=38,38,42
+ForegroundInactive=142,142,147
+ForegroundNormal=235,235,240
 
 [Colors:Selection]
 BackgroundNormal=0,103,244

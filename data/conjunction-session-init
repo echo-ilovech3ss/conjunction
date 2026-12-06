@@ -9,13 +9,19 @@ set -u
 
 # KWin has set WAYLAND_DISPLAY for us by now; hand it to systemd/D-Bus activated
 # services before they start.
-SESSION_VARS="WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM QT_WAYLAND_DISABLE_WINDOWDECORATION GDK_BACKEND MOZ_ENABLE_WAYLAND"
+SESSION_VARS="WAYLAND_DISPLAY DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_WAYLAND_DISABLE_WINDOWDECORATION GDK_BACKEND MOZ_ENABLE_WAYLAND XCURSOR_THEME XCURSOR_SIZE"
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     # shellcheck disable=SC2086
     dbus-update-activation-environment --systemd $SESSION_VARS 2>/dev/null || true
 elif command -v systemctl >/dev/null 2>&1; then
     # shellcheck disable=SC2086
     systemctl --user import-environment $SESSION_VARS 2>/dev/null || true
+fi
+
+# Start KDE helper daemons if present (system monitor sensors + global menu export)
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user start plasma-ksystemstats.service 2>/dev/null || true
+    systemctl --user start plasma-kded6.service 2>/dev/null || true
 fi
 
 if command -v systemctl >/dev/null 2>&1 && systemctl --user start conjunction-session.target 2>/dev/null; then

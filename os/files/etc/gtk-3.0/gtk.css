@@ -1,0 +1,72 @@
+/* Conjunction OS — Adaptive GTK3 Theme & macOS Traffic Lights (SPEC §2.8 & §4.6) */
+/* Does NOT hardcode light surfaces over MacTahoe-Dark; enforces crisp traffic-light CSD buttons. */
+
+headerbar button.titlebutton.close,
+.titlebar button.titlebutton.close,
+headerbar button.titlebutton.minimize,
+.titlebar button.titlebutton.minimize,
+headerbar button.titlebutton.maximize,
+.titlebar button.titlebutton.maximize {
+    min-width: 14px;
+    min-height: 14px;
+    padding: 0;
+    margin: 0 4px;
+    border-radius: 9999px;
+    border: 1px solid rgba(0, 0, 0, 0.18);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30);
+    color: transparent;
+    background-image: none;
+    transition: background-color 100ms ease, color 100ms ease;
+}
+
+headerbar button.titlebutton.close,
+.titlebar button.titlebutton.close {
+    background-color: #E2685B;
+}
+headerbar button.titlebutton.minimize,
+.titlebar button.titlebutton.minimize {
+    background-color: #F4C32C;
+}
+headerbar button.titlebutton.maximize,
+.titlebar button.titlebutton.maximize {
+    background-color: #62BD2E;
+}
+
+headerbar:backdrop button.titlebutton.close,
+.titlebar:backdrop button.titlebutton.close,
+headerbar:backdrop button.titlebutton.minimize,
+.titlebar:backdrop button.titlebutton.minimize,
+headerbar:backdrop button.titlebutton.maximize,
+.titlebar:backdrop button.titlebutton.maximize {
+    background-color: rgba(128, 128, 134, 0.45);
+    border-color: rgba(0, 0, 0, 0.10);
+    box-shadow: none;
+}
+
+headerbar button.titlebutton.close:hover,
+.titlebar button.titlebutton.close:hover {
+    background-color: #E2685B;
+    color: rgba(0, 0, 0, 0.65);
+}
+headerbar button.titlebutton.minimize:hover,
+.titlebar button.titlebutton.minimize:hover {
+    background-color: #F4C32C;
+    color: rgba(0, 0, 0, 0.65);
+}
+headerbar button.titlebutton.maximize:hover,
+.titlebar button.titlebutton.maximize:hover {
+    background-color: #62BD2E;
+    color: rgba(0, 85, 0, 0.85);
+}
+
+headerbar button.titlebutton:active,
+.titlebar button.titlebutton:active {
+    filter: brightness(0.82);
+}
+
+/* Accent focus & selection alignment */
+@define-color accent_bg_color #007AFF;
+@define-color accent_fg_color #FFFFFF;
+@define-color accent_color #0088FF;
+@define-color theme_selected_bg_color #0067F4;
+@define-color theme_selected_fg_color #FFFFFF;
