@@ -1,7 +1,7 @@
 use crate::bundle::{Bundle, BundleError, RuntimeKind};
 use crate::desktop_entry::is_executable_available;
 use crate::registry::LaunchResult;
-use crate::security::{get_quarantine, sha256_bytes};
+use crate::security::{get_quarantine, sha256_bytes, MANIFEST_SHA256_REL};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -244,8 +244,17 @@ pub fn build_bundle_launch_plan(
                 return Err(BundleError::ExecutableEscapesBundle(canon_exe).into());
             }
 
-            // If bundle is read-only (e.g. inside a mounted .cdmg), use a writable shadow prefix
-            let prefix_dir = ensure_writable_wine_prefix(&canon_bundle, &raw_prefix, &bundle.manifest().id)?;
+            // Sealed or read-only bundles are never written to: their prefix is seeded into a
+            // per-user state directory, like app state living outside a macOS .app.
+            let sealed = canon_bundle.join(MANIFEST_SHA256_REL).exists();
+            let prefix_dir = ensure_writable_wine_prefix(
+                &canon_bundle,
+                &raw_prefix,
+                &bundle.manifest().id,
+                sealed,
+                &wine_state_root(),
+            )?;
+            let canon_exe = remap_exe_into_prefix(&canon_exe, &raw_prefix, &prefix_dir);
 
             let wine_arch = wine_spec.arch.as_deref().unwrap_or("win64");
             env.insert(
@@ -277,13 +286,22 @@ pub fn build_bundle_launch_plan(
                 prefix_dir.join("dxvk_state_cache").to_string_lossy().into_owned(),
             );
 
-            // Pick Proton if requested and available, else wine / wine64
-            let (program, mut args) = if wine_spec.use_proton.unwrap_or(false)
-                && is_executable_available("proton")
-            {
-                (PathBuf::from("proton"), vec!["run".to_string(), canon_exe.to_string_lossy().into_owned()])
+            // Proton: prefer umu-run, which sets up the Steam runtime, compatdata, DXVK and
+            // vkd3d-proton itself. Raw `proton run` needs the STEAM_COMPAT_* variables set.
+            let exe_arg = canon_exe.to_string_lossy().into_owned();
+            let want_proton = wine_spec.use_proton.unwrap_or(false);
+            let (program, mut args) = if want_proton && is_executable_available("umu-run") {
+                if std::env::var_os("GAMEID").is_none() {
+                    env.insert("GAMEID".to_string(), "0".to_string());
+                }
+                (PathBuf::from("umu-run"), vec![exe_arg])
+            } else if want_proton && is_executable_available("proton") {
+                for (k, v) in proton_compat_env(&prefix_dir) {
+                    env.insert(k, v);
+                }
+                (PathBuf::from("proton"), vec!["run".to_string(), exe_arg])
             } else if let Some(wine_bin) = find_wine_binary() {
-                (PathBuf::from(wine_bin), vec![canon_exe.to_string_lossy().into_owned()])
+                (PathBuf::from(wine_bin), vec![exe_arg])
             } else {
                 return Err(LaunchError::RuntimeMissing(
                     "neither wine nor proton is installed on this system".to_string(),
@@ -301,6 +319,105 @@ pub fn build_bundle_launch_plan(
             })
         }
     }
+}
+
+/// A bare Windows file opened from the file manager (not wrapped in a `.app`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsFileKind {
+    Exe,
+    Msi,
+}
+
+/// Classifies a path as a Windows program or installer by extension, falling back to the
+/// `MZ` DOS header for executables saved without an extension.
+pub fn windows_file_kind(path: &Path) -> Option<WindowsFileKind> {
+    if !path.is_file() {
+        return None;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("exe") | Some("com") | Some("scr") => return Some(WindowsFileKind::Exe),
+        Some("msi") => return Some(WindowsFileKind::Msi),
+        Some(_) => return None,
+        None => {}
+    }
+    use std::io::Read;
+    let mut magic = [0u8; 2];
+    let mut f = fs::File::open(path).ok()?;
+    f.read_exact(&mut magic).ok()?;
+    (&magic == b"MZ").then_some(WindowsFileKind::Exe)
+}
+
+/// Builds the plan for double-clicking a Windows `.exe`/`.msi`.
+///
+/// Everything runs in one shared, persistent prefix (`<state_root>/default`), the way a
+/// Windows PC has one C: drive. Wine's menu builder is left on here so installers add their
+/// apps to the launcher, as they would add them to the Start menu.
+pub fn build_windows_file_launch_plan(
+    path: &Path,
+    kind: WindowsFileKind,
+    user_args: &[String],
+    state_root: &Path,
+) -> Result<LaunchPlan, LaunchError> {
+    let runner = if let Some(wine_bin) = find_wine_binary() {
+        WindowsRunner::Wine(wine_bin)
+    } else if is_executable_available("umu-run") {
+        WindowsRunner::Umu
+    } else {
+        return Err(LaunchError::RuntimeMissing(
+            "Wine is not installed, so Windows programs can't be opened".to_string(),
+        ));
+    };
+    windows_file_plan_with(path, kind, user_args, state_root, runner)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum WindowsRunner {
+    Wine(&'static str),
+    Umu,
+}
+
+fn windows_file_plan_with(
+    path: &Path,
+    kind: WindowsFileKind,
+    user_args: &[String],
+    state_root: &Path,
+    runner: WindowsRunner,
+) -> Result<LaunchPlan, LaunchError> {
+    let file = path.canonicalize()?;
+    let prefix = state_root.join("default");
+    fs::create_dir_all(&prefix)?;
+
+    let mut env = BTreeMap::new();
+    env.insert("WINEPREFIX".to_string(), prefix.to_string_lossy().into_owned());
+    env.insert("WINEDEBUG".to_string(), "-all".to_string());
+    env.insert("WINEESYNC".to_string(), "1".to_string());
+    env.insert("WINEFSYNC".to_string(), "1".to_string());
+
+    let file_arg = file.to_string_lossy().into_owned();
+    let mut target = match kind {
+        WindowsFileKind::Exe => vec![file_arg],
+        WindowsFileKind::Msi => vec!["msiexec".to_string(), "/i".to_string(), file_arg],
+    };
+    target.extend_from_slice(user_args);
+
+    let program = match runner {
+        WindowsRunner::Wine(bin) => PathBuf::from(bin),
+        WindowsRunner::Umu => {
+            env.insert("GAMEID".to_string(), "0".to_string());
+            PathBuf::from("umu-run")
+        }
+    };
+
+    Ok(LaunchPlan {
+        program,
+        args: target,
+        env,
+        current_dir: file.parent().map(|p| p.to_path_buf()),
+    })
 }
 
 fn find_wine_binary() -> Option<&'static str> {
@@ -321,12 +438,45 @@ fn fuse_device_usable() -> bool {
     fs::OpenOptions::new().read(true).write(true).open(p).is_ok()
 }
 
+/// Root for per-user Wine state: `$XDG_DATA_HOME/conjunction/wine` (default `~/.local/share`).
+pub fn wine_state_root() -> PathBuf {
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| crate::get_user_home().join(".local/share"));
+    data_home.join("conjunction/wine")
+}
+
+/// Pre-2026-12 location of shadow prefixes for read-only bundles (lived in ~/.cache, so it
+/// could be wiped along with the user's saves). Migrated into the state root on first use.
+fn legacy_ro_wine_dir(canon_bundle: &Path, bundle_id: &str) -> PathBuf {
+    crate::get_user_home()
+        .join(".cache/conjunction/ro-wine")
+        .join(format!(
+            "{}-{}",
+            bundle_id,
+            &sha256_bytes(canon_bundle.to_string_lossy().as_bytes())[..8]
+        ))
+}
+
+/// Picks the WINEPREFIX for a bundle.
+///
+/// * Unsealed, writable bundle: the prefix inside the bundle is used in place (portable apps).
+/// * Sealed (`Contents/Manifest.sha256`) or read-only bundle (e.g. a mounted `.cdmg`): the
+///   bundle is never written, because Wine's writes would break the seal and get the app
+///   rejected on its next launch. The shipped prefix is copied once into
+///   `<state_root>/<bundle id>` and that copy is used from then on.
 fn ensure_writable_wine_prefix(
     canon_bundle: &Path,
     raw_prefix: &Path,
     bundle_id: &str,
+    sealed: bool,
+    state_root: &Path,
 ) -> Result<PathBuf, LaunchError> {
-    if raw_prefix.exists() {
+    Bundle::validate_id(bundle_id)?;
+    let state_dir = state_root.join(bundle_id);
+
+    let seed = if raw_prefix.exists() {
         let canon_prefix = raw_prefix.canonicalize()?;
         if !canon_prefix.starts_with(canon_bundle) {
             return Err(BundleError::PathEscapesBundle {
@@ -335,39 +485,88 @@ fn ensure_writable_wine_prefix(
             }
             .into());
         }
-        // Check writability by testing a probe temp file inside the prefix directory
-        if is_dir_writable(&canon_prefix) {
+        if !sealed && is_dir_writable(&canon_prefix) {
             return Ok(canon_prefix);
         }
-        // Read-only mount (e.g. .cdmg): mirror to per-bundle cache prefix so it still runs
-        let cache_base = crate::get_user_home()
-            .join(".cache/conjunction/ro-wine")
-            .join(format!(
-                "{}-{}",
-                bundle_id,
-                &sha256_bytes(canon_bundle.to_string_lossy().as_bytes())[..8]
-            ));
-        if !cache_base.exists() {
-            crate::registry::copy_dir_all(&canon_prefix, &cache_base)?;
+        Some(canon_prefix)
+    } else {
+        // Lazy creation for portable .exe bundles with no pre-initialized prefix
+        if !sealed && is_dir_writable(canon_bundle) {
+            fs::create_dir_all(raw_prefix)?;
+            return Ok(raw_prefix.canonicalize().unwrap_or_else(|_| raw_prefix.to_path_buf()));
         }
-        return Ok(cache_base);
+        None
+    };
+
+    if state_dir.exists() {
+        return Ok(state_dir);
+    }
+    fs::create_dir_all(state_root)?;
+
+    let legacy = legacy_ro_wine_dir(canon_bundle, bundle_id);
+    if legacy.is_dir() && fs::rename(&legacy, &state_dir).is_ok() {
+        return Ok(state_dir);
     }
 
-    // Lazy creation for portable .exe bundles with no pre-initialized prefix
-    if is_dir_writable(canon_bundle) {
-        fs::create_dir_all(raw_prefix)?;
-        return Ok(raw_prefix.canonicalize().unwrap_or_else(|_| raw_prefix.to_path_buf()));
+    match seed {
+        Some(seed) => {
+            // Copy into a temp sibling and rename, so an interrupted copy is never mistaken
+            // for a finished prefix on the next launch.
+            let tmp = state_root.join(format!(".{}.seeding-{}", bundle_id, std::process::id()));
+            let _ = fs::remove_dir_all(&tmp);
+            if let Err(e) = crate::registry::copy_dir_all(&seed, &tmp) {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(e.into());
+            }
+            if let Err(e) = fs::rename(&tmp, &state_dir) {
+                let _ = fs::remove_dir_all(&tmp);
+                if !state_dir.exists() {
+                    return Err(e.into());
+                }
+            }
+        }
+        None => fs::create_dir_all(&state_dir)?,
     }
+    Ok(state_dir)
+}
 
-    let cache_base = crate::get_user_home()
-        .join(".cache/conjunction/ro-wine")
-        .join(format!(
-            "{}-{}",
-            bundle_id,
-            &sha256_bytes(canon_bundle.to_string_lossy().as_bytes())[..8]
+/// If the target executable ships inside the bundle's prefix (e.g.
+/// `Contents/WinePrefix/drive_c/...`), run the copy inside the prefix actually in use, so the
+/// app sees its normal `C:\` path and self-updates land in writable state.
+fn remap_exe_into_prefix(canon_exe: &Path, raw_prefix: &Path, prefix_dir: &Path) -> PathBuf {
+    let Ok(canon_prefix) = raw_prefix.canonicalize() else {
+        return canon_exe.to_path_buf();
+    };
+    match canon_exe.strip_prefix(&canon_prefix) {
+        Ok(rel) if canon_prefix != prefix_dir => {
+            let candidate = prefix_dir.join(rel);
+            if candidate.is_file() {
+                candidate
+            } else {
+                canon_exe.to_path_buf()
+            }
+        }
+        _ => canon_exe.to_path_buf(),
+    }
+}
+
+/// Environment raw `proton run` requires outside Steam.
+fn proton_compat_env(prefix_dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if std::env::var_os("STEAM_COMPAT_DATA_PATH").is_none() {
+        out.push((
+            "STEAM_COMPAT_DATA_PATH".to_string(),
+            prefix_dir.to_string_lossy().into_owned(),
         ));
-    fs::create_dir_all(&cache_base)?;
-    Ok(cache_base)
+    }
+    if std::env::var_os("STEAM_COMPAT_CLIENT_INSTALL_PATH").is_none() {
+        let steam = crate::get_user_home().join(".steam/steam");
+        out.push((
+            "STEAM_COMPAT_CLIENT_INSTALL_PATH".to_string(),
+            steam.to_string_lossy().into_owned(),
+        ));
+    }
+    out
 }
 
 fn is_dir_writable(dir: &Path) -> bool {
@@ -426,4 +625,156 @@ fn build_command(plan: &LaunchPlan) -> Command {
         cmd.current_dir(cwd);
     }
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "conj_launcher_{}_{}_{}",
+                tag,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            fs::create_dir_all(&p).unwrap();
+            Tmp(p.canonicalize().unwrap())
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_bundle(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let bundle = root.join("Game.app");
+        let prefix = bundle.join("Contents/WinePrefix");
+        let exe = prefix.join("drive_c/Game/game.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"MZ").unwrap();
+        (bundle.canonicalize().unwrap(), prefix, exe.canonicalize().unwrap())
+    }
+
+    #[test]
+    fn unsealed_writable_bundle_uses_prefix_in_place() {
+        let t = Tmp::new("inplace");
+        let (bundle, prefix, _) = make_bundle(&t.0);
+        let state = t.0.join("state");
+        let got = ensure_writable_wine_prefix(&bundle, &prefix, "org.example.game", false, &state).unwrap();
+        assert_eq!(got, prefix.canonicalize().unwrap());
+        assert!(!state.join("org.example.game").exists());
+    }
+
+    #[test]
+    fn sealed_bundle_prefix_is_seeded_outside_bundle_and_exe_remapped() {
+        let t = Tmp::new("sealed");
+        let (bundle, prefix, exe) = make_bundle(&t.0);
+        let state = t.0.join("state");
+        let got = ensure_writable_wine_prefix(&bundle, &prefix, "org.example.game", true, &state).unwrap();
+        assert_eq!(got, state.join("org.example.game"));
+        assert!(!got.starts_with(&bundle));
+        assert!(got.join("drive_c/Game/game.exe").is_file());
+
+        let remapped = remap_exe_into_prefix(&exe, &prefix, &got);
+        assert_eq!(remapped, got.join("drive_c/Game/game.exe"));
+
+        // State persists: later writes are kept, not re-seeded from the bundle.
+        fs::write(got.join("user.reg"), b"saved").unwrap();
+        let again = ensure_writable_wine_prefix(&bundle, &prefix, "org.example.game", true, &state).unwrap();
+        assert_eq!(fs::read(again.join("user.reg")).unwrap(), b"saved");
+        // No leftover temp seeding dirs.
+        let leftovers: Vec<_> = fs::read_dir(&state)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".seeding-"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn sealed_bundle_without_prefix_gets_empty_state_dir() {
+        let t = Tmp::new("noprefix");
+        let bundle = t.0.join("Tool.app");
+        fs::create_dir_all(bundle.join("Contents")).unwrap();
+        let bundle = bundle.canonicalize().unwrap();
+        let prefix = bundle.join("Contents/WinePrefix");
+        let state = t.0.join("state");
+        let got = ensure_writable_wine_prefix(&bundle, &prefix, "org.example.tool", true, &state).unwrap();
+        assert!(got.is_dir());
+        assert!(!prefix.exists(), "sealed bundle must not be written to");
+    }
+
+    #[test]
+    fn invalid_bundle_id_cannot_escape_state_root() {
+        let t = Tmp::new("badid");
+        let (bundle, prefix, _) = make_bundle(&t.0);
+        let state = t.0.join("state");
+        assert!(ensure_writable_wine_prefix(&bundle, &prefix, "../../etc", true, &state).is_err());
+    }
+
+    #[test]
+    fn exe_outside_prefix_is_not_remapped() {
+        let t = Tmp::new("outside");
+        let (bundle, prefix, _) = make_bundle(&t.0);
+        let other = bundle.join("Contents/Resources/run.exe");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, b"MZ").unwrap();
+        let other = other.canonicalize().unwrap();
+        let state = t.0.join("state");
+        let got = ensure_writable_wine_prefix(&bundle, &prefix, "org.example.game", true, &state).unwrap();
+        assert_eq!(remap_exe_into_prefix(&other, &prefix, &got), other);
+    }
+
+    #[test]
+    fn proton_env_sets_compat_paths() {
+        let env: BTreeMap<_, _> = proton_compat_env(Path::new("/tmp/pfx")).into_iter().collect();
+        if std::env::var_os("STEAM_COMPAT_DATA_PATH").is_none() {
+            assert_eq!(env.get("STEAM_COMPAT_DATA_PATH").map(String::as_str), Some("/tmp/pfx"));
+        }
+        if std::env::var_os("STEAM_COMPAT_CLIENT_INSTALL_PATH").is_none() {
+            assert!(env.contains_key("STEAM_COMPAT_CLIENT_INSTALL_PATH"));
+        }
+    }
+    #[test]
+    fn classifies_windows_files() {
+        let t = Tmp::new("winkind");
+        let exe = t.0.join("Setup.EXE");
+        let msi = t.0.join("tool.msi");
+        let bare = t.0.join("program");
+        let txt = t.0.join("notes");
+        fs::write(&exe, b"MZ..").unwrap();
+        fs::write(&msi, [0xd0u8, 0xcf]).unwrap();
+        fs::write(&bare, [0x4du8, 0x5a, 0x90, 0x00]).unwrap();
+        fs::write(&txt, b"hello").unwrap();
+        assert_eq!(windows_file_kind(&exe), Some(WindowsFileKind::Exe));
+        assert_eq!(windows_file_kind(&msi), Some(WindowsFileKind::Msi));
+        assert_eq!(windows_file_kind(&bare), Some(WindowsFileKind::Exe));
+        assert_eq!(windows_file_kind(&txt), None);
+        assert_eq!(windows_file_kind(&t.0), None);
+    }
+
+    #[test]
+    fn msi_plan_uses_msiexec_in_shared_prefix() {
+        let t = Tmp::new("msiplan");
+        let msi = t.0.join("tool.msi");
+        fs::write(&msi, b"x").unwrap();
+        let state = t.0.join("state");
+        let plan = windows_file_plan_with(&msi, WindowsFileKind::Msi, &[], &state, WindowsRunner::Wine("wine")).unwrap();
+        assert_eq!(plan.program, PathBuf::from("wine"));
+        let umu = windows_file_plan_with(&msi, WindowsFileKind::Exe, &[], &state, WindowsRunner::Umu).unwrap();
+        assert_eq!(umu.program, PathBuf::from("umu-run"));
+        assert_eq!(umu.env.get("GAMEID").map(String::as_str), Some("0"));
+        assert_eq!(umu.args, vec![msi.canonicalize().unwrap().to_string_lossy().into_owned()]);
+        assert_eq!(plan.env.get("WINEPREFIX").map(PathBuf::from), Some(state.join("default")));
+        let i = plan.args.iter().position(|a| a == "msiexec").unwrap();
+        assert_eq!(plan.args[i + 1], "/i");
+        assert!(!plan.env.contains_key("WINEDLLOVERRIDES"), "menu builder stays on for installers");
+    }
 }

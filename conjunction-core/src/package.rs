@@ -3,18 +3,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PacmanPackageInfo {
+pub struct SystemPackageInfo {
     pub package_name: String,
     pub package_version: Option<String>,
 }
 
 pub trait PackageManagerQuery: Send + Sync {
-    fn query_file_owner(&self, path: &Path) -> Option<PacmanPackageInfo> {
+    fn query_file_owner(&self, path: &Path) -> Option<SystemPackageInfo> {
         let mut map = self.query_files_owners(&[path]);
         map.remove(path)
     }
 
-    fn query_files_owners(&self, paths: &[&Path]) -> HashMap<PathBuf, PacmanPackageInfo> {
+    fn query_files_owners(&self, paths: &[&Path]) -> HashMap<PathBuf, SystemPackageInfo> {
         let mut map = HashMap::new();
         for p in paths {
             if let Some(info) = self.query_file_owner(p) {
@@ -25,12 +25,13 @@ pub trait PackageManagerQuery: Send + Sync {
     }
 }
 
-pub struct SystemPacmanQuery;
+pub struct SystemRpmQuery;
 
-impl PackageManagerQuery for SystemPacmanQuery {
-    fn query_file_owner(&self, path: &Path) -> Option<PacmanPackageInfo> {
-        let output = Command::new("pacman")
-            .args(["-Qo", &path.to_string_lossy()])
+impl PackageManagerQuery for SystemRpmQuery {
+    fn query_file_owner(&self, path: &Path) -> Option<SystemPackageInfo> {
+        let output = Command::new("rpm")
+            .args(["-qf", "--queryformat", "%{NAME}\t%{VERSION}-%{RELEASE}\n", "--"])
+            .arg(path.as_os_str())
             .output()
             .ok()?;
 
@@ -39,65 +40,62 @@ impl PackageManagerQuery for SystemPacmanQuery {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        parse_pacman_qo_output(&stdout)
+        parse_rpm_qf_output(&stdout)
     }
 
-    fn query_files_owners(&self, paths: &[&Path]) -> HashMap<PathBuf, PacmanPackageInfo> {
+    fn query_files_owners(&self, paths: &[&Path]) -> HashMap<PathBuf, SystemPackageInfo> {
         if paths.is_empty() {
             return HashMap::new();
         }
 
         let mut results = HashMap::new();
         for chunk in paths.chunks(50) {
-            let mut cmd = Command::new("pacman");
-            cmd.arg("-Qo");
+            let mut cmd = Command::new("rpm");
+            cmd.args(["-qf", "--queryformat", "%{NAME}\t%{VERSION}-%{RELEASE}\n", "--"]);
             for p in chunk {
                 cmd.arg(p.as_os_str());
             }
 
             if let Ok(output) = cmd.output() {
                 let stdout = String::from_utf8_lossy(&output.stdout);
-                let parsed = parse_pacman_qo_multi_output(&stdout);
-                results.extend(parsed);
+                let line_count = stdout.lines().filter(|l| !l.trim().is_empty()).count();
+                if line_count == chunk.len() {
+                    results.extend(parse_rpm_qf_multi_output(chunk, &stdout));
+                } else {
+                    for p in chunk {
+                        if let Some(info) = self.query_file_owner(p) {
+                            results.insert(p.to_path_buf(), info);
+                        }
+                    }
+                }
             }
         }
         results
     }
 }
 
-pub fn parse_pacman_qo_multi_output(output: &str) -> HashMap<PathBuf, PacmanPackageInfo> {
-    let mut map = HashMap::new();
+/// Parses one or more lines of `rpm -qf --queryformat '%{NAME}\t%{VERSION}-%{RELEASE}\n'` output.
+/// Returns `None` for unowned/error lines such as `"file ... is not owned by any package"`.
+pub fn parse_rpm_qf_output(output: &str) -> Option<SystemPackageInfo> {
     for line in output.lines() {
-        if let Some(idx) = line.find(" is owned by ") {
-            let file_str = line[..idx].trim();
-            let rest = &line[idx + " is owned by ".len()..];
-            let parts: Vec<&str> = rest.split_whitespace().collect();
-            if let Some(&pkg_name) = parts.first() {
-                let pkg_ver = parts.get(1).map(|v| v.to_string());
-                map.insert(
-                    PathBuf::from(file_str),
-                    PacmanPackageInfo {
-                        package_name: pkg_name.to_string(),
-                        package_version: pkg_ver,
-                    },
-                );
-            }
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("error:")
+            || (trimmed.starts_with("file ") && trimmed.contains("is not owned by any package"))
+        {
+            continue;
         }
-    }
-    map
-}
-
-pub fn parse_pacman_qo_output(output: &str) -> Option<PacmanPackageInfo> {
-    for line in output.lines() {
-        // Format: /usr/share/applications/foo.desktop is owned by package-name 1.2.3-1
-        if let Some(idx) = line.find(" is owned by ") {
-            let rest = &line[idx + " is owned by ".len()..];
-            let parts: Vec<&str> = rest.split_whitespace().collect();
-            if let Some(&pkg_name) = parts.first() {
-                let pkg_ver = parts.get(1).map(|v| v.to_string());
-                return Some(PacmanPackageInfo {
+        if let Some((name, ver)) = trimmed.split_once('\t') {
+            let pkg_name = name.trim();
+            let pkg_ver = ver.trim();
+            if !pkg_name.is_empty() && !pkg_name.contains(char::is_whitespace) {
+                return Some(SystemPackageInfo {
                     package_name: pkg_name.to_string(),
-                    package_version: pkg_ver,
+                    package_version: if pkg_ver.is_empty() {
+                        None
+                    } else {
+                        Some(pkg_ver.to_string())
+                    },
                 });
             }
         }
@@ -105,6 +103,20 @@ pub fn parse_pacman_qo_output(output: &str) -> Option<PacmanPackageInfo> {
     None
 }
 
+/// Maps multi-path `rpm -qf --queryformat '%{NAME}\t%{VERSION}-%{RELEASE}\n'` output
+/// back to the corresponding input paths in order.
+pub fn parse_rpm_qf_multi_output(paths: &[&Path], output: &str) -> HashMap<PathBuf, SystemPackageInfo> {
+    let mut map = HashMap::new();
+    let lines = output.lines().filter(|l| !l.trim().is_empty());
+    for (path, line) in paths.iter().zip(lines) {
+        if let Some(info) = parse_rpm_qf_output(line) {
+            map.insert(path.to_path_buf(), info);
+        }
+    }
+    map
+}
+
+/// Validates an RPM package name (`[A-Za-z0-9._+-]+`, starting with ASCII alphanumeric).
 pub fn is_valid_package_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 128 {
         return false;
@@ -117,7 +129,88 @@ pub fn is_valid_package_name(name: &str) -> bool {
     if !first.is_ascii_alphanumeric() {
         return false;
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '@' || c == '.' || c == '+' || c == '-')
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '+' || c == '-')
+}
+
+/// Validates a reverse-DNS Flatpak application ID (e.g. `org.mozilla.firefox`).
+pub fn is_valid_flatpak_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 255 {
+        return false;
+    }
+    let segments: Vec<&str> = id.split('.').collect();
+    if segments.len() < 3 {
+        return false;
+    }
+    let mut first_segment = true;
+    for seg in segments {
+        if seg.is_empty() {
+            return false;
+        }
+        let mut chars = seg.chars();
+        let first = match chars.next() {
+            Some(c) => c,
+            None => return false,
+        };
+        if first_segment {
+            if !first.is_ascii_alphabetic() {
+                return false;
+            }
+            first_segment = false;
+        } else if !first.is_ascii_alphanumeric() {
+            return false;
+        }
+        if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return false;
+        }
+    }
+    true
+}
+
+/// Extracts layered package names from `rpm-ostree status --json` (`deployments[booted].requested-packages`).
+pub fn parse_rpm_ostree_layered_packages(json_str: &str) -> Result<Vec<String>, String> {
+    let val: serde_json::Value = serde_json::from_str(json_str)
+        .map_err(|e| format!("failed to parse rpm-ostree status JSON: {}", e))?;
+    let deployments = val
+        .get("deployments")
+        .and_then(|d| d.as_array())
+        .ok_or_else(|| "missing deployments array in rpm-ostree status JSON".to_string())?;
+    let booted = deployments
+        .iter()
+        .find(|d| d.get("booted").and_then(|b| b.as_bool()) == Some(true))
+        .ok_or_else(|| "no booted deployment found in rpm-ostree status JSON".to_string())?;
+    let pkgs = match booted.get("requested-packages") {
+        Some(arr) => arr
+            .as_array()
+            .ok_or_else(|| "requested-packages is not an array".to_string())?
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect(),
+        None => Vec::new(),
+    };
+    Ok(pkgs)
+}
+
+/// Checks whether `package_name` is present in `deployments[booted].requested-packages`.
+pub fn is_layered_package_in_status(json_str: &str, package_name: &str) -> Result<bool, String> {
+    let layered = parse_rpm_ostree_layered_packages(json_str)?;
+    Ok(layered.iter().any(|p| p == package_name))
+}
+
+/// Queries `rpm-ostree status --json` to determine whether `package_name` is a user-layered package.
+pub fn is_system_layered_package(package_name: &str) -> Result<bool, String> {
+    if !is_valid_package_name(package_name) {
+        return Err(format!("invalid package name '{}'", package_name));
+    }
+    let output = Command::new("rpm-ostree")
+        .args(["status", "--json"])
+        .output()
+        .map_err(|e| format!("failed to execute rpm-ostree status: {}", e))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("rpm-ostree status failed: {}", stderr.trim()));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    is_layered_package_in_status(&stdout, package_name)
 }
 
 pub struct MultiAppDetector;
@@ -168,7 +261,7 @@ pub fn request_sysd_remove_package(package_name: &str, socket_override: Option<&
             .map_err(|e| format!("cannot connect to conj-sysd at {}: {}", sock_path.display(), e))?;
 
         let req = serde_json::json!({
-            "action": "RemovePacmanPackage",
+            "action": "RemoveRpmPackage",
             "package": package_name
         });
 
@@ -198,13 +291,13 @@ pub fn request_sysd_remove_package(package_name: &str, socket_override: Option<&
 }
 
 #[cfg(test)]
-pub struct MockPacmanQuery {
-    pub map: HashMap<PathBuf, PacmanPackageInfo>,
+pub struct MockPackageQuery {
+    pub map: HashMap<PathBuf, SystemPackageInfo>,
 }
 
 #[cfg(test)]
-impl PackageManagerQuery for MockPacmanQuery {
-    fn query_file_owner(&self, path: &Path) -> Option<PacmanPackageInfo> {
+impl PackageManagerQuery for MockPackageQuery {
+    fn query_file_owner(&self, path: &Path) -> Option<SystemPackageInfo> {
         self.map.get(path).cloned()
     }
 }
@@ -214,33 +307,109 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_pacman_qo_output() {
-        let out = "/usr/share/applications/firefox.desktop is owned by firefox 128.0-1\n";
-        let info = parse_pacman_qo_output(out).unwrap();
+    fn test_parse_rpm_qf_output() {
+        let out = "firefox\t128.0-1.fc45\n";
+        let info = parse_rpm_qf_output(out).unwrap();
         assert_eq!(info.package_name, "firefox");
-        assert_eq!(info.package_version.as_deref(), Some("128.0-1"));
+        assert_eq!(info.package_version.as_deref(), Some("128.0-1.fc45"));
     }
 
     #[test]
-    fn test_parse_pacman_qo_not_owned() {
-        let out = "error: No package owns /home/user/.local/share/applications/custom.desktop\n";
-        assert!(parse_pacman_qo_output(out).is_none());
+    fn test_parse_rpm_qf_not_owned() {
+        let out = "file /home/user/.local/share/applications/custom.desktop is not owned by any package\n";
+        assert!(parse_rpm_qf_output(out).is_none());
+    }
+
+    #[test]
+    fn test_parse_rpm_qf_multi_output() {
+        let paths = [
+            Path::new("/usr/share/applications/firefox.desktop"),
+            Path::new("/home/user/.local/share/applications/custom.desktop"),
+            Path::new("/usr/share/applications/org.gnome.Calculator.desktop"),
+        ];
+        let out = "\
+firefox\t128.0-1.fc45
+file /home/user/.local/share/applications/custom.desktop is not owned by any package
+gnome-calculator\t46.0-2.fc45
+";
+        let parsed = parse_rpm_qf_multi_output(&paths, out);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed.get(Path::new("/usr/share/applications/firefox.desktop")),
+            Some(&SystemPackageInfo {
+                package_name: "firefox".to_string(),
+                package_version: Some("128.0-1.fc45".to_string()),
+            })
+        );
+        assert!(parsed
+            .get(Path::new("/home/user/.local/share/applications/custom.desktop"))
+            .is_none());
+        assert_eq!(
+            parsed.get(Path::new("/usr/share/applications/org.gnome.Calculator.desktop")),
+            Some(&SystemPackageInfo {
+                package_name: "gnome-calculator".to_string(),
+                package_version: Some("46.0-2.fc45".to_string()),
+            })
+        );
     }
 
     #[test]
     fn test_valid_package_names() {
         assert!(is_valid_package_name("conjunction-phase3-demo"));
         assert!(is_valid_package_name("firefox"));
-        assert!(is_valid_package_name("gcc-libs"));
-        assert!(is_valid_package_name("lib32-glibc"));
-        assert!(is_valid_package_name("python@3.10"));
+        assert!(is_valid_package_name("gcc-c++"));
+        assert!(is_valid_package_name("glibc"));
+        assert!(is_valid_package_name("python3.12"));
 
         assert!(!is_valid_package_name(""));
         assert!(!is_valid_package_name("-rf"));
+        assert!(!is_valid_package_name(".hidden"));
         assert!(!is_valid_package_name("pkg; touch /tmp/pwned"));
         assert!(!is_valid_package_name("pkg|cat"));
         assert!(!is_valid_package_name("../evil"));
         assert!(!is_valid_package_name("pkg$var"));
+        assert!(!is_valid_package_name("pkg@3.10"));
+    }
+
+    #[test]
+    fn test_valid_flatpak_ids() {
+        assert!(is_valid_flatpak_id("org.mozilla.firefox"));
+        assert!(is_valid_flatpak_id("org.gnome.Calculator"));
+        assert!(is_valid_flatpak_id("io.github.foo_bar-1"));
+        assert!(is_valid_flatpak_id("com.1password.1Password"));
+        assert!(is_valid_flatpak_id("com.example.App2"));
+
+        assert!(!is_valid_flatpak_id(""));
+        assert!(!is_valid_flatpak_id("firefox"));
+        assert!(!is_valid_flatpak_id("org.firefox"));
+        assert!(!is_valid_flatpak_id("-y"));
+        assert!(!is_valid_flatpak_id("org..firefox"));
+        assert!(!is_valid_flatpak_id("org.mozilla.firefox;rm"));
+        assert!(!is_valid_flatpak_id("org.mozilla.-bad"));
+    }
+
+    #[test]
+    fn test_parse_rpm_ostree_layered_packages() {
+        let status_json = r#"{
+            "deployments": [
+                {
+                    "booted": false,
+                    "requested-packages": ["old-pkg"]
+                },
+                {
+                    "booted": true,
+                    "requested-packages": ["htop", "neovim"]
+                }
+            ]
+        }"#;
+        let pkgs = parse_rpm_ostree_layered_packages(status_json).unwrap();
+        assert_eq!(pkgs, vec!["htop".to_string(), "neovim".to_string()]);
+        assert!(is_layered_package_in_status(status_json, "htop").unwrap());
+        assert!(!is_layered_package_in_status(status_json, "firefox").unwrap());
+        assert!(!is_layered_package_in_status(status_json, "old-pkg").unwrap());
+
+        assert!(parse_rpm_ostree_layered_packages("{}").is_err());
+        assert!(parse_rpm_ostree_layered_packages(r#"{"deployments":[{"booted":false}]}"#).is_err());
     }
 
     #[test]

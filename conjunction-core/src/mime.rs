@@ -87,8 +87,11 @@ pub fn resolve_default_handler(mime_or_scheme: &str, user_home: &Path) -> Option
         }
     }
 
-    // 2. System fallbacks
+    // 2. System fallbacks. Per the XDG MIME Applications spec, the desktop-specific
+    // `<desktop>-mimeapps.list` wins over the generic file in the same directory; the image
+    // ships its defaults as /etc/xdg/conjunction-mimeapps.list.
     let system_paths = [
+        PathBuf::from("/etc/xdg/conjunction-mimeapps.list"),
         PathBuf::from("/etc/xdg/mimeapps.list"),
         PathBuf::from("/usr/share/applications/mimeapps.list"),
         PathBuf::from("/usr/local/share/applications/mimeapps.list"),

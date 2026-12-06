@@ -162,7 +162,8 @@ RUN set -euo pipefail; \
       "${R}/data/conjunction-settings.desktop" \
       "${R}/data/conjunction-terminal.desktop" \
       "${R}/data/applications/conjunction-cdmg.desktop" \
-      "${R}/data/applications/conjunction-open.desktop"; \
+      "${R}/data/applications/conjunction-open.desktop" \
+      "${R}/data/applications/conjunction-windows.desktop"; \
     install -Dm644 "${R}/data/mime/packages/conjunction-bundles.xml" /out/usr/share/mime/packages/conjunction-bundles.xml; \
     install -Dm755 "${R}/data/kio/servicemenus/conjunction-app.desktop" /out/usr/share/kio/servicemenus/conjunction-app.desktop; \
     install -Dm644 "${R}/data/polkit-1/rules.d/50-conjunction-cdmg.rules" /out/etc/polkit-1/rules.d/50-conjunction-cdmg.rules; \
@@ -258,13 +259,14 @@ RUN set -euo pipefail; \
       test -f /usr/lib/binfmt.d/FEX-x86_64.conf; \
       # Expose bundled x86_64 Wine-Proton WoW64 through FEXInterpreter so Windows .app bundles and winetricks work transparently
       for tool in wine wine64 wineboot winecfg wineserver msiexec regedit; do \
+        case "${tool}" in wine|wine64) sub="";; *) sub="${tool} ";; esac; \
         printf '%s\n' \
           '#!/bin/sh' \
           'export FEX_ROOTFS="${FEX_ROOTFS:-/usr/share/fex-emu/RootFS/default.erofs}"' \
           "if [ -x \"/usr/share/conjunction/wine-x86_64/bin/${tool}\" ]; then" \
           "  exec /usr/bin/FEXInterpreter \"/usr/share/conjunction/wine-x86_64/bin/${tool}\" \"\$@\"" \
           'fi' \
-          'exec /usr/bin/FEXInterpreter /usr/share/conjunction/wine-x86_64/bin/wine "$@"' \
+          "exec /usr/bin/FEXInterpreter /usr/share/conjunction/wine-x86_64/bin/wine ${sub}\"\$@\"" \
           > "/usr/bin/${tool}"; \
         chmod 0755 "/usr/bin/${tool}"; \
       done; \

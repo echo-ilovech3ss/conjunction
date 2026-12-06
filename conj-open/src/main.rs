@@ -1,7 +1,10 @@
 use clap::Parser;
 use conjunction_core::cdmg::{detect_cdmg_filesystem, eject_cdmg, mount_cdmg, MountBackend};
 use conjunction_core::desktop_entry::is_executable_available;
-use conjunction_core::launcher::{build_bundle_launch_plan, exec_plan_replace, execute_plan_captured};
+use conjunction_core::launcher::{
+    build_bundle_launch_plan, build_windows_file_launch_plan, exec_plan_replace,
+    execute_plan_captured, wine_state_root, windows_file_kind, LaunchPlan, WindowsFileKind,
+};
 use conjunction_core::security::{clear_quarantine, get_quarantine};
 use conjunction_core::{
     send_appd_request, AppBackend, AppRegistry, AppdRequest, Bundle, RegistryItem,
@@ -116,6 +119,43 @@ fn open_bundle(bundle_path: &Path, args: &[String], allow_quarantined: bool, wai
         }
     };
 
+    run_plan(&plan, wait)
+}
+
+fn has_graphical_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some()
+}
+
+/// Reports an error on stderr and, when opened from the desktop (no terminal), in a dialog,
+/// so a double-click never fails silently.
+fn report_error(title: &str, msg: &str) {
+    eprintln!("error: {}", msg);
+    if !std::io::stderr().is_terminal() && has_graphical_session() && is_executable_available("kdialog") {
+        let _ = Command::new("kdialog").args(["--error", msg, "--title", title]).status();
+    }
+}
+
+/// Opens a bare Windows `.exe`/`.msi` (double-clicked in Files) with Wine.
+fn open_windows_file(path: &Path, kind: WindowsFileKind, args: &[String], allow_quarantined: bool, wait: bool) -> ExitCode {
+    if !allow_quarantined {
+        if let Ok(q) = get_quarantine(path) {
+            if q.is_quarantined() && !confirm_quarantine_open(path, q.origin_url.as_deref()) {
+                eprintln!("error: '{}' is quarantined; open cancelled", path.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    match build_windows_file_launch_plan(path, kind, args, &wine_state_root()) {
+        Ok(plan) => run_plan(&plan, wait),
+        Err(e) => {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("This program");
+            report_error("Can't Open Windows Program", &format!("{} can't be opened: {}", name, e));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_plan(plan: &LaunchPlan, wait: bool) -> ExitCode {
     if wait {
         match execute_plan_captured(&plan) {
             Ok(res) => {
@@ -245,8 +285,12 @@ fn main() -> ExitCode {
     let target = cli.target.unwrap_or_default();
     let target_path = Path::new(&target);
 
-    if target_path.is_dir() && target.ends_with(".app") {
+    if target_path.is_dir() && target.trim_end_matches('/').ends_with(".app") {
         return open_bundle(target_path, &cli.args, cli.allow_quarantined, cli.wait);
+    }
+
+    if let Some(kind) = windows_file_kind(target_path) {
+        return open_windows_file(target_path, kind, &cli.args, cli.allow_quarantined, cli.wait);
     }
 
     if is_cdmg_target(target_path) {

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Windows Program Runner
+Comment=Open Windows programs and installers with Wine
+Exec=conj-open %f
+Icon=wine
+MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-dosexec;application/x-ms-ne-executable;application/x-msi;
+NoDisplay=true
+Terminal=false

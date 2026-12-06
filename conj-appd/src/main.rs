@@ -122,24 +122,14 @@ fn main() -> ExitCode {
             }
         });
 
+        // One thread per connection: a Launch waits for the app to exit (clients read its
+        // exit code and output), so serving inline would freeze the daemon for every other
+        // client until that app quit.
         for stream in listener.incoming() {
             match stream {
-                Ok(mut sock) => {
-                    let mut reader = BufReader::new(sock.try_clone().expect("clone socket"));
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).is_ok() && !line.is_empty() {
-                        let resp = match serde_json::from_str::<AppdRequest>(&line) {
-                            Ok(req) => {
-                                let mut reg = registry.lock().expect("registry mutex");
-                                handle_request(&mut reg, req)
-                            }
-                            Err(e) => AppdResponse::err(format!("invalid request JSON: {}", e)),
-                        };
-                        let resp_json = serde_json::to_string(&resp).unwrap_or_default();
-                        let _ = sock.write_all(resp_json.as_bytes());
-                        let _ = sock.write_all(b"\n");
-                        let _ = sock.flush();
-                    }
+                Ok(sock) => {
+                    let reg = Arc::clone(&registry);
+                    std::thread::spawn(move || serve_connection(sock, &reg));
                 }
                 Err(e) => {
                     log::warn!("Connection failed: {}", e);
@@ -155,6 +145,52 @@ fn main() -> ExitCode {
         let _ = registry;
         log::warn!("Daemon IPC socket is disabled on non-unix platforms");
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(unix)]
+fn serve_connection(mut sock: std::os::unix::net::UnixStream, registry: &Mutex<AppRegistry>) {
+    let Ok(read_half) = sock.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(read_half);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() || line.is_empty() {
+        return;
+    }
+    let resp = match serde_json::from_str::<AppdRequest>(&line) {
+        Ok(AppdRequest::Launch { target, args }) => launch_unlocked(registry, &target, &args),
+        Ok(req) => match registry.lock() {
+            Ok(mut reg) => handle_request(&mut reg, req),
+            Err(_) => AppdResponse::err("registry unavailable".to_string()),
+        },
+        Err(e) => AppdResponse::err(format!("invalid request JSON: {}", e)),
+    };
+    let resp_json = serde_json::to_string(&resp).unwrap_or_default();
+    let _ = sock.write_all(resp_json.as_bytes());
+    let _ = sock.write_all(b"\n");
+    let _ = sock.flush();
+}
+
+/// Reconciles under the lock, then runs the app against a read-only snapshot so the shared
+/// registry (and the filesystem watcher that updates it) is never blocked by a running app.
+#[allow(dead_code)]
+fn launch_unlocked(registry: &Mutex<AppRegistry>, target: &str, args: &[String]) -> AppdResponse {
+    match registry.lock() {
+        Ok(mut reg) => {
+            if let Err(e) = reg.reconcile() {
+                return AppdResponse::err(e.to_string());
+            }
+        }
+        Err(_) => return AppdResponse::err("registry unavailable".to_string()),
+    }
+    let mut snapshot = AppRegistry::default_for_user();
+    if let Err(e) = snapshot.scan_readonly() {
+        return AppdResponse::err(e.to_string());
+    }
+    match snapshot.launch_captured(target, args) {
+        Ok(res) => AppdResponse::ok(serde_json::to_value(res).unwrap_or_default()),
+        Err(e) => AppdResponse::err(e.to_string()),
     }
 }
 

@@ -37,7 +37,7 @@ fn make_test_apps() -> HashMap<String, InstalledApp> {
         },
     );
 
-    // 2. Pacman app
+    // 2. RPM app
     apps.insert(
         "org.mozilla.firefox".to_string(),
         InstalledApp {
@@ -47,7 +47,7 @@ fn make_test_apps() -> HashMap<String, InstalledApp> {
             bundle_path: PathBuf::from("/usr/share/applications/firefox.desktop"),
             executable_path: PathBuf::from("/usr/bin/firefox"),
             scope: AppScope::System,
-            backend: AppBackend::Pacman,
+            backend: AppBackend::Rpm,
             icon: Some("firefox".to_string()),
             mime_types: vec!["text/html".to_string()],
             url_schemes: vec![],
