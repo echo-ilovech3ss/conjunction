@@ -6,6 +6,10 @@ use conjunction_core::launcher::{
     execute_plan_captured, wine_state_root, windows_file_kind, LaunchPlan, WindowsFileKind,
 };
 use conjunction_core::security::{clear_quarantine, get_quarantine};
+use conjunction_core::windows::{
+    diagnose_wine_stderr, ensure_prefix_provisioned, install_windows_runtime, sync_wine_theme,
+    WindowsAppProfile, WindowsCompatCapabilities,
+};
 use conjunction_core::{
     send_appd_request, AppBackend, AppRegistry, AppdRequest, Bundle, RegistryItem,
 };
@@ -34,7 +38,19 @@ struct Cli {
     #[arg(long, help = "Wait and capture output instead of exec-replacing (used for scripts/tests)")]
     wait: bool,
 
-    #[arg(help = "Path to .app bundle, .cdmg disk image, file, URI, or application ID", required_unless_present_any = ["set_default", "bundle", "eject"])]
+    #[arg(long, help = "Sync dark/light appearance into the default Wine prefix (dark|light)")]
+    sync_theme: Option<String>,
+
+    #[arg(long, help = "Provision or re-provision the default Wine prefix with fonts, ClearType, theme, and DXVK/VKD3D")]
+    provision_prefix: bool,
+
+    #[arg(long, help = "Install a common Windows runtime via winetricks (e.g. vcrun2022, dotnetdesktop8, corefonts)")]
+    install_runtime: Option<String>,
+
+    #[arg(long, help = "Print JSON capabilities of the Conjunction Windows compatibility layer")]
+    win_status: bool,
+
+    #[arg(help = "Path to .app bundle, .cdmg disk image, file, URI, or application ID", required_unless_present_any = ["set_default", "bundle", "eject", "sync_theme", "provision_prefix", "install_runtime", "win_status"])]
     target: Option<String>,
 
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, help = "Arguments to pass")]
@@ -135,7 +151,7 @@ fn report_error(title: &str, msg: &str) {
     }
 }
 
-/// Opens a bare Windows `.exe`/`.msi` (double-clicked in Files) with Wine.
+/// Opens a bare Windows `.exe`/`.msi`/`.lnk`/`.bat`/`.reg` (double-clicked in Files) with Wine.
 fn open_windows_file(path: &Path, kind: WindowsFileKind, args: &[String], allow_quarantined: bool, wait: bool) -> ExitCode {
     if !allow_quarantined {
         if let Ok(q) = get_quarantine(path) {
@@ -145,8 +161,55 @@ fn open_windows_file(path: &Path, kind: WindowsFileKind, args: &[String], allow_
             }
         }
     }
+    if kind == WindowsFileKind::Reg && !allow_quarantined {
+        let prompt = format!(
+            "Import Windows Registry file '{}' into your default Wine prefix?",
+            path.file_name().and_then(|s| s.to_str()).unwrap_or("registry.reg")
+        );
+        let confirmed = if is_executable_available("kdialog") && has_graphical_session() {
+            Command::new("kdialog")
+                .args(["--warningyesno", &prompt, "--title", "Windows Registry Import"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        } else if std::io::stdin().is_terminal() {
+            eprint!("{} [y/N]: ", prompt);
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).is_ok()
+                && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+        } else {
+            false
+        };
+        if !confirmed {
+            eprintln!("error: registry import cancelled (pass --allow-quarantined to bypass prompt)");
+            return ExitCode::FAILURE;
+        }
+    }
     match build_windows_file_launch_plan(path, kind, args, &wine_state_root()) {
-        Ok(plan) => run_plan(&plan, wait),
+        Ok(plan) => {
+            if wait {
+                match execute_plan_captured(&plan) {
+                    Ok(res) => {
+                        print!("{}", res.stdout);
+                        eprint!("{}", res.stderr);
+                        if res.exit_code != 0 {
+                            if let Some(diag) = diagnose_wine_stderr(&res.stderr) {
+                                eprintln!("hint [{}]: {}", diag.missing_component, diag.user_message);
+                                report_error("Missing Windows Runtime", &diag.user_message);
+                            }
+                            return ExitCode::from(res.exit_code as u8);
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        report_error("Can't Open Windows Program", &e.to_string());
+                        ExitCode::FAILURE
+                    }
+                }
+            } else {
+                run_plan(&plan, false)
+            }
+        }
         Err(e) => {
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("This program");
             report_error("Can't Open Windows Program", &format!("{} can't be opened: {}", name, e));
@@ -242,6 +305,60 @@ fn is_cdmg_target(path: &Path) -> bool {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    if cli.win_status {
+        let caps = WindowsCompatCapabilities::probe();
+        match caps.to_json_pretty() {
+            Ok(json) => {
+                println!("{}", json);
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if let Some(ref mode) = cli.sync_theme {
+        let is_dark = mode.eq_ignore_ascii_case("dark");
+        let default_prefix = wine_state_root().join("default");
+        if let Err(e) = sync_wine_theme(&default_prefix, is_dark) {
+            eprintln!("error: {}", e);
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if cli.provision_prefix {
+        let default_prefix = wine_state_root().join("default");
+        let caps = WindowsCompatCapabilities::probe();
+        let prof = WindowsAppProfile::default();
+        match ensure_prefix_provisioned(&default_prefix, &prof, &caps, true) {
+            Ok(_) => {
+                println!("Provisioned Windows prefix at {}", default_prefix.display());
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                report_error("Windows Prefix Provisioning Failed", &e);
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if let Some(ref runtime_id) = cli.install_runtime {
+        let default_prefix = wine_state_root().join("default");
+        match install_windows_runtime(&default_prefix, runtime_id) {
+            Ok(()) => {
+                println!("Installed Windows runtime '{}'", runtime_id);
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                report_error("Windows Runtime Installation Failed", &e);
+                return ExitCode::FAILURE;
+            }
+        }
+    }
 
     if let Some(pair) = cli.set_default {
         let mime = &pair[0];

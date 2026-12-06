@@ -81,6 +81,15 @@ pub use mime::{detect_mime, parse_mimeapps_file, resolve_default_handler, set_de
 pub mod boot;
 pub use boot::{BtrfsLayoutContract, BtrfsSubvolume, OsRelease, UkiConfig, WaylandSessionEntry};
 
+pub mod windows;
+pub use windows::{
+    build_prefix_registry_patch, detect_hardware_vulkan, diagnose_wine_stderr,
+    ensure_prefix_provisioned, extract_pe_icon, install_windows_runtime, load_windows_profiles,
+    pack_windows_app_bundle, parse_lnk_bytes, resolve_profile_for_exe,
+    resolve_windows_path_in_prefix, sync_wine_theme, ParsedLnk, WindowsAppProfile,
+    WindowsCompatCapabilities, WindowsProfilesFile, WineCrashDiagnostic, PROVISION_MARKER_V2,
+};
+
 use std::path::{Path, PathBuf};
 
 pub fn get_user_home() -> PathBuf {

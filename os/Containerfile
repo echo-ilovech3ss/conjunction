@@ -30,11 +30,13 @@ RUN set -euo pipefail; \
       kf6-ki18n-devel kf6-kwindowsystem-devel \
       kdecoration-devel kwin-devel libdrm-devel layer-shell-qt-devel libepoxy-devel \
       sassc glib2-devel gtk-murrine-engine \
-      git unzip curl binutils xz; \
+      git unzip curl binutils xz zstd; \
     dnf5 clean all
 
-# 2. Fetch upstream fonts, MacTahoe themes, and (on aarch64) Wine-Proton WoW64 into /out
+# 2. Fetch upstream fonts, Bibata cursors, MacTahoe themes, VKD3D-Proton, and (on aarch64) Wine-Proton WoW64 into /out
 ARG PROTON_WINE_VERSION=proton-11.0-3
+ARG BIBATA_VERSION=v2.0.7
+ARG VKD3D_PROTON_VERSION=2.14.1
 RUN set -euo pipefail; \
     mkdir -p \
       /out/usr/share/fonts/inter \
@@ -74,6 +76,26 @@ RUN set -euo pipefail; \
       USER=root TERM=xterm-256color bash ./install.sh -d /out/usr/share/themes -c light -c dark -o normal -t default </dev/null); \
     install -Dm644 /tmp/MacTahoe-gtk-theme/COPYING /out/usr/share/licenses/conjunction/MacTahoe-gtk-theme-MIT.txt; \
     rm -rf /tmp/MacTahoe-gtk-theme; \
+    # Bibata Modern Cursors (GPL-3.0)
+    for variant in Bibata-Modern-Classic Bibata-Modern-Ice; do \
+      curl -fsSL -o "/tmp/${variant}.tar.xz" \
+        "https://github.com/ful1e5/Bibata_Cursor/releases/download/${BIBATA_VERSION}/${variant}.tar.xz"; \
+      tar -xJf "/tmp/${variant}.tar.xz" -C /out/usr/share/icons; \
+      rm -f "/tmp/${variant}.tar.xz"; \
+    done; \
+    curl -fsSL -o /out/usr/share/licenses/conjunction/Bibata-Cursor-GPL-3.0.txt \
+      "https://raw.githubusercontent.com/ful1e5/Bibata_Cursor/${BIBATA_VERSION}/LICENSE"; \
+    # VKD3D-Proton (Direct3D 12 -> Vulkan DLLs for x86_64 & aarch64/FEX Windows compat, LGPL-2.1)
+    mkdir -p /out/usr/share/conjunction/vkd3d-proton/x64 /out/usr/share/conjunction/vkd3d-proton/x86; \
+    curl -fsSL -o /tmp/vkd3d-proton.tar.zst \
+      "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v${VKD3D_PROTON_VERSION}/vkd3d-proton-${VKD3D_PROTON_VERSION}.tar.zst"; \
+    mkdir -p /tmp/vkd3d-unpack; \
+    tar --zstd -xf /tmp/vkd3d-proton.tar.zst -C /tmp/vkd3d-unpack; \
+    cp -a /tmp/vkd3d-unpack/vkd3d-proton-${VKD3D_PROTON_VERSION}/x64/*.dll /out/usr/share/conjunction/vkd3d-proton/x64/; \
+    cp -a /tmp/vkd3d-unpack/vkd3d-proton-${VKD3D_PROTON_VERSION}/x86/*.dll /out/usr/share/conjunction/vkd3d-proton/x86/; \
+    curl -fsSL -o /out/usr/share/licenses/conjunction/vkd3d-proton-LGPL-2.1.txt \
+      "https://raw.githubusercontent.com/HansKristian-Work/vkd3d-proton/v${VKD3D_PROTON_VERSION}/COPYING"; \
+    rm -rf /tmp/vkd3d-proton.tar.zst /tmp/vkd3d-unpack; \
     # Portable x86_64 Wine-Proton WoW64 for FEX-Emu on aarch64
     if [ "$(uname -m)" = "aarch64" ]; then \
       mkdir -p /out/usr/share/conjunction/wine-x86_64 /out/usr/bin; \
@@ -164,6 +186,9 @@ RUN set -euo pipefail; \
       "${R}/data/applications/conjunction-cdmg.desktop" \
       "${R}/data/applications/conjunction-open.desktop" \
       "${R}/data/applications/conjunction-windows.desktop"; \
+    ln -sfn conjunction-files.desktop /out/usr/share/applications/org.conjunction.files.desktop; \
+    ln -sfn conjunction-settings.desktop /out/usr/share/applications/org.conjunction.settings.desktop; \
+    ln -sfn conjunction-terminal.desktop /out/usr/share/applications/org.conjunction.terminal.desktop; \
     install -Dm644 "${R}/data/mime/packages/conjunction-bundles.xml" /out/usr/share/mime/packages/conjunction-bundles.xml; \
     install -Dm755 "${R}/data/kio/servicemenus/conjunction-app.desktop" /out/usr/share/kio/servicemenus/conjunction-app.desktop; \
     install -Dm644 "${R}/data/polkit-1/rules.d/50-conjunction-cdmg.rules" /out/etc/polkit-1/rules.d/50-conjunction-cdmg.rules; \
@@ -235,12 +260,17 @@ RUN set -euo pipefail; \
       gstreamer1-plugins-ugly \
       gstreamer1-plugins-bad-freeworld; \
     ARCH="$(uname -m)"; \
+    # Cross-arch Windows compatibility helpers & metric-compatible Windows fonts
+    dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --skip-unavailable \
+      icoutils 7zip p7zip-plugins liberation-fonts google-carlito-fonts google-caladea-fonts \
+      gamemode mangohud gamescope; \
     if [ "${ARCH}" = "x86_64" ]; then \
       # Fedora's own repos (the bazzite copr has no fedora-45 chroot).
       dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y \
         wine winetricks; \
       dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --skip-unavailable \
-        wine-dxvk dxvk-native umu-launcher; \
+        wine-dxvk dxvk-native libvkd3d mingw32-vkd3d umu-launcher protontricks \
+        wine-tahoma-fonts-system wine-times-new-roman-fonts-system; \
     elif [ "${ARCH}" = "aarch64" ]; then \
       # FEX-Emu (2604 in Fedora 45 main repo) + x86_64 Fedora RootFS + binfmt_misc + thunks + Box64
       # Exclude box64-binfmts weak dep so FEX exclusively owns x86/x86_64 binfmt_misc handlers.
@@ -316,9 +346,10 @@ RUN set -euo pipefail; \
     install -Dm644 /usr/share/conjunction/assets/icons/conjunction-48.png /usr/share/plymouth/themes/spinner/watermark.png; \
     install -Dm644 /usr/share/conjunction/assets/icons/conjunction-128.png /usr/share/anaconda/pixmaps/sidebar-logo.png; \
     install -Dm644 /usr/share/conjunction/assets/icons/conjunction-128.png /usr/share/anaconda/pixmaps/silverblue/sidebar-logo.png; \
-    # Refresh MIME, desktop, font, and icon caches
+    # Refresh MIME, desktop, dconf, font, and icon caches
     update-mime-database /usr/share/mime; \
     update-desktop-database /usr/share/applications; \
+    dconf update || true; \
     fc-cache -f; \
     for icon_dir in /usr/share/icons/hicolor /usr/share/icons/MacTahoe*; do \
       [ -d "${icon_dir}" ] && gtk-update-icon-cache -f -t "${icon_dir}" || true; \

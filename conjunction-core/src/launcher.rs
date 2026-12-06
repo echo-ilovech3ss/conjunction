@@ -257,6 +257,10 @@ pub fn build_bundle_launch_plan(
             let canon_exe = remap_exe_into_prefix(&canon_exe, &raw_prefix, &prefix_dir);
 
             let wine_arch = wine_spec.arch.as_deref().unwrap_or("win64");
+            let win_caps = crate::windows::WindowsCompatCapabilities::probe();
+            let win_prof = crate::windows::resolve_profile_for_exe(&canon_exe);
+            let _ = crate::windows::ensure_prefix_provisioned(&prefix_dir, &win_prof, &win_caps, false);
+
             env.insert(
                 "WINEPREFIX".to_string(),
                 prefix_dir.to_string_lossy().into_owned(),
@@ -266,6 +270,10 @@ pub fn build_bundle_launch_plan(
                 "WINEDLLOVERRIDES".to_string(),
                 "winemenubuilder.exe=d".to_string(),
             );
+            if win_caps.ntsync_available {
+                env.insert("WINE_NTSYNC".to_string(), "1".to_string());
+                env.insert("PROTON_ENABLE_NTSYNC".to_string(), "1".to_string());
+            }
             env.insert(
                 "WINEESYNC".to_string(),
                 if wine_spec.esync.unwrap_or(true) { "1" } else { "0" }.to_string(),
@@ -326,10 +334,15 @@ pub fn build_bundle_launch_plan(
 pub enum WindowsFileKind {
     Exe,
     Msi,
+    Msp,
+    Batch,
+    Cpl,
+    Reg,
+    Lnk,
 }
 
-/// Classifies a path as a Windows program or installer by extension, falling back to the
-/// `MZ` DOS header for executables saved without an extension.
+/// Classifies a path as a Windows program, installer, script, shortcut, or registry file by
+/// extension, falling back to the `MZ` DOS header for executables saved without an extension.
 pub fn windows_file_kind(path: &Path) -> Option<WindowsFileKind> {
     if !path.is_file() {
         return None;
@@ -341,6 +354,11 @@ pub fn windows_file_kind(path: &Path) -> Option<WindowsFileKind> {
     match ext.as_deref() {
         Some("exe") | Some("com") | Some("scr") => return Some(WindowsFileKind::Exe),
         Some("msi") => return Some(WindowsFileKind::Msi),
+        Some("msp") => return Some(WindowsFileKind::Msp),
+        Some("bat") | Some("cmd") => return Some(WindowsFileKind::Batch),
+        Some("cpl") => return Some(WindowsFileKind::Cpl),
+        Some("reg") => return Some(WindowsFileKind::Reg),
+        Some("lnk") => return Some(WindowsFileKind::Lnk),
         Some(_) => return None,
         None => {}
     }
@@ -351,25 +369,34 @@ pub fn windows_file_kind(path: &Path) -> Option<WindowsFileKind> {
     (&magic == b"MZ").then_some(WindowsFileKind::Exe)
 }
 
-/// Builds the plan for double-clicking a Windows `.exe`/`.msi`.
+/// Builds the plan for double-clicking a Windows `.exe`/`.msi`/`.lnk`/`.bat`/etc.
 ///
-/// Everything runs in one shared, persistent prefix (`<state_root>/default`), the way a
-/// Windows PC has one C: drive. Wine's menu builder is left on here so installers add their
-/// apps to the launcher, as they would add them to the Start menu.
+/// Uses the shared persistent prefix (`<state_root>/default`) by default (or an isolated
+/// per-app prefix if configured in `~/.config/conjunction/windows-profiles.json`), automatically
+/// provisioning Windows 11 version, Inter/JetBrains Mono font substitutes, ClearType, Dark/Light
+/// theme, HiDPI DPI, KWin traffic-light decorations, NTSYNC, and DXVK/VKD3D-Proton when hardware
+/// Vulkan is available.
 pub fn build_windows_file_launch_plan(
     path: &Path,
     kind: WindowsFileKind,
     user_args: &[String],
     state_root: &Path,
 ) -> Result<LaunchPlan, LaunchError> {
-    let runner = if let Some(wine_bin) = find_wine_binary() {
-        WindowsRunner::Wine(wine_bin)
-    } else if is_executable_available("umu-run") {
-        WindowsRunner::Umu
-    } else {
-        return Err(LaunchError::RuntimeMissing(
-            "Wine is not installed, so Windows programs can't be opened".to_string(),
-        ));
+    let profile = crate::windows::resolve_profile_for_exe(path);
+    let runner = match profile.runner.as_deref() {
+        Some("umu") if is_executable_available("umu-run") => WindowsRunner::Umu,
+        Some("proton") if is_executable_available("proton") => WindowsRunner::Proton,
+        _ => {
+            if let Some(wine_bin) = find_wine_binary() {
+                WindowsRunner::Wine(wine_bin)
+            } else if is_executable_available("umu-run") {
+                WindowsRunner::Umu
+            } else {
+                return Err(LaunchError::RuntimeMissing(
+                    "Wine is not installed, so Windows programs can't be opened".to_string(),
+                ));
+            }
+        }
     };
     windows_file_plan_with(path, kind, user_args, state_root, runner)
 }
@@ -378,6 +405,7 @@ pub fn build_windows_file_launch_plan(
 enum WindowsRunner {
     Wine(&'static str),
     Umu,
+    Proton,
 }
 
 fn windows_file_plan_with(
@@ -388,35 +416,126 @@ fn windows_file_plan_with(
     runner: WindowsRunner,
 ) -> Result<LaunchPlan, LaunchError> {
     let file = path.canonicalize()?;
-    let prefix = state_root.join("default");
+    let profile = crate::windows::resolve_profile_for_exe(&file);
+    let caps = crate::windows::WindowsCompatCapabilities::probe();
+
+    let prefix = if let Some(ref custom_name) = profile.prefix_name {
+        state_root.join("apps").join(custom_name)
+    } else if profile.isolated_prefix {
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("app")
+            .to_ascii_lowercase();
+        state_root.join("apps").join(stem)
+    } else {
+        state_root.join("default")
+    };
     fs::create_dir_all(&prefix)?;
+
+    // Idempotently provision prefix on first run (skip during unit tests with fake runners if wine absent)
+    if matches!(runner, WindowsRunner::Wine(_)) && caps.wine_binary.is_some()
+        && std::env::var("CONJUNCTION_SKIP_PREFIX_PROVISION").as_deref() != Ok("1")
+    {
+        let _ = crate::windows::ensure_prefix_provisioned(&prefix, &profile, &caps, false);
+    }
 
     let mut env = BTreeMap::new();
     env.insert("WINEPREFIX".to_string(), prefix.to_string_lossy().into_owned());
     env.insert("WINEDEBUG".to_string(), "-all".to_string());
+    if caps.ntsync_available {
+        env.insert("WINE_NTSYNC".to_string(), "1".to_string());
+        env.insert("PROTON_ENABLE_NTSYNC".to_string(), "1".to_string());
+    }
     env.insert("WINEESYNC".to_string(), "1".to_string());
     env.insert("WINEFSYNC".to_string(), "1".to_string());
+    env.insert(
+        "DXVK_STATE_CACHE_PATH".to_string(),
+        prefix.join("dxvk_state_cache").to_string_lossy().into_owned(),
+    );
+    if let Some(ref overrides) = profile.dll_overrides {
+        env.insert("WINEDLLOVERRIDES".to_string(), overrides.clone());
+    }
+    for (k, v) in &profile.extra_env {
+        env.insert(k.clone(), v.clone());
+    }
 
+    let mut current_dir = file.parent().map(|p| p.to_path_buf());
     let file_arg = file.to_string_lossy().into_owned();
     let mut target = match kind {
         WindowsFileKind::Exe => vec![file_arg],
         WindowsFileKind::Msi => vec!["msiexec".to_string(), "/i".to_string(), file_arg],
+        WindowsFileKind::Msp => vec!["msiexec".to_string(), "/p".to_string(), file_arg],
+        WindowsFileKind::Batch => vec!["cmd".to_string(), "/c".to_string(), file_arg],
+        WindowsFileKind::Cpl => vec!["control".to_string(), file_arg],
+        WindowsFileKind::Reg => vec!["regedit".to_string(), file_arg],
+        WindowsFileKind::Lnk => {
+            if let Ok(bytes) = fs::read(&file) {
+                if let Some(lnk) = crate::windows::parse_lnk_bytes(&bytes) {
+                    let resolved = crate::windows::resolve_windows_path_in_prefix(&lnk.windows_target, &prefix);
+                    if let Some(ref wd) = lnk.working_dir {
+                        let wd_path = crate::windows::resolve_windows_path_in_prefix(wd, &prefix);
+                        if wd_path.is_dir() {
+                            current_dir = Some(wd_path);
+                        }
+                    } else if let Some(p) = resolved.parent() {
+                        if p.is_dir() {
+                            current_dir = Some(p.to_path_buf());
+                        }
+                    }
+                    let mut v = vec![resolved.to_string_lossy().into_owned()];
+                    if let Some(ref arg_str) = lnk.arguments {
+                        for tok in arg_str.split_whitespace() {
+                            v.push(tok.to_string());
+                        }
+                    }
+                    v
+                } else {
+                    vec!["start".to_string(), "/unix".to_string(), file_arg]
+                }
+            } else {
+                vec!["start".to_string(), "/unix".to_string(), file_arg]
+            }
+        }
     };
+    target.extend(profile.extra_args.clone());
     target.extend_from_slice(user_args);
 
-    let program = match runner {
-        WindowsRunner::Wine(bin) => PathBuf::from(bin),
+    let (mut program, mut args) = match runner {
+        WindowsRunner::Wine(bin) => (PathBuf::from(bin), target),
         WindowsRunner::Umu => {
             env.insert("GAMEID".to_string(), "0".to_string());
-            PathBuf::from("umu-run")
+            (PathBuf::from("umu-run"), target)
+        }
+        WindowsRunner::Proton => {
+            for (k, v) in proton_compat_env(&prefix) {
+                env.insert(k, v);
+            }
+            let mut a = vec!["run".to_string()];
+            a.extend(target);
+            (PathBuf::from("proton"), a)
         }
     };
 
+    // Optional gaming/performance wrappers from per-app profile
+    if profile.mangohud && caps.mangohud_available {
+        let mut wrapped = vec![program.to_string_lossy().into_owned()];
+        wrapped.extend(args);
+        program = PathBuf::from("mangohud");
+        args = wrapped;
+    }
+    if profile.gamemode && caps.gamemode_available {
+        let mut wrapped = vec![program.to_string_lossy().into_owned()];
+        wrapped.extend(args);
+        program = PathBuf::from("gamemoderun");
+        args = wrapped;
+    }
+
     Ok(LaunchPlan {
         program,
-        args: target,
+        args,
         env,
-        current_dir: file.parent().map(|p| p.to_path_buf()),
+        current_dir,
     })
 }
 

@@ -752,16 +752,16 @@ def _get_gpu_driver_version() -> str:
 
 
 def _get_dxvk_version() -> str:
-    try:
-        res = _run_cmd(["pacman", "-Q", "dxvk-bin"], check=True)
-        return res.stdout.strip()
-    except Exception:
-        pass
-    try:
-        res = _run_cmd(["pacman", "-Q", "dxvk"], check=True)
-        return res.stdout.strip()
-    except Exception:
-        pass
+    for pkg in ("wine-dxvk", "dxvk-native"):
+        try:
+            res = _run_cmd(["rpm", "-q", pkg], check=True)
+            if res.stdout.strip():
+                return res.stdout.strip()
+        except Exception:
+            pass
+    for d in ("/usr/share/wine/dxvk", "/usr/lib64/wine/dxvk", "/usr/share/dxvk"):
+        if Path(d).is_dir():
+            return f"dxvk-dir:{d}"
     return "unknown"
 
 
