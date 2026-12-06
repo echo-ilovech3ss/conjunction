@@ -52,7 +52,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug, Clone)]
 enum Commands {
-    #[command(about = "Update system packages, Flatpak, Wine, and AUR")]
+    #[command(about = "Update OS image (bootc/rpm-ostree), Flatpak apps, and Wine prefixes")]
     Update,
 
     #[command(about = "Install an application from a name or .exe/.msi path")]
@@ -65,6 +65,9 @@ enum Commands {
 
         #[arg(long, help = "Install Windows apps in an isolated Wine prefix")]
         sandbox: bool,
+
+        #[arg(long, help = "Fall back to rpm-ostree package layering if not on Flathub (requires reboot)")]
+        rpm_ostree: bool,
     },
 
     #[command(about = "Tune system for maximum performance")]
@@ -266,14 +269,55 @@ impl Runner {
 
     fn check_dependencies(&self) -> bool {
         let mut all_ok = true;
-        for dep in &["pacman", "flatpak"] {
-            if which_binary(dep).is_none() {
-                self.error(&format!("Missing required dependency: {}", dep));
-                all_ok = false;
-            }
+        if select_os_updater(
+            which_binary("bootc").is_some(),
+            which_binary("rpm-ostree").is_some(),
+        )
+        .is_none()
+        {
+            self.error("Missing required OS updater: neither bootc nor rpm-ostree found");
+            all_ok = false;
+        }
+        if which_binary("flatpak").is_none() {
+            self.error("Missing required dependency: flatpak");
+            all_ok = false;
         }
         all_ok
     }
+}
+
+fn select_os_updater(has_bootc: bool, has_rpm_ostree: bool) -> Option<&'static str> {
+    if has_bootc {
+        Some("bootc")
+    } else if has_rpm_ostree {
+        Some("rpm-ostree")
+    } else {
+        None
+    }
+}
+
+fn parse_booted_deployment_meta(json_str: &str) -> (Option<String>, usize) {
+    let Ok(val) = serde_json::from_str::<Value>(json_str) else {
+        return (None, 0);
+    };
+    let Some(deployments) = val.get("deployments").and_then(|d| d.as_array()) else {
+        return (None, 0);
+    };
+    let count = deployments.len();
+    let booted_info = deployments
+        .iter()
+        .find(|d| d.get("booted").and_then(|b| b.as_bool()) == Some(true))
+        .and_then(|d| {
+            let ver = d.get("version").and_then(|v| v.as_str()).map(String::from);
+            let ts = d.get("timestamp").and_then(|t| t.as_u64()).map(|n| n.to_string());
+            match (ver, ts) {
+                (Some(v), Some(t)) => Some(format!("{} (epoch {})", v, t)),
+                (Some(v), None) => Some(v),
+                (None, Some(t)) => Some(format!("epoch {}", t)),
+                (None, None) => None,
+            }
+        });
+    (booted_info, count)
 }
 
 fn which_binary(name: &str) -> Option<PathBuf> {
@@ -296,53 +340,70 @@ fn cmd_update(runner: &Runner) -> i32 {
     runner.info("═══════════════════════════════════════");
     println!();
 
-    if !runner.check_dependencies() {
+    if !runner.dry_run && !runner.check_dependencies() {
         return 1;
     }
 
-    // Step 1: Snapper snapshot
-    runner.info("Step 1/5: Creating pre-update Btrfs system snapshot...");
-    if !runner.dry_run {
-        match Command::new("snapper").args(["-c", "root", "create", "--description", "pre-update snapshot", "--print-number"]).output() {
-            Ok(output) if output.status.success() => {
-                let num = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                runner.success(&format!("Created pre-update system snapshot: ID {}", num));
-            }
-            Ok(output) => {
-                runner.warning(&format!("System snapshot failed (snapper exited with {}): {}", output.status, String::from_utf8_lossy(&output.stderr)));
+    let has_bootc = which_binary("bootc").is_some();
+    let has_rpm_ostree = which_binary("rpm-ostree").is_some();
+    let updater = select_os_updater(has_bootc, has_rpm_ostree).unwrap_or("bootc");
+
+    // Step 1: OS image upgrade (bootc primary, rpm-ostree fallback)
+    if updater == "bootc" {
+        runner.info("Step 1/3: Upgrading OS image via bootc...");
+        let needs_sudo = !conjunction_core::is_root();
+        match runner.run_stream(&["bootc", "upgrade"], &[], needs_sudo) {
+            Ok(0) => runner.success("OS image upgraded via bootc."),
+            Ok(code) => {
+                runner.error(&format!("bootc upgrade failed with exit code {}", code));
+                return 1;
             }
             Err(e) => {
-                runner.warning(&format!("System snapshot failed: {}", e));
+                runner.error(&format!("bootc upgrade failed: {}", e));
+                return 1;
             }
         }
     } else {
-        runner.info("[dry-run] Would execute: snapper -c root create --description \"pre-update snapshot\" --print-number");
-    }
-
-    // Step 2: Pacman update
-    runner.info("Step 2/5: Updating system packages via pacman...");
-    match runner.run_stream(&["pacman", "-Syu", "--noconfirm"], &[], true) {
-        Ok(0) => runner.success("System packages updated successfully via pacman."),
-        Ok(code) => {
-            runner.error(&format!("pacman update failed with exit code {}", code));
-            return 1;
-        }
-        Err(e) => {
-            runner.error(&format!("pacman update failed: {}", e));
-            return 1;
+        runner.info("Step 1/3: Upgrading OS image via rpm-ostree...");
+        match runner.run_stream(&["rpm-ostree", "upgrade"], &[], false) {
+            Ok(0) => runner.success("OS image upgraded via rpm-ostree."),
+            Ok(code) => {
+                runner.error(&format!("rpm-ostree upgrade failed with exit code {}", code));
+                return 1;
+            }
+            Err(e) => {
+                runner.error(&format!("rpm-ostree upgrade failed: {}", e));
+                return 1;
+            }
         }
     }
 
-    // Step 3: Flatpak update
-    runner.info("Step 3/5: Updating Flatpak packages...");
-    match runner.run_stream(&["flatpak", "update", "-y"], &[], false) {
-        Ok(0) => runner.success("Flatpak packages updated."),
-        Ok(code) => runner.warning(&format!("Flatpak update exited with {}", code)),
-        Err(e) => runner.warning(&format!("Flatpak update failed: {}", e)),
+    // Step 2: Flatpak update (system + user)
+    runner.info("Step 2/3: Updating Flatpak packages (system + user)...");
+    match runner.run_stream(&["flatpak", "update", "-y", "--system"], &[], false) {
+        Ok(0) => runner.success("System Flatpak packages updated."),
+        Ok(code) => runner.warning(&format!("System Flatpak update exited with {}", code)),
+        Err(e) => runner.warning(&format!("System Flatpak update failed: {}", e)),
     }
 
-    // Step 4: Wine prefixes update
-    runner.info("Step 4/5: Updating Wine prefixes via wineboot -u...");
+    let sudo_user = std::env::var("SUDO_USER").unwrap_or_default();
+    let user_flatpak_res = if conjunction_core::is_root() && !sudo_user.is_empty() {
+        runner.run_stream(
+            &["sudo", "-u", &sudo_user, "flatpak", "update", "-y", "--user"],
+            &[],
+            false,
+        )
+    } else {
+        runner.run_stream(&["flatpak", "update", "-y", "--user"], &[], false)
+    };
+    match user_flatpak_res {
+        Ok(0) => runner.success("User Flatpak packages updated."),
+        Ok(code) => runner.warning(&format!("User Flatpak update exited with {}", code)),
+        Err(e) => runner.warning(&format!("User Flatpak update failed: {}", e)),
+    }
+
+    // Step 3: Wine prefixes update
+    runner.info("Step 3/3: Updating Wine prefixes via wineboot -u...");
     let user_home = conjunction_core::get_user_home();
     let prefix_dir = user_home.join(".conjunction").join("prefixes");
     if prefix_dir.exists() {
@@ -366,28 +427,12 @@ fn cmd_update(runner: &Runner) -> i32 {
     }
     runner.success("Wine prefixes updated.");
 
-    // Step 5: AUR update via yay
-    runner.info("Step 5/5: Updating AUR packages via yay...");
-    let mut cmd = vec!["yay", "-Syu", "--noconfirm"];
-    let sudo_user = std::env::var("SUDO_USER").unwrap_or_default();
-    let is_root = conjunction_core::is_root();
-    if is_root && !sudo_user.is_empty() {
-        cmd.insert(0, "yay");
-        cmd.insert(0, "-u");
-        cmd.insert(0, &sudo_user);
-        cmd.insert(0, "sudo");
-    }
-    match runner.run_stream(&cmd, &[], false) {
-        Ok(0) => runner.success("AUR packages updated."),
-        Ok(code) => runner.warning(&format!("yay update exited with {}", code)),
-        Err(e) => runner.warning(&format!("yay update failed: {}", e)),
-    }
-
+    runner.info("Note: A reboot is required to apply the updated OS image.");
     runner.success("Update Complete!");
     0
 }
 
-fn cmd_install(runner: &Runner, app_name_or_path: &str, force: bool, _sandbox: bool) -> i32 {
+fn cmd_install(runner: &Runner, app_name_or_path: &str, force: bool, _sandbox: bool, rpm_ostree: bool) -> i32 {
     runner.info("═══════════════════════════════════════");
     runner.info(&format!(" Conjunction OS — Installing: {}", app_name_or_path));
     runner.info("═══════════════════════════════════════");
@@ -595,10 +640,17 @@ fn cmd_install(runner: &Runner, app_name_or_path: &str, force: bool, _sandbox: b
         0
     } else {
         // Delegate package installation to the application Rust binary
-        runner.info("Searching Flatpak, Pacman, and AUR repositories...");
+        if rpm_ostree {
+            runner.info("Searching Flathub (with rpm-ostree fallback; requires reboot)...");
+        } else {
+            runner.info("Searching Flathub (Flatpak) repositories...");
+        }
         let mut cmd = vec!["/opt/conjunction/application", "install", app_name_or_path];
         if force {
             cmd.push("--force");
+        }
+        if rpm_ostree {
+            cmd.push("--rpm-ostree");
         }
         let app_bin = which_binary("application").map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "/opt/conjunction/application".to_string());
         let mut final_cmd = cmd.clone();
@@ -645,7 +697,7 @@ fn cmd_optimize(runner: &Runner, gpu_only: bool, cpu_only: bool, memory_only: bo
 
             let _ = Command::new("sysctl").args(["-w", "vm.swappiness=10"]).status();
             let _ = Command::new("sysctl").args(["-w", "vm.dirty_ratio=15"]).status();
-            runner.success("Zen kernel VM parameters (swappiness=10, dirty_ratio=15) optimized.");
+            runner.success("Kernel VM parameters (swappiness=10, dirty_ratio=15) optimized.");
 
             if let Ok(mut file) = fs::File::create("/sys/kernel/mm/transparent_hugepage/enabled") {
                 use std::io::Write;
@@ -772,21 +824,24 @@ fn cmd_status(runner: &Runner) -> i32 {
         0
     };
 
-    let last_update = if let Ok(output) = Command::new("stat").args(["-c", "%y", "/var/log/pacman.log"]).output() {
-        let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !s.is_empty() {
-            s.split('.').next().unwrap_or(&s).to_string()
+    let (last_update, deployment_count) = if let Ok(output) = Command::new("rpm-ostree").args(["status", "--json"]).output() {
+        if output.status.success() {
+            let json_str = String::from_utf8_lossy(&output.stdout);
+            let (meta, count) = parse_booted_deployment_meta(&json_str);
+            (meta.unwrap_or_else(|| "unknown".to_string()), count)
         } else {
-            "unknown".to_string()
+            ("unknown".to_string(), 0)
         }
     } else {
-        "unknown".to_string()
+        ("unknown".to_string(), 0)
     };
 
-    let mut snapshot_count = 0;
-    if let Ok(output) = Command::new("snapper").args(["-c", "root", "list", "--columns", "number"]).output() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        snapshot_count = stdout.lines().filter(|l| l.trim().chars().all(|c| c.is_ascii_digit())).count();
+    let mut snapshot_count = deployment_count;
+    if snapshot_count == 0 {
+        if let Ok(output) = Command::new("snapper").args(["-c", "root", "list", "--columns", "number"]).output() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            snapshot_count = stdout.lines().filter(|l| l.trim().chars().all(|c| c.is_ascii_digit())).count();
+        }
     }
 
     let uptime = if let Ok(content) = fs::read_to_string("/proc/uptime") {
@@ -1090,8 +1145,8 @@ fn cmd_doctor(runner: &Runner) -> i32 {
         ("Wine Executable", "wine", "Wine translation layer compatibility"),
         ("Winetricks Executable", "winetricks", "Wine prefix enhancement helper"),
         ("Flatpak Executable", "flatpak", "Linux sandboxed application delivery"),
-        ("Snapper Executable", "snapper", "Btrfs system snapshot tool"),
-        ("Yay AUR Helper", "yay", "AUR package management interface")
+        ("Bootc Executable", "bootc", "Bootable container OS image upgrades & rollback"),
+        ("rpm-ostree Executable", "rpm-ostree", "Atomic OS layering & fallback upgrades"),
     ];
 
     let mut warnings = 0;
@@ -1120,17 +1175,24 @@ fn cmd_rollback(runner: &Runner, target: &str, snapshot_id: &str) -> i32 {
 
     if target == "system" {
         if !runner.dry_run
-            && !confirm("Are you sure you want to perform system snapper rollback? This requires rebooting.") {
+            && !confirm("Are you sure you want to roll back to the previous OS deployment? This requires rebooting.") {
                 runner.info("Aborted.");
                 return 0;
             }
-        match runner.run_stream(&["snapper", "rollback", snapshot_id], &[], true) {
+        let res = if which_binary("bootc").is_some() {
+            runner.run_stream(&["bootc", "rollback"], &[], !conjunction_core::is_root())
+        } else if which_binary("rpm-ostree").is_some() {
+            runner.run_stream(&["rpm-ostree", "rollback"], &[], false)
+        } else {
+            runner.run_stream(&["snapper", "rollback", snapshot_id], &[], true)
+        };
+        match res {
             Ok(0) => {
-                runner.success("System rollback scheduled. Please reboot to complete.");
+                runner.success("System rollback staged. Please reboot to complete.");
                 0
             }
             _ => {
-                runner.error("Failed to run snapper rollback.");
+                runner.error("Failed to stage system rollback.");
                 1
             }
         }
@@ -1205,9 +1267,11 @@ fn cmd_bug_report(runner: &Runner, output: Option<String>) -> i32 {
     let apps_path_buf = conjunction_core::get_user_home().join(".conjunction");
     let apps_path_str = apps_path_buf.to_string_lossy().to_string();
     let cmd_args = if log_dir.exists() {
-        vec!["tar", "-caf", &report_file, "-C", "/var/log", "pacman.log", "-C", &apps_path_str, "apps"]
+        vec!["tar", "-caf", &report_file, "-C", "/etc", "os-release", "-C", &apps_path_str, "apps", "logs"]
+    } else if apps_path_buf.join("apps").exists() {
+        vec!["tar", "-caf", &report_file, "-C", "/etc", "os-release", "-C", &apps_path_str, "apps"]
     } else {
-        vec!["tar", "-caf", &report_file, "-C", "/var/log", "pacman.log"]
+        vec!["tar", "-caf", &report_file, "-C", "/etc", "os-release"]
     };
 
     match runner.run_stream(&cmd_args, &[], false) {
@@ -1327,7 +1391,7 @@ fn main() {
 
     let exit_code = match args.command {
         Commands::Update => cmd_update(&runner),
-        Commands::Install { app_name_or_path, force, sandbox } => cmd_install(&runner, &app_name_or_path, force, sandbox),
+        Commands::Install { app_name_or_path, force, sandbox, rpm_ostree } => cmd_install(&runner, &app_name_or_path, force, sandbox, rpm_ostree),
         Commands::Optimize { gpu_only, cpu_only, memory_only } => cmd_optimize(&runner, gpu_only, cpu_only, memory_only),
         Commands::Status => cmd_status(&runner),
         Commands::Apps { remove } => cmd_apps(&runner, remove),
@@ -1370,13 +1434,36 @@ mod tests {
             .expect("failed to parse install");
         assert!(cli.dry_run);
         match cli.command {
-            Commands::Install { app_name_or_path, force, sandbox } => {
+            Commands::Install { app_name_or_path, force, sandbox, rpm_ostree } => {
                 assert_eq!(app_name_or_path, "zen");
                 assert!(!force);
                 assert!(sandbox);
+                assert!(!rpm_ostree);
             }
             _ => panic!("Expected Commands::Install"),
         }
+    }
+
+    #[test]
+    fn test_select_os_updater() {
+        assert_eq!(select_os_updater(true, true), Some("bootc"));
+        assert_eq!(select_os_updater(true, false), Some("bootc"));
+        assert_eq!(select_os_updater(false, true), Some("rpm-ostree"));
+        assert_eq!(select_os_updater(false, false), None);
+    }
+
+    #[test]
+    fn test_parse_booted_deployment_meta() {
+        let json = r#"{
+            "deployments": [
+                {"booted": false, "version": "44.0", "timestamp": 1700000000},
+                {"booted": true, "version": "45.20261201.0", "timestamp": 1764547200}
+            ]
+        }"#;
+        let (meta, count) = parse_booted_deployment_meta(json);
+        assert_eq!(count, 2);
+        assert_eq!(meta.as_deref(), Some("45.20261201.0 (epoch 1764547200)"));
+        assert_eq!(parse_booted_deployment_meta("{}"), (None, 0));
     }
 
     #[test]

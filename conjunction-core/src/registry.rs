@@ -4,7 +4,8 @@ use crate::files::{clear_leftover_record, record_leftovers, LeftoverRecord};
 use crate::flatpak::FlatpakAppInfo;
 use crate::launcher::{build_bundle_launch_plan, execute_plan_captured};
 use crate::package::{
-    request_sysd_remove_package, MultiAppDetector, PackageManagerQuery, SystemPacmanQuery,
+    is_system_layered_package, request_sysd_remove_package, MultiAppDetector, PackageManagerQuery,
+    SystemRpmQuery,
 };
 use crate::security::check_bundle_symlinks_contained;
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,7 @@ pub enum AppBackend {
     AppImage,
     Wine,
     DesktopEntry,
-    Pacman,
+    Rpm,
     Flatpak,
 }
 
@@ -48,7 +49,7 @@ impl fmt::Display for AppBackend {
             AppBackend::AppImage => write!(f, "appimage"),
             AppBackend::Wine => write!(f, "wine"),
             AppBackend::DesktopEntry => write!(f, "desktop-entry"),
-            AppBackend::Pacman => write!(f, "pacman"),
+            AppBackend::Rpm => write!(f, "rpm"),
             AppBackend::Flatpak => write!(f, "flatpak"),
         }
     }
@@ -340,7 +341,7 @@ impl AppRegistry {
             config_dir,
             active: HashMap::new(),
             conflicts: HashMap::new(),
-            package_query: Arc::new(SystemPacmanQuery),
+            package_query: Arc::new(SystemRpmQuery),
             sysd_socket: None,
             update_desktop_caches: false,
         }
@@ -475,7 +476,7 @@ impl AppRegistry {
         for (path, scope, de) in non_flatpak_entries {
             let pkg_opt = pkg_owners.get(&path).cloned();
             let backend = if pkg_opt.is_some() {
-                AppBackend::Pacman
+                AppBackend::Rpm
             } else {
                 AppBackend::DesktopEntry
             };
@@ -749,7 +750,7 @@ impl AppRegistry {
         self.handle_removed_bundles(&prev_snapshots, &bundle_map, &new_conflicts);
         self.save_managed_snapshots(&bundle_map);
 
-        // Integrate discovered non-bundle desktop adapter entries (Pacman, DesktopEntry, Flatpak)
+        // Integrate discovered non-bundle desktop adapter entries (Rpm, DesktopEntry, Flatpak)
         let desktop_apps = self.discover_desktop_entries();
         for (id, app) in desktop_apps {
             if !new_active.contains_key(&id) && !new_conflicts.contains_key(&id) {
@@ -927,9 +928,9 @@ impl AppRegistry {
                     }
                 }
             }
-            AppBackend::Pacman => {
+            AppBackend::Rpm => {
                 let pkg_name = app.package_name.as_ref().ok_or_else(|| {
-                    RegistryError::UninstallFailed("missing package name for pacman app".to_string())
+                    RegistryError::UninstallFailed("missing package name for rpm app".to_string())
                 })?;
 
                 if !app.sibling_apps.is_empty() && !yes {
@@ -937,6 +938,16 @@ impl AppRegistry {
                         package: pkg_name.clone(),
                         siblings: app.sibling_apps.clone(),
                     });
+                }
+
+                match is_system_layered_package(pkg_name) {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => {
+                        return Err(RegistryError::UninstallFailed(format!(
+                            "package '{}' is part of the system image; cannot uninstall",
+                            pkg_name
+                        )));
+                    }
                 }
 
                 request_sysd_remove_package(pkg_name, self.sysd_socket.as_deref())
@@ -1009,7 +1020,7 @@ impl AppRegistry {
                         .map_err(|e| map_launch_error(e))?;
                     return execute_plan_captured(&plan).map_err(|e| map_launch_error(e));
                 }
-                AppBackend::DesktopEntry | AppBackend::Pacman => {
+                AppBackend::DesktopEntry | AppBackend::Rpm => {
                     let entry = DesktopEntry::parse_file(&app.bundle_path)
                         .map_err(|e| RegistryError::LaunchFailed(format!("failed to parse desktop entry: {}", e)))?;
                     let mut argv = entry
