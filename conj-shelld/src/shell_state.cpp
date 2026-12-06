@@ -966,9 +966,9 @@ void ShellState::quitApp(const QString &appId)
 void ShellState::simulateWindow(const QString &winId, const QString &title, const QString &appId, bool active)
 {
     if (active) {
-        m_winMgr->WindowActivated(winId, title, appId, 1234, false);
+        m_winMgr->WindowActivated(winId, title, appId, QStringLiteral("1234"), false);
     } else {
-        m_winMgr->WindowAdded(winId, title, appId, 1234, false);
+        m_winMgr->WindowAdded(winId, title, appId, QStringLiteral("1234"), false);
     }
 }
 
@@ -1822,7 +1822,10 @@ void ShellState::bindLayerShell(QObject *windowObj, const QString &role, int exc
         ls->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft | LayerShellQt::Window::AnchorRight));
         ls->setLayer(LayerShellQt::Window::LayerTop);
         ls->setExclusiveZone(exclusiveZone > 0 ? exclusiveZone : (m_notchBar ? 39 : 28));
-        ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);
+        // Like the macOS menu bar, clicking it must not steal focus from the frontmost
+        // app; with OnDemand the app went inactive (grey traffic lights) and the menu
+        // bar lost track of which app it belongs to.
+        ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
         ls->setScope(QStringLiteral("conjunction-topbar"));
     } else if (role == QStringLiteral("background")) {
         ls->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorBottom | LayerShellQt::Window::AnchorLeft | LayerShellQt::Window::AnchorRight));

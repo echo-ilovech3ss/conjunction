@@ -87,9 +87,9 @@ QtObject {
         ControlCenter {
             visible: ShellState.controlCenterVisible
             anchors.top: topBar.bottom
-            anchors.topMargin: 10
+            anchors.topMargin: 6 - outerInset
             anchors.right: parent.right
-            anchors.rightMargin: 12
+            anchors.rightMargin: 8 - outerInset
             backdropItem: wallpaperBackdrop
             z: 70
         }
@@ -189,7 +189,10 @@ QtObject {
         id: lsTopBarWindow
         visible: false
         width: Screen.width
-        height: ShellState.notchBar ? 39 : 28
+        // Menus (system menu, File/Edit/View...) drop down below the bar, so the bar's
+        // surface grows to full height while one is open; otherwise they are clipped to
+        // the 28 pt strip and nothing appears. The exclusive zone stays at bar height.
+        height: lsTopBar.openMenuIndex >= -1 ? Screen.height : (ShellState.notchBar ? 39 : 28)
         color: "transparent"
         flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
         Component.onCompleted: {
@@ -202,7 +205,20 @@ QtObject {
             height: lsTopBarWindow.height
             LayoutMirroring.enabled: Appearance.isRTL
             LayoutMirroring.childrenInherit: true
-            TopBar { anchors.fill: parent }
+
+            // Click anywhere outside an open menu closes it (macOS behaviour).
+            MouseArea {
+                anchors.fill: parent
+                enabled: lsTopBar.openMenuIndex >= -1
+                onClicked: lsTopBar.closeMenus()
+            }
+
+            TopBar {
+                id: lsTopBar
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+            }
         }
     },
 
@@ -259,9 +275,9 @@ QtObject {
             ControlCenter {
                 visible: ShellState.controlCenterVisible
                 anchors.top: parent.top
-                anchors.topMargin: (ShellState.notchBar ? 39 : 28) + 10
+                anchors.topMargin: (ShellState.notchBar ? 39 : 28) + 6 - outerInset
                 anchors.right: parent.right
-                anchors.rightMargin: 12
+                anchors.rightMargin: 8 - outerInset
             }
 
             NotificationCenter {

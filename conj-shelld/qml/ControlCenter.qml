@@ -8,19 +8,39 @@ Item {
     id: root
     property Item backdropItem: null
 
-    width: Math.min(304, parent ? parent.width - 16 : 304) // 292 content + 12 margins
-    height: Math.min(ccColumn.implicitHeight + 8, parent ? parent.height - 124 : ccColumn.implicitHeight + 8)
-    clip: true
+    // Room around the 292 pt tile grid for the capsules' soft shadows; clipping them
+    // (as this used to) cut each shadow into a hard grey slab.
+    // Layout: [outerInset of shadow room][panel][panelPadding][292 pt tile grid]...
+    // Like macOS, the modules sit on one translucent sheet (the panel) and carry no
+    // drop shadows of their own; only the sheet casts one.
+    readonly property int panelPadding: 12
+    readonly property int outerInset: 22
+    readonly property int shadowPad: outerInset + panelPadding
+    readonly property bool overflowing: ccColumn.implicitHeight + 2 * shadowPad > height
+
+    width: Math.min(292 + 2 * shadowPad, parent ? parent.width - 8 : 292 + 2 * shadowPad)
+    height: Math.min(ccColumn.implicitHeight + 2 * shadowPad, parent ? parent.height - 124 : ccColumn.implicitHeight + 2 * shadowPad)
+
+    GlassSurface {
+        id: ccPanel
+        anchors.fill: parent
+        anchors.margins: root.outerInset
+        variant: "regular"
+        cornerRadius: 30
+        shadowPreset: "popover"
+        backdropItem: root.backdropItem
+    }
 
     Flickable {
         anchors.fill: parent
         contentWidth: width
-        contentHeight: ccColumn.implicitHeight
-        clip: true
+        contentHeight: ccColumn.implicitHeight + 2 * root.shadowPad
+        interactive: root.overflowing
+        clip: root.overflowing
 
         Column {
             id: ccColumn
-            anchors.top: parent.top
+            y: root.shadowPad
             anchors.horizontalCenter: parent.horizontalCenter
             width: Math.min(292, parent.width - 8)
             spacing: 12 // SPEC §4.3 uniform 12 pt gutter
@@ -40,7 +60,7 @@ Item {
                     width: 140; height: 64
                     variant: "clear"
                     cornerRadius: 26
-                    shadowPreset: "popover"
+                    shadowPreset: "none"
                     backdropItem: root.backdropItem
 
                     RowLayout {
@@ -67,7 +87,7 @@ Item {
                     width: 140; height: 64
                     variant: "clear"
                     cornerRadius: 26
-                    shadowPreset: "popover"
+                    shadowPreset: "none"
                     backdropItem: root.backdropItem
 
                     RowLayout {
@@ -94,7 +114,7 @@ Item {
                     width: 140; height: 64
                     variant: "clear"
                     cornerRadius: 26
-                    shadowPreset: "popover"
+                    shadowPreset: "none"
                     backdropItem: root.backdropItem
 
                     RowLayout {
@@ -127,7 +147,7 @@ Item {
                     width: 140; height: 140
                     variant: "clear"
                     cornerRadius: 26
-                    shadowPreset: "popover"
+                    shadowPreset: "none"
                     backdropItem: root.backdropItem
 
                     ColumnLayout {
@@ -168,7 +188,7 @@ Item {
                         width: 64; height: 64
                         variant: "clear"
                         cornerRadius: 32
-                        shadowPreset: "popover"
+                        shadowPreset: "none"
                         backdropItem: root.backdropItem
                         tintColor: ShellState.stageManagerEnabled ? Qt.rgba(0, 0.533, 1.0, 0.45) : Qt.rgba(0, 0, 0, 0)
                         Icon { anchors.centerIn: parent; name: "stage"; size: 24; color: Theme.labelColor }
@@ -179,7 +199,7 @@ Item {
                         width: 64; height: 64
                         variant: "clear"
                         cornerRadius: 32
-                        shadowPreset: "popover"
+                        shadowPreset: "none"
                         backdropItem: root.backdropItem
                         Icon { anchors.centerIn: parent; name: "mirror"; size: 24; color: Theme.labelColor }
                         MouseArea { anchors.fill: parent; onClicked: ShellState.toggleOverview() }
@@ -201,7 +221,7 @@ Item {
                     visible: !ShellState.isDark
                     variant: "clear"
                     cornerRadius: 32
-                    shadowPreset: "popover"
+                    shadowPreset: "none"
                     backdropItem: root.backdropItem
                 }
                 Rectangle {
@@ -224,7 +244,7 @@ Item {
                 width: 64; height: 64
                 variant: "clear"
                 cornerRadius: 32
-                shadowPreset: "popover"
+                shadowPreset: "none"
                 backdropItem: root.backdropItem
                 tintColor: ShellState.nightShiftEnabled ? Qt.rgba(1.0, 0.55, 0.16, 0.45) : Qt.rgba(0, 0, 0, 0)
                 Icon { anchors.centerIn: parent; name: "brightness"; size: 24; color: Theme.labelColor }
@@ -236,7 +256,7 @@ Item {
                 width: 140; height: 64
                 variant: "clear"
                 cornerRadius: 26
-                shadowPreset: "popover"
+                shadowPreset: "none"
                 backdropItem: root.backdropItem
                 RowLayout {
                     anchors.fill: parent
@@ -266,7 +286,7 @@ Item {
             width: 292; height: 64
             variant: "clear"
             cornerRadius: 26
-            shadowPreset: "popover"
+            shadowPreset: "none"
             backdropItem: root.backdropItem
 
             ColumnLayout {
@@ -318,7 +338,7 @@ Item {
             width: 292; height: 64
             variant: "clear"
             cornerRadius: 26
-            shadowPreset: "popover"
+            shadowPreset: "none"
             backdropItem: root.backdropItem
 
             RowLayout {
@@ -385,7 +405,7 @@ Item {
                 height: Math.max(28, ccEditText.implicitHeight + 10)
                 variant: "clear"
                 cornerRadius: height * 0.5
-                shadowPreset: "pill"
+                shadowPreset: "none"
                 backdropItem: root.backdropItem
                 Text {
                     id: ccEditText

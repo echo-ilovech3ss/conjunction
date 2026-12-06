@@ -8,6 +8,7 @@
         "License": "GPL-2.0-or-later",
         "Category": "Window Management"
     },
+    "KPackageStructure": "KWin/Effect",
     "X-KDE-Ordering": 60,
     "X-Plasma-API": "declarativescript",
     "X-KWin-Config-TranslationDomain": "kwin_effects",

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 
 Item {
     id: root
@@ -74,26 +75,30 @@ Item {
     readonly property real shadowSpread: shadowPreset === "window" || shadowPreset === "inactiveWindow" ? 26 : (shadowPreset === "popover" ? 14 : 6)
     readonly property real shadowAlpha: shadowPreset === "none" ? 0.0 : ((shadowPreset === "window" || shadowPreset === "inactiveWindow" ? 0.28 : (shadowPreset === "popover" ? 0.20 : 0.12)) * shadowScale)
 
-    Rectangle {
+    // Soft ambient shadow. These used to be two hard-edged translucent rectangles
+    // shifted left/down, which read as grey slabs next to every capsule (and were cut
+    // into blocks wherever a parent clipped). RectangularShadow (Qt >= 6.9) is an
+    // analytic blurred rounded rect: cheap and correct on any RHI backend.
+    RectangularShadow {
         visible: root.shadowPreset !== "none" && root.width > 0 && root.height > 0
         z: -2
-        x: -root.shadowSpread * 0.65
-        y: root.shadowY - root.shadowSpread * 0.45
-        width: root.width + 1.3 * root.shadowSpread
-        height: root.height + 1.3 * root.shadowSpread
-        radius: Math.min(root.cornerRadius + root.shadowSpread * 0.5, Math.min(width, height) * 0.5)
+        anchors.fill: parent
+        offset.y: root.shadowY
+        blur: root.shadowSpread * 1.6
+        spread: 0
+        radius: Math.min(root.cornerRadius, Math.min(root.width, root.height) * 0.5)
         color: Qt.rgba(0, 0, 0, root.shadowAlpha)
     }
 
-    Rectangle {
+    // Tight contact shadow that grounds the surface.
+    RectangularShadow {
         visible: root.shadowPreset !== "none" && root.width > 0 && root.height > 0
         z: -1
-        x: -1
-        y: 1
-        width: root.width + 2
-        height: root.height + 2
-        radius: Math.min(root.cornerRadius + 1, Math.min(width, height) * 0.5)
-        color: Qt.rgba(0, 0, 0, (root.shadowPreset === "window" ? 0.22 : 0.10) * root.shadowScale)
+        anchors.fill: parent
+        offset.y: 1
+        blur: 3
+        radius: Math.min(root.cornerRadius, Math.min(root.width, root.height) * 0.5)
+        color: Qt.rgba(0, 0, 0, (root.shadowPreset === "window" ? 0.18 : 0.08) * root.shadowScale)
     }
 
     // Pass 0: Backdrop capture

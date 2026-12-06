@@ -34,6 +34,9 @@ conjunction-kwin-bridgeEnabled=true
 [Windows]
 BorderlessMaximizedWindows=false
 FocusPolicy=ClickToFocus
+# Apps launched from the dock carry no xdg-activation token yet; without this
+# KWin leaves them unfocused (grey traffic lights, menu bar not following).
+FocusStealingPreventionLevel=0
 Placement=Centered
 TitlebarDoubleClickCommand=Maximize
 
