@@ -5,7 +5,7 @@ pub mod desktop_entry;
 pub use desktop_entry::{DesktopEntry, DesktopEntryError};
 
 pub mod package;
-pub use package::{PackageManagerQuery, PacmanPackageInfo, SystemPacmanQuery};
+pub use package::{PackageManagerQuery, SystemPackageInfo, SystemRpmQuery};
 
 pub mod flatpak;
 pub use flatpak::FlatpakAppInfo;
@@ -134,8 +134,12 @@ fn find_binary_for_package(package_id: &str) -> String {
         return package_id.to_string();
     }
     
-    let output = std::process::Command::new("pacman")
-        .args(["-Ql", package_id])
+    if !package::is_valid_package_name(package_id) {
+        return package_id.to_string();
+    }
+
+    let output = std::process::Command::new("rpm")
+        .args(["-ql", package_id])
         .output();
         
     if let Ok(out) = output {
@@ -143,9 +147,8 @@ fn find_binary_for_package(package_id: &str) -> String {
             let stdout = String::from_utf8_lossy(&out.stdout);
             let mut binaries = Vec::new();
             for line in stdout.lines() {
-                let parts: Vec<&str> = line.trim().splitn(2, ' ').collect();
-                if parts.len() == 2 {
-                    let path_str = parts[1];
+                let path_str = line.trim();
+                if !path_str.is_empty() {
                     let path = Path::new(path_str);
                     if (path_str.starts_with("/usr/bin/") || path_str.starts_with("/bin/"))
                         && path.is_file() {

@@ -66,6 +66,36 @@ fn sync_apps() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn is_valid_rpm_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
+}
+
+fn is_layered_rpm(pkg_id: &str) -> bool {
+    let Ok(out) = std::process::Command::new("rpm-ostree")
+        .args(["status", "--json"])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return false;
+    };
+    val.get("deployments")
+        .and_then(|d| d.as_array())
+        .and_then(|arr| arr.iter().find(|d| d.get("booted").and_then(|b| b.as_bool()) == Some(true)))
+        .and_then(|booted| booted.get("requested-packages"))
+        .and_then(|pkgs| pkgs.as_array())
+        .is_some_and(|arr| arr.iter().any(|p| p.as_str() == Some(pkg_id)))
+}
+
 fn process_metadata_file(home: &Path, meta_file: &Path) {
     let content = match fs::read_to_string(meta_file) {
         Ok(c) => c,
@@ -119,11 +149,15 @@ fn process_metadata_file(home: &Path, meta_file: &Path) {
                 let _ = std::process::Command::new("flatpak")
                     .args(["uninstall", "-y", pkg_id])
                     .status();
-            } else if app_type == "pacman" || app_type == "aur" {
-                println!("Uninstalling pacman/aur package {}...", pkg_id);
-                let _ = std::process::Command::new("pacman")
-                    .args(["-Rns", "--noconfirm", pkg_id])
-                    .status();
+            } else if (app_type == "rpm" || app_type == "rpm-ostree") && is_valid_rpm_name(pkg_id) {
+                if is_layered_rpm(pkg_id) {
+                    println!("Uninstalling layered rpm-ostree package {} (requires reboot)...", pkg_id);
+                    let _ = std::process::Command::new("rpm-ostree")
+                        .args(["uninstall", pkg_id])
+                        .status();
+                } else {
+                    eprintln!("Package {} is part of the system image; cannot uninstall.", pkg_id);
+                }
             }
         }
 
@@ -171,12 +205,12 @@ fn process_metadata_file(home: &Path, meta_file: &Path) {
         // Both exist, check if package was uninstalled directly
         if let Some(ref pkg_id) = package_id {
             let mut is_installed = true;
-            if app_type == "pacman" || app_type == "aur" {
-                if let Ok(status) = std::process::Command::new("pacman")
-                    .args(["-Qq", pkg_id])
+            if (app_type == "rpm" || app_type == "rpm-ostree") && is_valid_rpm_name(pkg_id) {
+                if let Ok(status) = std::process::Command::new("rpm")
+                    .args(["-q", "--", pkg_id])
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
-                    .status() 
+                    .status()
                 {
                     is_installed = status.success();
                 } else {

@@ -1,11 +1,14 @@
 use clap::{Parser, Subcommand};
-use regex::Regex;
+use conjunction_core::package::{
+    is_system_layered_package, is_valid_flatpak_id, is_valid_package_name,
+    parse_rpm_ostree_layered_packages,
+};
+use std::io::IsTerminal;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use std::io::IsTerminal;
 
 // ANSI color codes
 const RESET: &str = "\x1b[0m";
@@ -172,50 +175,25 @@ fn run_command(
     }
 }
 
-fn run_as_user(
-    args: &[&str],
-    dry_run: bool,
-    verbose: bool,
-    quiet: bool,
-    capture: bool,
-) -> CommandResult {
-    let mut cmd_args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    if let Ok(sudo_user) = std::env::var("SUDO_USER") {
-        if !sudo_user.is_empty() && conjunction_core::is_root() {
-            cmd_args.insert(0, "-u".to_string());
-            cmd_args.insert(1, sudo_user);
-            cmd_args.insert(0, "sudo".to_string());
-        }
-    }
-    
-    let cmd_slice: Vec<&str> = cmd_args.iter().map(|s| s.as_str()).collect();
-    run_command(&cmd_slice, false, dry_run, verbose, quiet, capture)
-}
-
-fn ensure_root() {
-    if !conjunction_core::is_root() {
-        println!("Privilege elevation required. Re-running with sudo...");
-        let args: Vec<String> = std::env::args().collect();
-        let current_exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from(&args[0]));
-        let mut child = std::process::Command::new("sudo")
-            .arg(current_exe)
-            .args(&args[1..])
-            .spawn()
-            .unwrap_or_else(|e| {
-                eprintln!("Failed to elevate privileges: {}", e);
-                std::process::exit(1);
-            });
-        let status = child.wait().unwrap_or_else(|e| {
-            eprintln!("Failed to wait for elevated process: {}", e);
-            std::process::exit(1);
-        });
-        std::process::exit(status.code().unwrap_or(1));
+fn flatpak_scope_flag() -> &'static str {
+    if conjunction_core::is_root() {
+        "--system"
+    } else {
+        "--user"
     }
 }
 
 fn ensure_flathub_remote(dry_run: bool, verbose: bool, quiet: bool) {
+    let scope = flatpak_scope_flag();
     let _ = run_command(
-        &["flatpak", "remote-add", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"],
+        &[
+            "flatpak",
+            "remote-add",
+            "--if-not-exists",
+            scope,
+            "flathub",
+            "https://dl.flathub.org/repo/flathub.flatpakrepo",
+        ],
         false,
         dry_run,
         verbose,
@@ -224,10 +202,38 @@ fn ensure_flathub_remote(dry_run: bool, verbose: bool, quiet: bool) {
     );
 }
 
+fn is_valid_search_query(query: &str) -> bool {
+    let trimmed = query.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && !trimmed.starts_with('-')
+        && !trimmed.chars().any(|c| c.is_control())
+}
+
+fn parse_flatpak_search_ids(output: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == "Application" || trimmed.starts_with("ID") {
+            continue;
+        }
+        if is_valid_flatpak_id(trimmed) {
+            ids.push(trimmed.to_string());
+        }
+    }
+    ids
+}
+
 fn search_flatpak(package_name: &str, dry_run: bool, verbose: bool, quiet: bool) -> Option<String> {
+    if !is_valid_search_query(package_name) {
+        return None;
+    }
     ensure_flathub_remote(dry_run, verbose, quiet);
+    if dry_run && is_valid_flatpak_id(package_name) {
+        return Some(package_name.to_string());
+    }
     let res = run_command(
-        &["flatpak", "search", "--columns=application", package_name],
+        &["flatpak", "search", "--columns=application", "--", package_name],
         false,
         dry_run,
         verbose,
@@ -235,89 +241,73 @@ fn search_flatpak(package_name: &str, dry_run: bool, verbose: bool, quiet: bool)
         true,
     );
     if res.success {
-        let lines: Vec<&str> = res.stdout.trim().lines().collect();
-        let mut valid_ids = Vec::new();
-        for line in lines {
-            let line = line.trim();
-            if !line.is_empty() && line != "Application" && !line.starts_with("ID") {
-                valid_ids.push(line.to_string());
-            }
+        let ids = parse_flatpak_search_ids(&res.stdout);
+        if let Some(exact) = ids.iter().find(|id| id.eq_ignore_ascii_case(package_name)) {
+            return Some(exact.clone());
         }
-        if !valid_ids.is_empty() {
-            return Some(valid_ids[0].clone());
-        }
+        return ids.into_iter().next();
     }
     None
 }
 
-fn install_flatpak(package_name: &str, dry_run: bool, verbose: bool, quiet: bool) -> bool {
-    let res = run_command(
-        &["flatpak", "install", "-y", "flathub", package_name],
-        false,
-        dry_run,
-        verbose,
-        quiet,
-        true,
-    );
-    res.success
-}
-
-fn search_pacman(package_name: &str, dry_run: bool, verbose: bool, quiet: bool) -> bool {
-    let res = run_command(
-        &["pacman", "-Si", package_name],
-        false,
-        dry_run,
-        verbose,
-        quiet,
-        true,
-    );
-    res.success
-}
-
-fn install_pacman(package_name: &str, force: bool, dry_run: bool, verbose: bool, quiet: bool) -> bool {
-    let mut args = vec!["pacman", "-S", "--noconfirm", package_name];
-    if force {
-        args.push("--needed");
+fn install_flatpak(app_id: &str, force: bool, dry_run: bool, verbose: bool, quiet: bool) -> bool {
+    if !is_valid_flatpak_id(app_id) {
+        return false;
     }
-    let res = run_command(
-        &args,
-        true, // sudo
-        dry_run,
-        verbose,
-        quiet,
-        true,
-    );
+    let scope = flatpak_scope_flag();
+    let mut args = vec!["flatpak", "install", "-y", scope];
+    if force {
+        args.push("--reinstall");
+    }
+    args.push("flathub");
+    args.push(app_id);
+    let res = run_command(&args, false, dry_run, verbose, quiet, true);
     res.success
 }
 
-fn search_aur(package_name: &str, dry_run: bool, verbose: bool, quiet: bool) -> bool {
-    let res = run_command(
-        &["yay", "-Si", package_name],
-        false,
-        dry_run,
-        verbose,
-        quiet,
-        true,
-    );
+fn install_rpm_ostree(package_name: &str, force: bool, dry_run: bool, verbose: bool, quiet: bool) -> bool {
+    if !is_valid_package_name(package_name) {
+        return false;
+    }
+    let mut args = vec!["rpm-ostree", "install"];
+    if force {
+        args.push("--idempotent");
+    }
+    args.push(package_name);
+    let res = run_command(&args, false, dry_run, verbose, quiet, true);
     res.success
 }
 
-fn install_aur(package_name: &str, dry_run: bool, verbose: bool, quiet: bool) -> bool {
-    let res = run_as_user(
-        &["yay", "-S", "--noconfirm", package_name],
-        dry_run,
-        verbose,
-        quiet,
-        true,
-    );
-    res.success
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FlatpakInfo {
     id: String,
     name: String,
     version: String,
+}
+
+fn parse_flatpak_list_output(output: &str) -> Vec<FlatpakInfo> {
+    let mut flatpaks = Vec::new();
+    for line in output.trim().lines() {
+        if line.is_empty() || line.contains("Application ID") {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() >= 2 {
+            let app_id = parts[0].trim().to_string();
+            let display_name = parts[1].trim().to_string();
+            let version = if parts.len() > 2 {
+                parts[2].trim().to_string()
+            } else {
+                String::new()
+            };
+            flatpaks.push(FlatpakInfo {
+                id: app_id,
+                name: display_name,
+                version,
+            });
+        }
+    }
+    flatpaks
 }
 
 fn get_installed_flatpaks(dry_run: bool, verbose: bool, quiet: bool) -> Vec<FlatpakInfo> {
@@ -329,25 +319,14 @@ fn get_installed_flatpaks(dry_run: bool, verbose: bool, quiet: bool) -> Vec<Flat
         quiet,
         true,
     );
-    let mut flatpaks = Vec::new();
     if res.success {
-        for line in res.stdout.trim().lines() {
-            if line.is_empty() || line.contains("Application ID") {
-                continue;
-            }
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 2 {
-                let app_id = parts[0].trim().to_string();
-                let display_name = parts[1].trim().to_string();
-                let version = if parts.len() > 2 { parts[2].trim().to_string() } else { String::new() };
-                flatpaks.push(FlatpakInfo { id: app_id, name: display_name, version });
-            }
-        }
+        parse_flatpak_list_output(&res.stdout)
+    } else {
+        Vec::new()
     }
-    flatpaks
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SearchResult {
     name: String,
     version: String,
@@ -356,37 +335,81 @@ struct SearchResult {
     description: String,
 }
 
+fn parse_flatpak_search_results(output: &str) -> Vec<SearchResult> {
+    let mut results = Vec::new();
+    for line in output.trim().lines() {
+        if line.is_empty() || line.contains("Application ID") {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() >= 2 {
+            let app_id = parts[0].trim().to_string();
+            let version = parts[1].trim().to_string();
+            let desc = if parts.len() > 2 {
+                parts[2].trim().to_string()
+            } else {
+                String::new()
+            };
+            results.push(SearchResult {
+                name: app_id,
+                version,
+                size: "Unknown (Remote)".to_string(),
+                source: "Flathub (Flatpak)".to_string(),
+                description: desc,
+            });
+        }
+    }
+    results
+}
+
 fn search_flatpak_remote(name: &str, dry_run: bool, verbose: bool, quiet: bool) -> Vec<SearchResult> {
+    if !is_valid_search_query(name) {
+        return Vec::new();
+    }
+    ensure_flathub_remote(dry_run, verbose, quiet);
     let res = run_command(
-        &["flatpak", "search", "--columns=application,version,description", name],
+        &["flatpak", "search", "--columns=application,version,description", "--", name],
         false,
         dry_run,
         verbose,
         quiet,
         true,
     );
-    let mut results = Vec::new();
     if res.success {
-        for line in res.stdout.trim().lines() {
-            if line.is_empty() || line.contains("Application ID") {
-                continue;
-            }
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 2 {
-                let app_id = parts[0].trim().to_string();
-                let version = parts[1].trim().to_string();
-                let desc = if parts.len() > 2 { parts[2].trim().to_string() } else { String::new() };
-                results.push(SearchResult {
-                    name: app_id,
-                    version,
-                    size: "Unknown (Remote)".to_string(),
-                    source: "Flatpak (remote)".to_string(),
-                    description: desc,
-                });
-            }
-        }
+        parse_flatpak_search_results(&res.stdout)
+    } else {
+        Vec::new()
     }
-    results
+}
+
+fn parse_rpm_qi_info(output: &str, fallback_name: &str) -> Option<SearchResult> {
+    let p_info = parse_colon_separated_info(output);
+    let name = p_info.get("Name")?.clone();
+    let version = match (p_info.get("Version"), p_info.get("Release")) {
+        (Some(v), Some(r)) => format!("{}-{}", v, r),
+        (Some(v), None) => v.clone(),
+        _ => "Unknown".to_string(),
+    };
+    let size = p_info
+        .get("Size")
+        .cloned()
+        .unwrap_or_else(|| "Unknown".to_string());
+    let description = p_info
+        .get("Summary")
+        .or_else(|| p_info.get("Description"))
+        .cloned()
+        .unwrap_or_else(|| "No description".to_string());
+    Some(SearchResult {
+        name: if name.is_empty() {
+            fallback_name.to_string()
+        } else {
+            name
+        },
+        version,
+        size,
+        source: "RPM (installed)".to_string(),
+        description,
+    })
 }
 
 fn parse_colon_separated_info(output: &str) -> std::collections::HashMap<String, String> {
@@ -403,9 +426,9 @@ fn parse_colon_separated_info(output: &str) -> std::collections::HashMap<String,
 fn cmd_install(
     name: &str,
     force: bool,
+    rpm_ostree_fallback: bool,
     has_flatpak: bool,
-    has_pacman: bool,
-    has_yay: bool,
+    has_rpm_ostree: bool,
     dry_run: bool,
     verbose: bool,
     quiet: bool,
@@ -416,117 +439,89 @@ fn cmd_install(
         println!("{}", colored("═══════════════════════════════════════", BLUE));
         println!();
     }
-    
-    // 1. Search and install Flatpak
+
+    // 1. Search and install from Flathub (Flatpak)
     if has_flatpak {
         if !quiet {
-            println!("{}", colored("Searching Flatpak repositories...", BLUE));
+            println!("{}", colored("Searching Flathub (Flatpak) repositories...", BLUE));
         }
-        let spinner = Spinner::start("Looking for package in Flatpak");
+        let spinner = Spinner::start("Looking for package on Flathub");
         let flatpak_match = search_flatpak(name, dry_run, verbose, quiet);
         spinner.stop();
-        
+
         if let Some(flatpak_match) = flatpak_match {
             if !quiet {
-                println!("{}", colored(&format!("Found {} in Flatpak as '{}'", name, flatpak_match), BLUE));
+                println!("{}", colored(&format!("Found {} on Flathub as '{}'", name, flatpak_match), BLUE));
             }
-            let spinner = Spinner::start("Installing from Flatpak");
-            let success = install_flatpak(&flatpak_match, dry_run, verbose, quiet);
+            let spinner = Spinner::start("Installing from Flathub");
+            let success = install_flatpak(&flatpak_match, force, dry_run, verbose, quiet);
             spinner.stop();
-            
+
             if success {
                 if !quiet {
-                    println!("{}", colored(&format!("✓ Installed {} from Flatpak", flatpak_match), GREEN));
+                    println!("{}", colored(&format!("✓ Installed {} from Flathub", flatpak_match), GREEN));
                 }
-                if let Err(e) = conjunction_core::create_app_bundle(name, "flatpak", &flatpak_match) {
-                    eprintln!("Error creating app bundle: {}", e);
-                } else if !quiet {
-                    println!("{}", colored(&format!("✓ Application bundle /Applications/{}.app created successfully", name), GREEN));
-                }
-                return 0;
-            }
-            if !quiet {
-                println!("{}", colored("⚠ Flatpak installation failed, trying next source...", YELLOW));
-            }
-        }
-    }
-    
-    // 2. Search and install Pacman
-    if has_pacman {
-        if !quiet {
-            println!("{}", colored("Searching pacman repositories...", BLUE));
-        }
-        let spinner = Spinner::start("Looking for package in pacman");
-        let found_pacman = search_pacman(name, dry_run, verbose, quiet);
-        spinner.stop();
-        
-        if found_pacman {
-            if !quiet {
-                println!("{}", colored("Found package in official repositories", BLUE));
-            }
-            if !dry_run {
-                ensure_root();
-            }
-            let spinner = Spinner::start("Installing from pacman");
-            let success = install_pacman(name, force, dry_run, verbose, quiet);
-            spinner.stop();
-            
-            if success {
-                if !quiet {
-                    println!("{}", colored(&format!("✓ Installed {} from pacman", name), GREEN));
-                }
-                if let Err(e) = conjunction_core::create_app_bundle(name, "pacman", name) {
-                    eprintln!("Error creating app bundle: {}", e);
-                } else if !quiet {
-                    println!("{}", colored(&format!("✓ Application bundle /Applications/{}.app created successfully", name), GREEN));
-                }
-                return 0;
-            }
-            if !quiet {
-                println!("{}", colored("⚠ pacman installation failed, trying AUR...", YELLOW));
-            }
-        }
-    }
-    
-    // 3. Search and install AUR
-    if has_pacman {
-        if !quiet {
-            println!("{}", colored("Searching AUR...", BLUE));
-        }
-        if !has_yay {
-            if !quiet {
-                println!("{}", colored("⚠ yay is not installed. Skipping AUR search.", YELLOW));
-            }
-        } else {
-            let spinner = Spinner::start("Looking for package in AUR");
-            let found_aur = search_aur(name, dry_run, verbose, quiet);
-            spinner.stop();
-            
-            if found_aur {
-                if !quiet {
-                    println!("{}", colored("Found package in AUR", BLUE));
-                }
-                let spinner = Spinner::start("Building and installing from AUR");
-                let success = install_aur(name, dry_run, verbose, quiet);
-                spinner.stop();
-                
-                if success {
-                    if !quiet {
-                        println!("{}", colored(&format!("✓ Installed {} from AUR", name), GREEN));
-                    }
-                    if let Err(e) = conjunction_core::create_app_bundle(name, "aur", name) {
+                if !dry_run {
+                    if let Err(e) = conjunction_core::create_app_bundle(name, "flatpak", &flatpak_match) {
                         eprintln!("Error creating app bundle: {}", e);
                     } else if !quiet {
                         println!("{}", colored(&format!("✓ Application bundle /Applications/{}.app created successfully", name), GREEN));
                     }
-                    return 0;
                 }
+                return 0;
+            }
+            if !quiet {
+                println!("{}", colored("⚠ Flatpak installation failed.", YELLOW));
             }
         }
     }
-    
+
+    // 2. Explicit opt-in fallback: rpm-ostree package layering (requires reboot)
+    if rpm_ostree_fallback && has_rpm_ostree {
+        if !is_valid_package_name(name) {
+            if !quiet {
+                println!("{}", colored(&format!("✗ Invalid RPM package name '{}'.", name), RED));
+            }
+            return 1;
+        }
+        if !quiet {
+            println!("{}", colored("Layering RPM package via rpm-ostree (requires reboot)...", BLUE));
+        }
+        let spinner = Spinner::start("Installing via rpm-ostree");
+        let success = install_rpm_ostree(name, force, dry_run, verbose, quiet);
+        spinner.stop();
+
+        if success {
+            if !quiet {
+                println!(
+                    "{}",
+                    colored(&format!("✓ Staged {} via rpm-ostree (requires reboot to apply)", name), GREEN)
+                );
+            }
+            if !dry_run {
+                if let Err(e) = conjunction_core::create_app_bundle(name, "rpm-ostree", name) {
+                    eprintln!("Error creating app bundle: {}", e);
+                } else if !quiet {
+                    println!("{}", colored(&format!("✓ Application bundle /Applications/{}.app created successfully", name), GREEN));
+                }
+            }
+            return 0;
+        }
+    } else if !rpm_ostree_fallback && has_rpm_ostree && !quiet {
+        println!(
+            "{}",
+            colored(
+                &format!(
+                    "Tip: If '{}' is a Fedora RPM package, re-run with --rpm-ostree to layer it (requires reboot).",
+                    name
+                ),
+                YELLOW
+            )
+        );
+    }
+
     if !quiet {
-        println!("{}", colored(&format!("✗ Package '{}' not found or installation failed in all repositories", name), RED));
+        println!("{}", colored(&format!("✗ Package '{}' not found or installation failed.", name), RED));
     }
     1
 }
@@ -534,8 +529,7 @@ fn cmd_install(
 fn cmd_uninstall(
     name: &str,
     has_flatpak: bool,
-    has_pacman: bool,
-    has_yay: bool,
+    has_rpm_ostree: bool,
     dry_run: bool,
     verbose: bool,
     quiet: bool,
@@ -546,7 +540,7 @@ fn cmd_uninstall(
         println!("{}", colored("═══════════════════════════════════════", BLUE));
         println!();
     }
-    
+
     // 1. Check Flatpak
     let mut flatpak_match = None;
     if has_flatpak {
@@ -566,8 +560,14 @@ fn cmd_uninstall(
             }
         }
     }
-    
+
     if let Some(fp) = flatpak_match {
+        if !is_valid_flatpak_id(&fp.id) {
+            if !quiet {
+                println!("{}", colored(&format!("✗ Invalid Flatpak ID '{}'.", fp.id), RED));
+            }
+            return 1;
+        }
         if !quiet {
             println!("{}", colored(&format!("Found '{}' installed via Flatpak.", fp.id), BLUE));
         }
@@ -581,13 +581,15 @@ fn cmd_uninstall(
             true,
         );
         spinner.stop();
-        
+
         if res.success {
             if !quiet {
                 println!("{}", colored(&format!("✓ Successfully uninstalled '{}'", fp.id), GREEN));
             }
-            if let Err(e) = conjunction_core::remove_app_bundle(name) {
-                eprintln!("Error removing app bundle: {}", e);
+            if !dry_run {
+                if let Err(e) = conjunction_core::remove_app_bundle(name) {
+                    eprintln!("Error removing app bundle: {}", e);
+                }
             }
             return 0;
         } else {
@@ -597,89 +599,50 @@ fn cmd_uninstall(
             return 1;
         }
     }
-    
-    // 2. Check Pacman/AUR
-    if has_pacman {
-        let res_qi = run_command(
-            &["pacman", "-Qi", name],
+
+    // 2. Check RPM / layered rpm-ostree packages
+    if is_valid_package_name(name) {
+        let res_q = run_command(
+            &["rpm", "-q", "--", name],
             false,
             dry_run,
             verbose,
             quiet,
             true,
         );
-        
-        if res_qi.success {
-            let mut is_aur = false;
-            let res_foreign = run_command(
-                &["pacman", "-Qmq"],
+        if res_q.success && !dry_run {
+            let is_layered = is_system_layered_package(name).unwrap_or(false);
+            if !is_layered || !has_rpm_ostree {
+                if !quiet {
+                    println!(
+                        "{}",
+                        colored(
+                            &format!("✗ Package '{}' is part of the system image and cannot be uninstalled.", name),
+                            RED
+                        )
+                    );
+                }
+                return 1;
+            }
+            if !quiet {
+                println!("{}", colored(&format!("Found '{}' layered via rpm-ostree.", name), BLUE));
+            }
+            let spinner = Spinner::start("Uninstalling via rpm-ostree");
+            let res = run_command(
+                &["rpm-ostree", "uninstall", name],
                 false,
                 dry_run,
                 verbose,
                 quiet,
                 true,
             );
-            if res_foreign.success {
-                let foreign_list: std::collections::HashSet<&str> = res_foreign.stdout.trim().lines().map(|l| l.trim()).collect();
-                if foreign_list.contains(name) {
-                    is_aur = true;
-                }
-            }
-            
-            let res = if is_aur {
-                if !quiet {
-                    println!("{}", colored(&format!("Found '{}' installed via AUR.", name), BLUE));
-                }
-                if has_yay {
-                    let spinner = Spinner::start("Uninstalling via yay");
-                    let r = run_as_user(
-                        &["yay", "-Rns", "--noconfirm", name],
-                        dry_run,
-                        verbose,
-                        quiet,
-                        true,
-                    );
-                    spinner.stop();
-                    r
-                } else {
-                    if !dry_run {
-                        ensure_root();
-                    }
-                    let spinner = Spinner::start("Uninstalling via pacman");
-                    let r = run_command(
-                        &["pacman", "-Rns", "--noconfirm", name],
-                        true,
-                        dry_run,
-                        verbose,
-                        quiet,
-                        true,
-                    );
-                    spinner.stop();
-                    r
-                }
-            } else {
-                if !quiet {
-                    println!("{}", colored(&format!("Found '{}' installed via pacman.", name), BLUE));
-                }
-                if !dry_run {
-                    ensure_root();
-                }
-                let spinner = Spinner::start("Uninstalling via pacman");
-                let r = run_command(
-                    &["pacman", "-Rns", "--noconfirm", name],
-                    true,
-                    dry_run,
-                    verbose,
-                    quiet,
-                    true,
-                );
-                spinner.stop();
-                r
-            };
-            
+            spinner.stop();
             if res.success {
                 if !quiet {
-                    println!("{}", colored(&format!("✓ Successfully uninstalled '{}'", name), GREEN));
+                    println!(
+                        "{}",
+                        colored(&format!("✓ Staged removal of '{}' via rpm-ostree (requires reboot to apply)", name), GREEN)
+                    );
                 }
                 if let Err(e) = conjunction_core::remove_app_bundle(name) {
                     eprintln!("Error removing app bundle: {}", e);
@@ -693,7 +656,7 @@ fn cmd_uninstall(
             }
         }
     }
-    
+
     if !quiet {
         println!("{}", colored(&format!("✗ Package '{}' is not installed on the system.", name), RED));
     }
@@ -703,53 +666,13 @@ fn cmd_uninstall(
 fn cmd_info(
     name: &str,
     has_flatpak: bool,
-    has_pacman: bool,
-    has_yay: bool,
     dry_run: bool,
     verbose: bool,
     quiet: bool,
 ) -> i32 {
     let mut info = None;
-    
-    if has_pacman {
-        let res_qi = run_command(
-            &["pacman", "-Qi", name],
-            false,
-            dry_run,
-            verbose,
-            quiet,
-            true,
-        );
-        if res_qi.success {
-            let p_info = parse_colon_separated_info(&res_qi.stdout);
-            let mut is_aur = false;
-            let res_foreign = run_command(
-                &["pacman", "-Qmq"],
-                false,
-                dry_run,
-                verbose,
-                quiet,
-                true,
-            );
-            if res_foreign.success {
-                let foreign_list: std::collections::HashSet<&str> = res_foreign.stdout.trim().lines().map(|l| l.trim()).collect();
-                let pkg_name = p_info.get("Name").cloned().unwrap_or_else(|| name.to_string());
-                if foreign_list.contains(pkg_name.as_str()) {
-                    is_aur = true;
-                }
-            }
-            
-            info = Some(SearchResult {
-                name: p_info.get("Name").cloned().unwrap_or_else(|| name.to_string()),
-                version: p_info.get("Version").cloned().unwrap_or_else(|| "Unknown".to_string()),
-                size: p_info.get("Installed Size").cloned().unwrap_or_else(|| "Unknown".to_string()),
-                source: if is_aur { "AUR (installed)".to_string() } else { "Pacman (installed)".to_string() },
-                description: p_info.get("Description").cloned().unwrap_or_else(|| "No description".to_string()),
-            });
-        }
-    }
-    
-    if info.is_none() && has_flatpak {
+
+    if has_flatpak {
         let installed = get_installed_flatpaks(dry_run, verbose, quiet);
         let mut flatpak_match = None;
         for fp in &installed {
@@ -766,86 +689,52 @@ fn cmd_info(
                 }
             }
         }
-        
+
         if let Some(fp) = flatpak_match {
-            let res_fi = run_command(
-                &["flatpak", "info", &fp.id],
-                false,
-                dry_run,
-                verbose,
-                quiet,
-                true,
-            );
-            if res_fi.success {
-                let f_info = parse_colon_separated_info(&res_fi.stdout);
-                info = Some(SearchResult {
-                    name: fp.id,
-                    version: f_info.get("Version").cloned().unwrap_or_else(|| if !fp.version.is_empty() { fp.version.clone() } else { "Unknown".to_string() }),
-                    size: f_info.get("Installed").cloned().unwrap_or_else(|| "Unknown".to_string()),
-                    source: "Flatpak (installed)".to_string(),
-                    description: f_info.get("Subject").cloned().unwrap_or_else(|| format!("Flatpak application: {}", fp.name)),
-                });
+            if is_valid_flatpak_id(&fp.id) {
+                let res_fi = run_command(
+                    &["flatpak", "info", "--", &fp.id],
+                    false,
+                    dry_run,
+                    verbose,
+                    quiet,
+                    true,
+                );
+                if res_fi.success {
+                    let f_info = parse_colon_separated_info(&res_fi.stdout);
+                    info = Some(SearchResult {
+                        name: fp.id,
+                        version: f_info.get("Version").cloned().unwrap_or_else(|| if !fp.version.is_empty() { fp.version.clone() } else { "Unknown".to_string() }),
+                        size: f_info.get("Installed").cloned().unwrap_or_else(|| "Unknown".to_string()),
+                        source: "Flatpak (installed)".to_string(),
+                        description: f_info.get("Subject").cloned().unwrap_or_else(|| format!("Flatpak application: {}", fp.name)),
+                    });
+                }
             }
         }
     }
-    
-    if info.is_none() && has_pacman {
-        let res_si = run_command(
-            &["pacman", "-Si", name],
+
+    if info.is_none() && is_valid_package_name(name) {
+        let res_qi = run_command(
+            &["rpm", "-qi", "--", name],
             false,
             dry_run,
             verbose,
             quiet,
             true,
         );
-        if res_si.success {
-            let p_info = parse_colon_separated_info(&res_si.stdout);
-            let size = p_info.get("Download Size")
-                .or_else(|| p_info.get("Installed Size"))
-                .cloned()
-                .unwrap_or_else(|| "Unknown".to_string());
-            let repo = p_info.get("Repository").cloned().unwrap_or_else(|| "remote".to_string());
-            info = Some(SearchResult {
-                name: p_info.get("Name").cloned().unwrap_or_else(|| name.to_string()),
-                version: p_info.get("Version").cloned().unwrap_or_else(|| "Unknown".to_string()),
-                size,
-                source: format!("Pacman ({})", repo),
-                description: p_info.get("Description").cloned().unwrap_or_else(|| "No description".to_string()),
-            });
+        if res_qi.success {
+            info = parse_rpm_qi_info(&res_qi.stdout, name);
         }
     }
-    
-    if info.is_none() && has_yay {
-        let res_yay_si = run_as_user(
-            &["yay", "-Si", name],
-            dry_run,
-            verbose,
-            quiet,
-            true,
-        );
-        if res_yay_si.success {
-            let p_info = parse_colon_separated_info(&res_yay_si.stdout);
-            let size = p_info.get("Download Size")
-                .or_else(|| p_info.get("Installed Size"))
-                .cloned()
-                .unwrap_or_else(|| "Unknown".to_string());
-            info = Some(SearchResult {
-                name: p_info.get("Name").cloned().unwrap_or_else(|| name.to_string()),
-                version: p_info.get("Version").cloned().unwrap_or_else(|| "Unknown".to_string()),
-                size,
-                source: "AUR (remote)".to_string(),
-                description: p_info.get("Description").cloned().unwrap_or_else(|| "No description".to_string()),
-            });
-        }
-    }
-    
+
     if info.is_none() && has_flatpak {
         let flatpak_remotes = search_flatpak_remote(name, dry_run, verbose, quiet);
         if !flatpak_remotes.is_empty() {
             info = Some(flatpak_remotes[0].clone());
         }
     }
-    
+
     if let Some(inf) = info {
         if !quiet {
             println!("{}", colored("═══════════════════════════════════════", BLUE));
@@ -875,7 +764,7 @@ struct InstalledAppInfo {
 
 fn cmd_list(
     has_flatpak: bool,
-    has_pacman: bool,
+    has_rpm_ostree: bool,
     dry_run: bool,
     verbose: bool,
     quiet: bool,
@@ -886,11 +775,12 @@ fn cmd_list(
         println!("{}", colored("═══════════════════════════════════════", BLUE));
         println!();
     }
-    
-    let mut pacman_pkgs = Vec::new();
-    if has_pacman {
+
+    let mut combined = Vec::new();
+
+    if has_rpm_ostree {
         let res = run_command(
-            &["pacman", "-Qe"],
+            &["rpm-ostree", "status", "--json"],
             false,
             dry_run,
             verbose,
@@ -898,74 +788,51 @@ fn cmd_list(
             true,
         );
         if res.success {
-            for line in res.stdout.trim().lines() {
-                if line.is_empty() {
-                    continue;
-                }
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 2 {
-                    pacman_pkgs.push((parts[0].to_string(), parts[1].to_string()));
-                }
-            }
-        }
-    }
-    
-    let mut foreign_pkgs = std::collections::HashSet::new();
-    if has_pacman {
-        let res_foreign = run_command(
-            &["pacman", "-Qmq"],
-            false,
-            dry_run,
-            verbose,
-            quiet,
-            true,
-        );
-        if res_foreign.success {
-            for line in res_foreign.stdout.trim().lines() {
-                let line = line.trim();
-                if !line.is_empty() {
-                    foreign_pkgs.insert(line.to_string());
+            if let Ok(layered) = parse_rpm_ostree_layered_packages(&res.stdout) {
+                for pkg_name in layered {
+                    let ver_res = run_command(
+                        &["rpm", "-q", "--queryformat", "%{VERSION}-%{RELEASE}", "--", &pkg_name],
+                        false,
+                        dry_run,
+                        verbose,
+                        quiet,
+                        true,
+                    );
+                    let pkg_ver = if ver_res.success && !ver_res.stdout.trim().is_empty() {
+                        ver_res.stdout.trim().to_string()
+                    } else {
+                        "Unknown".to_string()
+                    };
+                    combined.push(InstalledAppInfo {
+                        name: pkg_name,
+                        version: pkg_ver,
+                        source: "rpm-ostree".to_string(),
+                    });
                 }
             }
         }
     }
-    
-    let mut flatpaks = Vec::new();
+
     if has_flatpak {
-        flatpaks = get_installed_flatpaks(dry_run, verbose, quiet);
+        let flatpaks = get_installed_flatpaks(dry_run, verbose, quiet);
+        for fp in flatpaks {
+            combined.push(InstalledAppInfo {
+                name: fp.id,
+                version: if !fp.version.is_empty() { fp.version } else { "Unknown".to_string() },
+                source: "Flatpak".to_string(),
+            });
+        }
     }
-    
-    let mut combined = Vec::new();
-    for (pkg_name, pkg_ver) in pacman_pkgs {
-        let source = if foreign_pkgs.contains(&pkg_name) {
-            "AUR".to_string()
-        } else {
-            "Pacman".to_string()
-        };
-        combined.push(InstalledAppInfo {
-            name: pkg_name,
-            version: pkg_ver,
-            source,
-        });
-    }
-    
-    for fp in flatpaks {
-        combined.push(InstalledAppInfo {
-            name: fp.id,
-            version: if !fp.version.is_empty() { fp.version } else { "Unknown".to_string() },
-            source: "Flatpak".to_string(),
-        });
-    }
-    
+
     if combined.is_empty() {
         if !quiet {
-            println!("{}", colored("⚠ No packages installed via pacman or Flatpak.", YELLOW));
+            println!("{}", colored("⚠ No packages installed via Flatpak or rpm-ostree.", YELLOW));
         }
         return 0;
     }
-    
+
     combined.sort_by_key(|a| a.name.to_lowercase());
-    
+
     if !quiet {
         println!("{}", colored(&format!("{:<45} {:<20} {:<15}", "Package Name", "Version", "Source"), BOLD));
         println!("{}", colored(&"─".repeat(80), DIM));
@@ -973,7 +840,7 @@ fn cmd_list(
             let mut name = item.name;
             let mut version = item.version;
             let source = item.source;
-            
+
             if name.len() > 42 {
                 name = format!("{}...", &name[..39]);
             }
@@ -990,107 +857,26 @@ fn cmd_list(
 fn cmd_search(
     query: &str,
     has_flatpak: bool,
-    has_pacman: bool,
-    has_yay: bool,
     dry_run: bool,
     verbose: bool,
     quiet: bool,
 ) -> i32 {
+    if !is_valid_search_query(query) {
+        if !quiet {
+            println!("{}", colored("✗ Invalid search query.", RED));
+        }
+        return 1;
+    }
+
     if !quiet {
         println!("{}", colored("═══════════════════════════════════════", BLUE));
         println!("{}", colored(&format!(" Conjunction OS — Search Results for: {}", query), BLUE));
         println!("{}", colored("═══════════════════════════════════════", BLUE));
         println!();
     }
-    
+
     let mut results = Vec::new();
-    
-    if has_pacman {
-        let res = run_command(
-            &["pacman", "-Ss", query],
-            false,
-            dry_run,
-            verbose,
-            quiet,
-            true,
-        );
-        if res.success {
-            let lines: Vec<&str> = res.stdout.lines().collect();
-            let re = Regex::new(r"^([^/]+)/(\S+)\s+(\S+)").unwrap();
-            let mut i = 0;
-            while i < lines.len() {
-                let line = lines[i].trim();
-                if line.is_empty() {
-                    i += 1;
-                    continue;
-                }
-                if let Some(caps) = re.captures(line) {
-                    let repo = caps.get(1).unwrap().as_str().to_string();
-                    let pkg_name = caps.get(2).unwrap().as_str().to_string();
-                    let version = caps.get(3).unwrap().as_str().to_string();
-                    let mut desc = String::new();
-                    if i + 1 < lines.len() && lines[i+1].starts_with("    ") {
-                        desc = lines[i+1].trim().to_string();
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                    results.push(SearchResult {
-                        name: pkg_name,
-                        version,
-                        size: String::new(),
-                        source: format!("Pacman ({})", repo),
-                        description: desc,
-                    });
-                } else {
-                    i += 1;
-                }
-            }
-        }
-    }
-    
-    if has_yay {
-        let res = run_as_user(
-            &["yay", "-Ss", query],
-            dry_run,
-            verbose,
-            quiet,
-            true,
-        );
-        if res.success {
-            let lines: Vec<&str> = res.stdout.lines().collect();
-            let re = Regex::new(r"^aur/(\S+)\s+(\S+)").unwrap();
-            let mut i = 0;
-            while i < lines.len() {
-                let line = lines[i].trim();
-                if line.is_empty() {
-                    i += 1;
-                    continue;
-                }
-                if let Some(caps) = re.captures(line) {
-                    let pkg_name = caps.get(1).unwrap().as_str().to_string();
-                    let version = caps.get(2).unwrap().as_str().to_string();
-                    let mut desc = String::new();
-                    if i + 1 < lines.len() && lines[i+1].starts_with("    ") {
-                        desc = lines[i+1].trim().to_string();
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                    results.push(SearchResult {
-                        name: pkg_name,
-                        version,
-                        size: String::new(),
-                        source: "AUR".to_string(),
-                        description: desc,
-                    });
-                } else {
-                    i += 1;
-                }
-            }
-        }
-    }
-    
+
     if has_flatpak {
         let flatpak_results = search_flatpak_remote(query, dry_run, verbose, quiet);
         for item in flatpak_results {
@@ -1098,21 +884,21 @@ fn cmd_search(
                 name: item.name,
                 version: if !item.version.is_empty() { item.version } else { "Unknown".to_string() },
                 size: String::new(),
-                source: "Flatpak".to_string(),
+                source: "Flathub".to_string(),
                 description: item.description,
             });
         }
     }
-    
+
     if results.is_empty() {
         if !quiet {
             println!("{}", colored(&format!("⚠ No packages found matching '{}'.", query), YELLOW));
         }
         return 0;
     }
-    
+
     results.sort_by_key(|a| a.name.to_lowercase());
-    
+
     if !quiet {
         println!("{}", colored(&format!("{:<40} {:<18} {:<15} {}", "Name", "Version", "Source", "Description"), BOLD));
         println!("{}", colored(&"─".repeat(100), DIM));
@@ -1121,7 +907,7 @@ fn cmd_search(
             let mut version = item.version;
             let mut source = item.source;
             let mut desc = item.description;
-            
+
             if name.len() > 37 {
                 name = format!("{}...", &name[..34]);
             }
@@ -1161,24 +947,26 @@ struct Cli {
 enum Commands {
     #[command(about = "Install a package")]
     Install {
-        #[arg(help = "Name of the package to install")]
+        #[arg(help = "Name or Flatpak ID of the package to install")]
         name: String,
         #[arg(long, help = "Force reinstallation")]
         force: bool,
+        #[arg(long, help = "Fall back to rpm-ostree package layering if not found on Flathub (requires reboot)")]
+        rpm_ostree: bool,
     },
     #[command(about = "Uninstall a package cleanly", alias = "remove")]
     Uninstall {
-        #[arg(help = "Name of the package to uninstall")]
+        #[arg(help = "Name or Flatpak ID of the package to uninstall")]
         name: String,
     },
     #[command(about = "Get details of a package")]
     Info {
-        #[arg(help = "Name of the package to query")]
+        #[arg(help = "Name or Flatpak ID of the package to query")]
         name: String,
     },
     #[command(about = "List all installed applications")]
     List,
-    #[command(about = "Search for a package")]
+    #[command(about = "Search for a package on Flathub")]
     Search {
         #[arg(help = "Search query")]
         query: String,
@@ -1187,34 +975,36 @@ enum Commands {
 
 fn main() {
     let args = Cli::parse();
-    
-    let has_pacman = which_binary("pacman").is_some();
+
     let has_flatpak = which_binary("flatpak").is_some();
-    let has_yay = which_binary("yay").is_some();
-    
-    if !has_pacman && !has_flatpak {
-        eprintln!("{}", colored("✗ Neither pacman nor flatpak is available on this system.", RED));
+    let has_rpm_ostree = which_binary("rpm-ostree").is_some();
+
+    if !has_flatpak && !has_rpm_ostree && !args.dry_run {
+        eprintln!(
+            "{}",
+            colored("✗ Neither flatpak nor rpm-ostree is available on this system.", RED)
+        );
         std::process::exit(1);
     }
-    
+
     let exit_code = match args.command {
-        Commands::Install { name, force } => {
-            cmd_install(&name, force, has_flatpak, has_pacman, has_yay, args.dry_run, args.verbose, args.quiet)
+        Commands::Install { name, force, rpm_ostree } => {
+            cmd_install(&name, force, rpm_ostree, has_flatpak, has_rpm_ostree, args.dry_run, args.verbose, args.quiet)
         }
         Commands::Uninstall { name } => {
-            cmd_uninstall(&name, has_flatpak, has_pacman, has_yay, args.dry_run, args.verbose, args.quiet)
+            cmd_uninstall(&name, has_flatpak, has_rpm_ostree, args.dry_run, args.verbose, args.quiet)
         }
         Commands::Info { name } => {
-            cmd_info(&name, has_flatpak, has_pacman, has_yay, args.dry_run, args.verbose, args.quiet)
+            cmd_info(&name, has_flatpak, args.dry_run, args.verbose, args.quiet)
         }
         Commands::List => {
-            cmd_list(has_flatpak, has_pacman, args.dry_run, args.verbose, args.quiet)
+            cmd_list(has_flatpak, has_rpm_ostree, args.dry_run, args.verbose, args.quiet)
         }
         Commands::Search { query } => {
-            cmd_search(&query, has_flatpak, has_pacman, has_yay, args.dry_run, args.verbose, args.quiet)
+            cmd_search(&query, has_flatpak, args.dry_run, args.verbose, args.quiet)
         }
     };
-    
+
     std::process::exit(exit_code);
 }
 
@@ -1224,11 +1014,88 @@ mod tests {
 
     #[test]
     fn test_parse_colon_separated_info() {
-        let output = "Name           : firefox\nVersion        : 115.0-1\nDescription    : Standalone web browser\n";
+        let output = "Name           : firefox\nVersion        : 128.0-1.fc45\nDescription    : Standalone web browser\n";
         let info = parse_colon_separated_info(output);
         assert_eq!(info.get("Name").map(|s| s.as_str()), Some("firefox"));
-        assert_eq!(info.get("Version").map(|s| s.as_str()), Some("115.0-1"));
+        assert_eq!(info.get("Version").map(|s| s.as_str()), Some("128.0-1.fc45"));
         assert_eq!(info.get("Description").map(|s| s.as_str()), Some("Standalone web browser"));
+    }
+
+    #[test]
+    fn test_parse_flatpak_search_ids() {
+        let out = "Application\norg.mozilla.firefox\ninvalid_id\n-bad\norg.gnome.Calculator\n";
+        let ids = parse_flatpak_search_ids(out);
+        assert_eq!(
+            ids,
+            vec![
+                "org.mozilla.firefox".to_string(),
+                "org.gnome.Calculator".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn test_parse_flatpak_list_and_search_results() {
+        let list_out = "Application ID\tName\tVersion\norg.mozilla.firefox\tFirefox\t128.0\norg.gnome.Calculator\tCalculator\t46.0\n";
+        let list = parse_flatpak_list_output(list_out);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "org.mozilla.firefox");
+        assert_eq!(list[0].name, "Firefox");
+        assert_eq!(list[0].version, "128.0");
+
+        let search_out = "org.mozilla.firefox\t128.0\tFast, Private & Safe Web Browser\n";
+        let res = parse_flatpak_search_results(search_out);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].name, "org.mozilla.firefox");
+        assert_eq!(res[0].source, "Flathub (Flatpak)");
+        assert_eq!(res[0].description, "Fast, Private & Safe Web Browser");
+    }
+
+    #[test]
+    fn test_parse_rpm_qi_info() {
+        let rpm_out = "\
+Name        : htop
+Version     : 3.3.0
+Release     : 3.fc45
+Size        : 325410
+Summary     : Interactive process viewer
+";
+        let info = parse_rpm_qi_info(rpm_out, "htop").unwrap();
+        assert_eq!(info.name, "htop");
+        assert_eq!(info.version, "3.3.0-3.fc45");
+        assert_eq!(info.size, "325410");
+        assert_eq!(info.source, "RPM (installed)");
+        assert_eq!(info.description, "Interactive process viewer");
+    }
+
+    #[test]
+    fn test_cli_flags_and_search_query_validation() {
+        assert!(is_valid_search_query("firefox"));
+        assert!(is_valid_search_query("web browser"));
+        assert!(!is_valid_search_query(""));
+        assert!(!is_valid_search_query("--system"));
+        assert!(!is_valid_search_query("-y"));
+
+        let cli = Cli::try_parse_from([
+            "application",
+            "--dry-run",
+            "--verbose",
+            "install",
+            "htop",
+            "--force",
+            "--rpm-ostree",
+        ])
+        .unwrap();
+        assert!(cli.dry_run);
+        assert!(cli.verbose);
+        match cli.command {
+            Commands::Install { name, force, rpm_ostree } => {
+                assert_eq!(name, "htop");
+                assert!(force);
+                assert!(rpm_ostree);
+            }
+            _ => panic!("Expected Install"),
+        }
     }
 }
 

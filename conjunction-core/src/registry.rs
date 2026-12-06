@@ -2,7 +2,8 @@ use crate::bundle::{Bundle, BundleError};
 use crate::desktop_entry::DesktopEntry;
 use crate::flatpak::FlatpakAppInfo;
 use crate::package::{
-    request_sysd_remove_package, MultiAppDetector, PackageManagerQuery, SystemPacmanQuery,
+    is_system_layered_package, request_sysd_remove_package, MultiAppDetector, PackageManagerQuery,
+    SystemRpmQuery,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -32,7 +33,7 @@ impl fmt::Display for AppScope {
 pub enum AppBackend {
     Native,
     DesktopEntry,
-    Pacman,
+    Rpm,
     Flatpak,
 }
 
@@ -41,7 +42,7 @@ impl fmt::Display for AppBackend {
         match self {
             AppBackend::Native => write!(f, "native"),
             AppBackend::DesktopEntry => write!(f, "desktop-entry"),
-            AppBackend::Pacman => write!(f, "pacman"),
+            AppBackend::Rpm => write!(f, "rpm"),
             AppBackend::Flatpak => write!(f, "flatpak"),
         }
     }
@@ -280,7 +281,7 @@ impl AppRegistry {
             config_dir,
             active: HashMap::new(),
             conflicts: HashMap::new(),
-            package_query: Arc::new(SystemPacmanQuery),
+            package_query: Arc::new(SystemRpmQuery),
             sysd_socket: None,
         }
     }
@@ -392,7 +393,7 @@ impl AppRegistry {
         for (path, scope, de) in non_flatpak_entries {
             let pkg_opt = pkg_owners.get(&path).cloned();
             let backend = if pkg_opt.is_some() {
-                AppBackend::Pacman
+                AppBackend::Rpm
             } else {
                 AppBackend::DesktopEntry
             };
@@ -531,7 +532,7 @@ impl AppRegistry {
             }
         }
 
-        // Integrate discovered desktop adapter entries (Pacman, DesktopEntry, Flatpak)
+        // Integrate discovered desktop adapter entries (Rpm, DesktopEntry, Flatpak)
         let desktop_apps = self.discover_desktop_entries();
         for (id, app) in desktop_apps {
             if !new_active.contains_key(&id) && !new_conflicts.contains_key(&id) {
@@ -637,7 +638,7 @@ impl AppRegistry {
             }
         }
 
-        // Integrate discovered desktop adapter entries (Pacman, DesktopEntry, Flatpak)
+        // Integrate discovered desktop adapter entries (Rpm, DesktopEntry, Flatpak)
         let desktop_apps = self.discover_desktop_entries();
         for (id, app) in desktop_apps {
             if !new_active.contains_key(&id) && !new_conflicts.contains_key(&id) {
@@ -784,9 +785,9 @@ impl AppRegistry {
                     }
                 }
             }
-            AppBackend::Pacman => {
+            AppBackend::Rpm => {
                 let pkg_name = app.package_name.as_ref().ok_or_else(|| {
-                    RegistryError::UninstallFailed("missing package name for pacman app".to_string())
+                    RegistryError::UninstallFailed("missing package name for rpm app".to_string())
                 })?;
 
                 if !app.sibling_apps.is_empty() && !yes {
@@ -794,6 +795,16 @@ impl AppRegistry {
                         package: pkg_name.clone(),
                         siblings: app.sibling_apps.clone(),
                     });
+                }
+
+                match is_system_layered_package(pkg_name) {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => {
+                        return Err(RegistryError::UninstallFailed(format!(
+                            "package '{}' is part of the system image; cannot uninstall",
+                            pkg_name
+                        )));
+                    }
                 }
 
                 request_sysd_remove_package(pkg_name, self.sysd_socket.as_deref())
@@ -863,7 +874,7 @@ impl AppRegistry {
                     }
                     return self.spawn_exec_captured(&app.executable_path, args);
                 }
-                AppBackend::DesktopEntry | AppBackend::Pacman => {
+                AppBackend::DesktopEntry | AppBackend::Rpm => {
                     let entry = DesktopEntry::parse_file(&app.bundle_path)
                         .map_err(|e| RegistryError::LaunchFailed(format!("failed to parse desktop entry: {}", e)))?;
                     let mut argv = entry

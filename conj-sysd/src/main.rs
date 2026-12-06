@@ -1,5 +1,5 @@
 use clap::Parser;
-use conjunction_core::package::is_valid_package_name;
+use conjunction_core::package::{is_layered_package_in_status, is_valid_package_name};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ struct Cli {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action")]
 pub enum SysdRequest {
-    RemovePacmanPackage { package: String },
+    RemoveRpmPackage { package: String },
     Ping,
 }
 
@@ -174,42 +174,82 @@ impl Authorizer for PolkitAuthorizer {
     }
 }
 
-pub trait PacmanRunner: Send + Sync {
+pub trait PackageRunner: Send + Sync {
     fn check_installed(&self, package: &str) -> Result<bool, String>;
     fn remove_package(&self, package: &str) -> Result<(), String>;
 }
 
-pub struct SystemPacmanRunner {
-    pub pacman_path: PathBuf,
+pub struct SystemRpmOstreeRunner {
+    pub rpm_path: PathBuf,
+    pub rpm_ostree_path: PathBuf,
 }
 
-impl SystemPacmanRunner {
+impl SystemRpmOstreeRunner {
     pub fn new() -> Self {
-        let path = if Path::new("/usr/bin/pacman").exists() {
-            PathBuf::from("/usr/bin/pacman")
+        let rpm_path = if Path::new("/usr/bin/rpm").exists() {
+            PathBuf::from("/usr/bin/rpm")
         } else {
-            PathBuf::from("pacman")
+            PathBuf::from("rpm")
         };
-        Self { pacman_path: path }
+        let rpm_ostree_path = if Path::new("/usr/bin/rpm-ostree").exists() {
+            PathBuf::from("/usr/bin/rpm-ostree")
+        } else {
+            PathBuf::from("rpm-ostree")
+        };
+        Self {
+            rpm_path,
+            rpm_ostree_path,
+        }
     }
 }
 
-impl PacmanRunner for SystemPacmanRunner {
+impl PackageRunner for SystemRpmOstreeRunner {
     fn check_installed(&self, package: &str) -> Result<bool, String> {
-        let mut cmd = Command::new(&self.pacman_path);
-        cmd.args(["-Q", package])
+        let mut cmd = Command::new(&self.rpm_path);
+        cmd.args(["-q", package])
             .env_clear()
             .envs([("PATH", "/usr/bin:/bin"), ("LC_ALL", "C")]);
 
         match cmd.output() {
             Ok(out) => Ok(out.status.success()),
-            Err(e) => Err(format!("cannot execute pacman -Q: {}", e)),
+            Err(e) => Err(format!("cannot execute rpm -q: {}", e)),
         }
     }
 
     fn remove_package(&self, package: &str) -> Result<(), String> {
-        let mut cmd = Command::new(&self.pacman_path);
-        cmd.args(["-R", "--noconfirm", package])
+        // Verify package is layered (bootc base-image RPMs cannot be uninstalled)
+        let mut status_cmd = Command::new(&self.rpm_ostree_path);
+        status_cmd
+            .args(["status", "--json"])
+            .env_clear()
+            .envs([("PATH", "/usr/bin:/bin"), ("LC_ALL", "C")]);
+
+        let status_out = status_cmd
+            .output()
+            .map_err(|e| format!("cannot execute rpm-ostree status: {}", e))?;
+        if !status_out.status.success() {
+            let err = String::from_utf8_lossy(&status_out.stderr);
+            return Err(format!("rpm-ostree status failed: {}", err.trim()));
+        }
+        let status_json = String::from_utf8_lossy(&status_out.stdout);
+        match is_layered_package_in_status(&status_json, package) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(format!(
+                    "package '{}' is part of the system image; cannot uninstall",
+                    package
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "package '{}' is part of the system image; cannot uninstall ({})",
+                    package, e
+                ));
+            }
+        }
+
+        let mut cmd = Command::new(&self.rpm_ostree_path);
+        cmd.args(["uninstall", package])
             .env_clear()
             .envs([("PATH", "/usr/bin:/bin"), ("LC_ALL", "C")]);
 
@@ -219,10 +259,10 @@ impl PacmanRunner for SystemPacmanRunner {
                     Ok(())
                 } else {
                     let err = String::from_utf8_lossy(&out.stderr);
-                    Err(format!("pacman -R failed: {}", err.trim()))
+                    Err(format!("rpm-ostree uninstall failed: {}", err.trim()))
                 }
             }
-            Err(e) => Err(format!("cannot execute pacman -R: {}", e)),
+            Err(e) => Err(format!("cannot execute rpm-ostree uninstall: {}", e)),
         }
     }
 }
@@ -231,12 +271,12 @@ pub fn handle_request(
     req: SysdRequest,
     caller: &PeerCaller,
     authorizer: &dyn Authorizer,
-    runner: &dyn PacmanRunner,
+    runner: &dyn PackageRunner,
     lock: &Mutex<()>,
 ) -> SysdResponse {
     match req {
         SysdRequest::Ping => SysdResponse::ok(),
-        SysdRequest::RemovePacmanPackage { package } => {
+        SysdRequest::RemoveRpmPackage { package } => {
             // 1. Strict package name syntax validation
             if !is_valid_package_name(&package) {
                 return SysdResponse::err(format!(
@@ -251,7 +291,7 @@ pub fn handle_request(
                 return SysdResponse::err(auth_err);
             }
 
-            // 3. Concurrency serialization: Prevent concurrent pacman mutations
+            // 3. Concurrency serialization: Prevent concurrent rpm-ostree mutations
             let _guard = match lock.try_lock() {
                 Ok(g) => g,
                 Err(_) => {
@@ -277,10 +317,13 @@ pub fn handle_request(
                 }
             }
 
-            // 5. Execute fixed pacman removal command without shell
+            // 5. Execute fixed rpm-ostree removal command without shell
             match runner.remove_package(&package) {
                 Ok(()) => {
-                    log::info!("Package '{}' removed successfully", package);
+                    log::info!(
+                        "Layered package '{}' removal staged via rpm-ostree (reboot required to apply)",
+                        package
+                    );
                     SysdResponse::ok()
                 }
                 Err(e) => {
@@ -335,7 +378,7 @@ fn main() -> ExitCode {
         log::info!("conj-sysd listening at {}", sock_path.display());
 
         let authorizer = Arc::new(PolkitAuthorizer::new());
-        let runner = Arc::new(SystemPacmanRunner::new());
+        let runner = Arc::new(SystemRpmOstreeRunner::new());
         let lock = Arc::new(Mutex::new(()));
 
         for stream in listener.incoming() {
@@ -421,14 +464,14 @@ mod tests {
         }
     }
 
-    struct MockPacmanRunner {
+    struct MockPackageRunner {
         pub installed_packages: Vec<String>,
         pub check_calls: AtomicUsize,
         pub remove_calls: AtomicUsize,
         pub last_removed: Mutex<Option<String>>,
     }
 
-    impl MockPacmanRunner {
+    impl MockPackageRunner {
         fn new(installed: Vec<&str>) -> Self {
             Self {
                 installed_packages: installed.into_iter().map(String::from).collect(),
@@ -439,7 +482,7 @@ mod tests {
         }
     }
 
-    impl PacmanRunner for MockPacmanRunner {
+    impl PackageRunner for MockPackageRunner {
         fn check_installed(&self, package: &str) -> Result<bool, String> {
             self.check_calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.installed_packages.contains(&package.to_string()))
@@ -455,7 +498,7 @@ mod tests {
     #[test]
     fn test_unauthorized_caller_rejected() {
         let authorizer = MockAuthorizer::new(vec![1000]);
-        let runner = MockPacmanRunner::new(vec!["demo-pkg"]);
+        let runner = MockPackageRunner::new(vec!["demo-pkg"]);
         let lock = Mutex::new(());
 
         let attacker = PeerCaller {
@@ -465,22 +508,22 @@ mod tests {
             start_time: 100,
         };
 
-        let req = SysdRequest::RemovePacmanPackage {
+        let req = SysdRequest::RemoveRpmPackage {
             package: "demo-pkg".to_string(),
         };
 
         let resp = handle_request(req, &attacker, &authorizer, &runner, &lock);
         assert!(!resp.success);
         assert!(resp.error.unwrap().contains("authorization denied"));
-        // Ensure pacman was never invoked
+        // Ensure package runner was never invoked
         assert_eq!(runner.check_calls.load(Ordering::SeqCst), 0);
         assert_eq!(runner.remove_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
-    fn test_authorization_happens_before_pacman_spawn() {
+    fn test_authorization_happens_before_rpm_ostree_spawn() {
         let authorizer = MockAuthorizer::new(vec![1000]);
-        let runner = MockPacmanRunner::new(vec!["demo-pkg"]);
+        let runner = MockPackageRunner::new(vec!["demo-pkg"]);
         let lock = Mutex::new(());
 
         let attacker = PeerCaller {
@@ -490,7 +533,7 @@ mod tests {
             start_time: 200,
         };
 
-        let req = SysdRequest::RemovePacmanPackage {
+        let req = SysdRequest::RemoveRpmPackage {
             package: "demo-pkg".to_string(),
         };
 
@@ -504,7 +547,7 @@ mod tests {
     #[test]
     fn test_malformed_package_rejected_before_authorization() {
         let authorizer = MockAuthorizer::new(vec![1000]);
-        let runner = MockPacmanRunner::new(vec!["demo-pkg"]);
+        let runner = MockPackageRunner::new(vec!["demo-pkg"]);
         let lock = Mutex::new(());
 
         let caller = PeerCaller {
@@ -524,7 +567,7 @@ mod tests {
         ];
 
         for bad_pkg in bad_names {
-            let req = SysdRequest::RemovePacmanPackage {
+            let req = SysdRequest::RemoveRpmPackage {
                 package: bad_pkg.to_string(),
             };
             let resp = handle_request(req, &caller, &authorizer, &runner, &lock);
@@ -538,9 +581,9 @@ mod tests {
     }
 
     #[test]
-    fn test_authorized_caller_executes_pacman() {
+    fn test_authorized_caller_executes_rpm_ostree() {
         let authorizer = MockAuthorizer::new(vec![1000]);
-        let runner = MockPacmanRunner::new(vec!["demo-pkg"]);
+        let runner = MockPackageRunner::new(vec!["demo-pkg"]);
         let lock = Mutex::new(());
 
         let authorized_caller = PeerCaller {
@@ -550,7 +593,7 @@ mod tests {
             start_time: 150,
         };
 
-        let req = SysdRequest::RemovePacmanPackage {
+        let req = SysdRequest::RemoveRpmPackage {
             package: "demo-pkg".to_string(),
         };
 
@@ -568,7 +611,7 @@ mod tests {
     #[test]
     fn test_uninstalled_package_rejected() {
         let authorizer = MockAuthorizer::new(vec![1000]);
-        let runner = MockPacmanRunner::new(vec![]); // not installed
+        let runner = MockPackageRunner::new(vec![]); // not installed
         let lock = Mutex::new(());
 
         let authorized_caller = PeerCaller {
@@ -578,7 +621,7 @@ mod tests {
             start_time: 150,
         };
 
-        let req = SysdRequest::RemovePacmanPackage {
+        let req = SysdRequest::RemoveRpmPackage {
             package: "missing-pkg".to_string(),
         };
 
@@ -592,7 +635,7 @@ mod tests {
     #[test]
     fn test_concurrency_busy_error() {
         let authorizer = MockAuthorizer::new(vec![1000]);
-        let runner = MockPacmanRunner::new(vec!["demo-pkg"]);
+        let runner = MockPackageRunner::new(vec!["demo-pkg"]);
         let lock = Mutex::new(());
 
         let caller = PeerCaller {
@@ -605,7 +648,7 @@ mod tests {
         // Simulate another thread holding the transaction lock
         let held_guard = lock.lock().unwrap();
 
-        let req = SysdRequest::RemovePacmanPackage {
+        let req = SysdRequest::RemoveRpmPackage {
             package: "demo-pkg".to_string(),
         };
 
@@ -618,9 +661,9 @@ mod tests {
     }
 
     #[test]
-    fn test_user_cannot_supply_arbitrary_pacman_flags_or_executable_path() {
+    fn test_user_cannot_supply_arbitrary_flags_or_executable_path() {
         let authorizer = MockAuthorizer::new(vec![1000]);
-        let runner = MockPacmanRunner::new(vec!["valid-pkg"]);
+        let runner = MockPackageRunner::new(vec!["valid-pkg"]);
         let lock = Mutex::new(());
 
         let caller = PeerCaller {
@@ -632,16 +675,16 @@ mod tests {
 
         // Attempts to supply flags or custom executable paths
         let hostile_inputs = vec![
-            "-Rdd --nodeps valid-pkg",
-            "--nodeps",
+            "--force-layers valid-pkg",
+            "--reboot",
             "--force",
-            "/bin/evil-pacman",
-            "/usr/bin/pacman -R valid-pkg",
-            "valid-pkg --dbpath /tmp/evil",
+            "/bin/evil-rpm-ostree",
+            "/usr/bin/rpm-ostree uninstall valid-pkg",
+            "valid-pkg --sysroot=/tmp/evil",
         ];
 
         for hostile in hostile_inputs {
-            let req = SysdRequest::RemovePacmanPackage {
+            let req = SysdRequest::RemoveRpmPackage {
                 package: hostile.to_string(),
             };
             let resp = handle_request(req, &caller, &authorizer, &runner, &lock);

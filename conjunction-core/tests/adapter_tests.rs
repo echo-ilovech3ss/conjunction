@@ -1,5 +1,5 @@
 ﻿use conjunction_core::desktop_entry::DesktopEntry;
-use conjunction_core::package::{PackageManagerQuery, PacmanPackageInfo};
+use conjunction_core::package::{PackageManagerQuery, SystemPackageInfo};
 use conjunction_core::registry::{AppBackend, AppRegistry, AppScope, RegistryError, RegistryItem};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 struct MockQuery {
-    map: HashMap<PathBuf, PacmanPackageInfo>,
+    map: HashMap<PathBuf, SystemPackageInfo>,
 }
 
 impl PackageManagerQuery for MockQuery {
-    fn query_file_owner(&self, path: &Path) -> Option<PacmanPackageInfo> {
+    fn query_file_owner(&self, path: &Path) -> Option<SystemPackageInfo> {
         self.map.get(path).cloned()
     }
 }
@@ -87,7 +87,7 @@ impl Drop for AdapterTestEnv {
 }
 
 #[test]
-fn test_desktop_entry_and_pacman_discovery() {
+fn test_desktop_entry_and_rpm_discovery() {
     let env = AdapterTestEnv::new("discover");
 
     let sys_dt = env.create_desktop_file(
@@ -117,9 +117,9 @@ fn test_desktop_entry_and_pacman_discovery() {
     let mut mock_map = HashMap::new();
     mock_map.insert(
         sys_dt.clone(),
-        PacmanPackageInfo {
+        SystemPackageInfo {
             package_name: "gnome-calculator".to_string(),
-            package_version: Some("45.0-1".to_string()),
+            package_version: Some("45.0-1.fc45".to_string()),
         },
     );
 
@@ -151,9 +151,9 @@ fn test_desktop_entry_and_pacman_discovery() {
         _ => panic!("expected active app"),
     };
     assert_eq!(calc.name, "Calculator");
-    assert_eq!(calc.backend, AppBackend::Pacman);
+    assert_eq!(calc.backend, AppBackend::Rpm);
     assert_eq!(calc.package_name, Some("gnome-calculator".to_string()));
-    assert_eq!(calc.package_version, Some("45.0-1".to_string()));
+    assert_eq!(calc.package_version, Some("45.0-1.fc45".to_string()));
     assert_eq!(calc.scope, AppScope::System);
     assert!(!calc.terminal);
 
@@ -189,9 +189,9 @@ fn test_multi_app_package_confirmation_requirement() {
     );
 
     let mut mock_map = HashMap::new();
-    let pkg = PacmanPackageInfo {
+    let pkg = SystemPackageInfo {
         package_name: "conjunction-phase3-suite".to_string(),
-        package_version: Some("1.0.0-1".to_string()),
+        package_version: Some("1.0.0-1.fc45".to_string()),
     };
     mock_map.insert(app_a, pkg.clone());
     mock_map.insert(app_b, pkg);
@@ -213,14 +213,14 @@ fn test_multi_app_package_confirmation_requirement() {
         RegistryItem::Active(app) => app,
         _ => panic!("expected active app"),
     };
-    assert_eq!(a.backend, AppBackend::Pacman);
+    assert_eq!(a.backend, AppBackend::Rpm);
     assert_eq!(a.sibling_apps, vec!["conjunction-suite-app-b".to_string()]);
 
     let b = match registry.inspect("conjunction-suite-app-b").unwrap() {
         RegistryItem::Active(app) => app,
         _ => panic!("expected active app"),
     };
-    assert_eq!(b.backend, AppBackend::Pacman);
+    assert_eq!(b.backend, AppBackend::Rpm);
     assert_eq!(b.sibling_apps, vec!["conjunction-suite-app-a".to_string()]);
 
     let err = registry.uninstall_with_options("conjunction-suite-app-a", false).unwrap_err();
@@ -231,6 +231,15 @@ fn test_multi_app_package_confirmation_requirement() {
         }
         other => panic!("expected MultiAppPackageRequiresConfirmation, got {:?}", other),
     }
+
+    // With confirmation, base-image / unlayered RPM packages cannot be uninstalled on bootc
+    let err_confirmed = registry.uninstall_with_options("conjunction-suite-app-a", true).unwrap_err();
+    let msg = err_confirmed.to_string();
+    assert!(
+        msg.contains("part of the system image; cannot uninstall"),
+        "expected system image error, got: {}",
+        msg
+    );
 }
 
 #[test]
