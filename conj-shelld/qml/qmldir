@@ -12,3 +12,4 @@ ControlCenter 1.0 ControlCenter.qml
 NotificationBanner 1.0 NotificationBanner.qml
 NotificationCenter 1.0 NotificationCenter.qml
 DesktopWallpaper 1.0 DesktopWallpaper.qml
+AppIcon 1.0 AppIcon.qml

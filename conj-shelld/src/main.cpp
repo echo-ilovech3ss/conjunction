@@ -4,6 +4,8 @@
 #include <QQuickWindow>
 #include <QQuickImageProvider>
 #include <QIcon>
+#include <QDir>
+#include <QSettings>
 #include "../../conjunction-design/common/overflow_audit.h"
 #include <QCommandLineParser>
 #include <QTimer>
@@ -216,6 +218,20 @@ int main(int argc, char *argv[])
     }
 
     QQmlApplicationEngine engine;
+    // Without the KDE platform theme plugin Qt falls back to hicolor and every dock
+    // icon became a drawn placeholder. Follow the desktop's configured theme
+    // (MacTahoe by default) from kdeglobals.
+    if (QIcon::themeName().isEmpty() || QIcon::themeName() == QLatin1String("hicolor")) {
+        for (const QString &cfg : {QDir::homePath() + QStringLiteral("/.config/kdeglobals"),
+                                   QStringLiteral("/etc/xdg/kdeglobals")}) {
+            const QString theme = QSettings(cfg, QSettings::IniFormat).value(QStringLiteral("Icons/Theme")).toString();
+            if (!theme.isEmpty()) {
+                QIcon::setThemeName(theme);
+                break;
+            }
+        }
+    }
+    QIcon::setFallbackThemeName(QStringLiteral("breeze"));
     engine.addImageProvider(QStringLiteral("icon"), new ThemeIconProvider());
     engine.rootContext()->setContextProperty("initialRtl", parser.isSet(rtlOption) || qEnvironmentVariable("LANGUAGE").startsWith("ar") || app.isRightToLeft());
     engine.rootContext()->setContextProperty("initialFontScale", parser.value(fontScaleOption).toDouble());

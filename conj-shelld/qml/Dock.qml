@@ -8,7 +8,7 @@ Item {
     id: root
     property Item backdropItem: null
 
-    readonly property int totalDockItems: 2
+    readonly property int totalDockItems: 3
         + (ShellState.dockItems ? ShellState.dockItems.length : 0)
         + (ShellState.minimizedWindows ? ShellState.minimizedWindows.length : 0)
         + (ShellState.mountedVolumes ? ShellState.mountedVolumes.length : 0)
@@ -38,10 +38,149 @@ Item {
         return 1.0 + (root.maxScale - 1.0) * w;
     }
 
+    readonly property var pinnedItems: (ShellState.dockItems || []).filter(function (i) { return i.section !== "recent"; })
+    readonly property var recentItems: (ShellState.dockItems || []).filter(function (i) { return i.section === "recent"; })
+
+    // ---- Drag & drop: reorder pinned apps, pin a recent app by dropping it among the
+    // pinned ones, remove by dragging it up out of the dock (macOS behaviour).
+    property string dragAppId: ""
+    property bool dragFromPinned: false
+    property point dragPos: Qt.point(0, 0)
+    readonly property bool dragging: dragAppId !== ""
+    readonly property bool dragOutside: dragging && dragPos.y < capsule.y - root.baseTileSize * 0.9
+
+    function pinnedDropIndex(xInRoot) {
+        var idx = 0;
+        for (var i = 0; i < pinnedRepeater.count; ++i) {
+            var it = pinnedRepeater.itemAt(i);
+            if (!it || it.appId === root.dragAppId) continue;
+            var c = it.mapToItem(root, it.width * 0.5, 0).x;
+            if (c < xInRoot) ++idx;
+        }
+        return idx;
+    }
+    function finishDrag() {
+        var id = root.dragAppId;
+        if (id === "") return;
+        var lastPinned = pinnedRepeater.count > 0 ? pinnedRepeater.itemAt(pinnedRepeater.count - 1) : null;
+        var pinnedEnd = lastPinned ? lastPinned.mapToItem(root, lastPinned.width, 0).x + 6 : capsule.x + 80;
+        if (root.dragOutside) {
+            if (root.dragFromPinned) ShellState.unpinApp(id);
+        } else if (root.dragPos.x <= pinnedEnd) {
+            ShellState.moveDockItem(id, root.pinnedDropIndex(root.dragPos.x));
+        } else if (root.dragFromPinned) {
+            ShellState.unpinApp(id);
+        }
+        root.dragAppId = "";
+    }
+
+    Component {
+        id: appDelegate
+        Item {
+            id: appSlot
+            readonly property string appId: modelData.id
+            width: root.baseTileSize
+            height: root.baseTileSize + 14
+            readonly property real cx: x + width * 0.5
+            readonly property real targetScale: root.dragging ? 1.0 : root.computeMagScale(cx + 12)
+            property real bounceY: 0
+            opacity: root.dragAppId === appId ? 0.25 : 1.0
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+
+            // SPEC §4.2 Launch Bounce: 680 ms keyframes 0 -> -22 -> 0 -> -10 -> 0 -> -3 -> 0 pt
+            SequentialAnimation {
+                id: bounceAnim
+                running: false
+                NumberAnimation { target: appSlot; property: "bounceY"; to: -22; duration: 150; easing.type: Easing.OutQuad }
+                NumberAnimation { target: appSlot; property: "bounceY"; to: 0;   duration: 140; easing.type: Easing.InQuad }
+                NumberAnimation { target: appSlot; property: "bounceY"; to: -10; duration: 120; easing.type: Easing.OutQuad }
+                NumberAnimation { target: appSlot; property: "bounceY"; to: 0;   duration: 110; easing.type: Easing.InQuad }
+                NumberAnimation { target: appSlot; property: "bounceY"; to: -3;  duration: 80;  easing.type: Easing.OutQuad }
+                NumberAnimation { target: appSlot; property: "bounceY"; to: 0;   duration: 80;  easing.type: Easing.InQuad }
+            }
+
+            AppIcon {
+                width: root.baseTileSize
+                height: root.baseTileSize
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 8 - appSlot.bounceY
+                anchors.horizontalCenter: parent.horizontalCenter
+                transformOrigin: Item.Bottom
+                scale: appSlot.targetScale
+                Behavior on scale {
+                    NumberAnimation { duration: Appearance.reducedMotion ? 80 : 120; easing.type: Easing.OutCubic }
+                }
+                appId: modelData.id
+                iconName: modelData.icon || ""
+            }
+
+            // Running indicator (4 pt dot, SPEC §4.2)
+            Rectangle {
+                visible: !!modelData.running
+                width: 4
+                height: 4
+                radius: 2
+                color: Appearance.isDark ? Qt.rgba(1, 1, 1, 0.90) : Qt.rgba(0, 0, 0, 0.72)
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 1
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                property point pressPos
+                property bool movedFar: false
+                onEntered: {
+                    root.hoveredTitle = modelData.name || modelData.id;
+                    root.hoveredCenterX = appSlot.cx + 12;
+                }
+                onPressed: (m) => { pressPos = Qt.point(m.x, m.y); movedFar = false; }
+                onPositionChanged: (m) => {
+                    if (!pressed) return;
+                    if (!movedFar && Math.abs(m.x - pressPos.x) + Math.abs(m.y - pressPos.y) > 10) {
+                        movedFar = true;
+                        root.dragFromPinned = modelData.section !== "recent";
+                        root.dragAppId = modelData.id;
+                    }
+                    if (movedFar) root.dragPos = appSlot.mapToItem(root, m.x, m.y);
+                }
+                onReleased: { if (movedFar) root.finishDrag(); }
+                onCanceled: root.dragAppId = ""
+                onClicked: {
+                    if (movedFar) return;
+                    if (!modelData.running && !Appearance.reducedMotion) {
+                        bounceAnim.restart();
+                    }
+                    ShellState.focusApp(modelData.id);
+                }
+            }
+        }
+    }
+
+    // Icon following the pointer while dragging; fades when it would be removed.
+    AppIcon {
+        visible: root.dragging
+        z: 40
+        width: root.baseTileSize
+        height: root.baseTileSize
+        x: root.dragPos.x - width * 0.5
+        y: root.dragPos.y - height * 0.5
+        opacity: root.dragOutside ? 0.45 : 0.95
+        scale: root.dragOutside ? 0.85 : 1.05
+        Behavior on scale { NumberAnimation { duration: 120 } }
+        appId: root.dragAppId
+        iconName: {
+            var all = ShellState.dockItems || [];
+            for (var i = 0; i < all.length; ++i) if (all[i].id === root.dragAppId) return all[i].icon || "";
+            return "";
+        }
+    }
+
     // Floating 26 pt Clear Glass tooltip 8 pt above magnified icon (SPEC §4.2)
     GlassSurface {
         id: tooltipPill
-        visible: root.pointerInside && root.hoveredTitle !== ""
+        visible: (root.pointerInside && root.hoveredTitle !== "" && !root.dragging) || (root.dragOutside && root.dragFromPinned)
         x: Math.max(8, Math.min(root.width - width - 8, capsule.x + root.hoveredCenterX - width * 0.5))
         y: capsule.y - (root.baseTileSize * (root.maxScale - 1.0)) - height - 8
         width: Math.min(tipText.implicitWidth + 24, root.width - 16)
@@ -56,7 +195,7 @@ Item {
             id: tipText
             width: Math.min(implicitWidth, Math.max(20, parent.width - 16))
             anchors.centerIn: parent
-            text: root.hoveredTitle
+            text: root.dragOutside ? (root.dragFromPinned ? "Remove from Dock" : root.hoveredTitle) : root.hoveredTitle
             color: Theme.labelColor
             font: Typography.callout
             elide: Text.ElideRight
@@ -105,17 +244,13 @@ Item {
                     NumberAnimation { duration: Appearance.reducedMotion ? 80 : 120; easing.type: Easing.OutCubic }
                 }
 
-                Rectangle {
+                AppIcon {
                     anchors.fill: parent
-                    radius: parent.width * 0.24
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: "#5AC8FA" }
-                        GradientStop { position: 1.0; color: "#007AFF" }
-                    }
-                    border.width: 0.75
-                    border.color: Qt.rgba(1, 1, 1, 0.35)
+                    appId: "conjunction.launcher"
+                    glyph: "apps"
+                    topColor: "#6FD3FF"
+                    bottomColor: "#0A6CFF"
                 }
-                Icon { anchors.centerIn: parent; name: "apps"; size: Math.round(root.baseTileSize * 0.54); color: "#FFFFFF" }
             }
 
             Rectangle {
@@ -135,102 +270,30 @@ Item {
             }
         }
 
-        // Pinned + Running Apps
+        // Section 1: pinned apps (always present, user ordered).
         Repeater {
-            model: ShellState.dockItems
-            delegate: Item {
-                id: appSlot
-                width: root.baseTileSize
-                height: root.baseTileSize + 14
-                readonly property real cx: x + width * 0.5
-                readonly property real targetScale: root.computeMagScale(cx + 12)
-                property real bounceY: 0
+            id: pinnedRepeater
+            model: root.pinnedItems
+            delegate: appDelegate
+        }
 
-                // SPEC §4.2 Launch Bounce: 680 ms keyframes 0 -> -22 -> 0 -> -10 -> 0 -> -3 -> 0 pt
-                SequentialAnimation {
-                    id: bounceAnim
-                    running: false
-                    NumberAnimation { target: appSlot; property: "bounceY"; to: -22; duration: 150; easing.type: Easing.OutQuad }
-                    NumberAnimation { target: appSlot; property: "bounceY"; to: 0;   duration: 140; easing.type: Easing.InQuad }
-                    NumberAnimation { target: appSlot; property: "bounceY"; to: -10; duration: 120; easing.type: Easing.OutQuad }
-                    NumberAnimation { target: appSlot; property: "bounceY"; to: 0;   duration: 110; easing.type: Easing.InQuad }
-                    NumberAnimation { target: appSlot; property: "bounceY"; to: -3;  duration: 80;  easing.type: Easing.OutQuad }
-                    NumberAnimation { target: appSlot; property: "bounceY"; to: 0;   duration: 80;  easing.type: Easing.InQuad }
-                }
-
-                Item {
-                    width: root.baseTileSize
-                    height: root.baseTileSize
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 8 - appSlot.bounceY
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    transformOrigin: Item.Bottom
-                    scale: appSlot.targetScale
-                    Behavior on scale {
-                        NumberAnimation { duration: Appearance.reducedMotion ? 80 : 120; easing.type: Easing.OutCubic }
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: parent.width * 0.24
-                        color: modelData.id === "org.conjunction.files" ? "#1E88E5"
-                            : modelData.id === "org.conjunction.terminal" ? "#26282C"
-                            : modelData.id === "org.conjunction.settings" ? "#6E737D"
-                            : (modelData.active ? Theme.systemBlue : (Appearance.isDark ? "#3A3C42" : "#F2F4F8"))
-                        border.width: 0.75
-                        border.color: Appearance.isDark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.12)
-                    }
-
-                    Image {
-                        id: dockThemeIcon
-                        anchors.centerIn: parent
-                        width: Math.round(root.baseTileSize * 0.62)
-                        height: width
-                        sourceSize: Qt.size(96, 96)
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-                        source: (modelData.icon && modelData.icon !== "" && Icons.getMaterialGlyph(modelData.icon) === "" && Icons.getPath(modelData.icon) === "")
-                            ? ("image://icon/" + encodeURIComponent(modelData.icon)) : ""
-                        visible: status === Image.Ready
-                    }
-
-                    Icon {
-                        anchors.centerIn: parent
-                        visible: !dockThemeIcon.visible
-                        name: modelData.icon || "applications"
-                        size: Math.round(root.baseTileSize * 0.56)
-                        color: (modelData.id === "org.conjunction.files" || modelData.id === "org.conjunction.terminal" || modelData.id === "org.conjunction.settings" || modelData.active)
-                            ? "#FFFFFF" : Theme.labelColor
-                    }
-                }
-
-                // Active / Running Dot (4 pt circle, SPEC §4.2)
-                Rectangle {
-                    visible: !!modelData.running
-                    width: 4
-                    height: 4
-                    radius: 2
-                    color: Appearance.isDark ? Qt.rgba(1, 1, 1, 0.90) : Qt.rgba(0, 0, 0, 0.72)
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 1
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onEntered: {
-                        root.hoveredTitle = modelData.name || modelData.id;
-                        root.hoveredCenterX = appSlot.cx + 12;
-                    }
-                    onClicked: {
-                        if (!modelData.running && !Appearance.reducedMotion) {
-                            bounceAnim.restart();
-                        }
-                        ShellState.focusApp(modelData.id);
-                    }
-                }
+        // Section 2: recent apps (running unpinned apps + the last few used).
+        Item {
+            visible: root.recentItems.length > 0
+            width: visible ? 9 : 0
+            height: root.baseTileSize
+            anchors.verticalCenter: parent.verticalCenter
+            Rectangle {
+                anchors.centerIn: parent
+                width: 1
+                height: root.baseTileSize * 0.72
+                color: Theme.separatorColor
             }
+        }
+        Repeater {
+            id: recentRepeater
+            model: root.recentItems
+            delegate: appDelegate
         }
 
         // Hairline Divider separating Minimized Windows, Mounted Volumes & Trash
@@ -312,14 +375,14 @@ Item {
                     transformOrigin: Item.Bottom
                     scale: root.computeMagScale(volSlot.cx + 12)
 
-                    Rectangle {
+                    AppIcon {
                         anchors.fill: parent
-                        radius: parent.width * 0.24
-                        color: Appearance.isDark ? "#383C45" : "#E5EAF2"
-                        border.width: 0.75
-                        border.color: Theme.separatorColor
+                        appId: "volume"
+                        iconName: "drive-harddisk"
+                        glyph: "drive"
+                        topColor: "#C9CED6"
+                        bottomColor: "#8A919C"
                     }
-                    Icon { anchors.centerIn: parent; name: "drive"; size: Math.round(root.baseTileSize * 0.54); color: Theme.labelColor }
                 }
 
                 MouseArea {
@@ -352,20 +415,21 @@ Item {
                 scale: root.computeMagScale(trashSlot.cx + 12)
                 Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
-                Rectangle {
+                AppIcon {
                     anchors.fill: parent
-                    radius: parent.width * 0.24
-                    color: trashSlot.showEject ? Theme.systemBlue : (Appearance.isDark ? "#34363C" : "#EAECEF")
-                    border.width: 0.75
-                    border.color: Appearance.isDark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.12)
+                    visible: !trashSlot.showEject
+                    appId: "trash"
+                    glyph: "trash"
+                    topColor: "#D7DBE1"
+                    bottomColor: "#9097A2"
                 }
-
-                Icon {
-                    anchors.centerIn: parent
-                    name: trashSlot.showEject ? "eject" : "trash"
-                    preferPhosphor: trashSlot.showEject
-                    size: Math.round(root.baseTileSize * 0.54)
-                    color: trashSlot.showEject ? "#FFFFFF" : Theme.labelColor
+                AppIcon {
+                    anchors.fill: parent
+                    visible: trashSlot.showEject
+                    appId: "eject"
+                    glyph: "eject"
+                    topColor: "#5AB0FF"
+                    bottomColor: "#0A6CFF"
                 }
             }
 

@@ -212,6 +212,11 @@ public Q_SLOTS:
     Q_INVOKABLE void triggerMenuAction(int actionId);
     Q_INVOKABLE void pinApp(const QString &appId);
     Q_INVOKABLE void unpinApp(const QString &appId);
+    // Drag & drop in the dock: pins appId (if needed) at position toPinnedIndex.
+    Q_INVOKABLE void moveDockItem(const QString &appId, int toPinnedIndex);
+    // Best full-colour icon-theme name for a dock/launcher entry, or "" if the theme
+    // has none (the QML then draws a coloured squircle instead).
+    Q_INVOKABLE QString appIconName(const QString &appId, const QString &icon) const;
     Q_INVOKABLE void quitApp(const QString &appId);
     Q_INVOKABLE void ejectVolume(const QString &mountPoint);
     Q_INVOKABLE void openPath(const QString &path);
@@ -354,6 +359,8 @@ private:
     QTimer *m_clockTimer;
 
     QStringList m_pinnedApps;
+    QStringList m_recentApps; // most recently used unpinned apps, newest first
+    static constexpr int kMaxRecentApps = 3;
     QMap<QString, RegisteredAppInfo> m_knownApps;
 
     QString m_activeAppName = "Conjunction";

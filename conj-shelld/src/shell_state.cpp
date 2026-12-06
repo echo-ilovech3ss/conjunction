@@ -2,6 +2,7 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
+#include <QIcon>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -539,15 +540,21 @@ void ShellState::loadDockConfig()
             for (const auto &val : arr) {
                 m_pinnedApps.append(val.toString());
             }
+            m_recentApps.clear();
+            for (const auto &val : doc.object().value("recent_apps").toArray()) {
+                m_recentApps.append(val.toString());
+            }
         }
     }
 
     if (m_pinnedApps.isEmpty()) {
+        // Everyday apps, not the design gallery / reference demos that used to ship here.
         m_pinnedApps = {
-            "dev.conjunction.gallery",
-            "dev.conjunction.reference",
             "org.conjunction.files",
-            "org.conjunction.terminal"
+            "org.mozilla.firefox",
+            "org.conjunction.terminal",
+            "org.kde.discover",
+            "org.conjunction.settings"
         };
     }
 }
@@ -564,6 +571,11 @@ void ShellState::saveDockConfig()
             arr.append(id);
         }
         root["pinned_apps"] = arr;
+        QJsonArray recents;
+        for (const auto &id : m_recentApps) {
+            recents.append(id);
+        }
+        root["recent_apps"] = recents;
         file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     }
 }
@@ -757,6 +769,7 @@ void ShellState::updateDockItems()
         QVariantMap item;
         item["id"] = pinnedId;
         item["pinned"] = true;
+        item["section"] = QStringLiteral("pinned");
 
         RegisteredAppInfo app = m_knownApps.value(pinnedId);
         item["name"] = !app.name.isEmpty() ? app.name : pinnedId;
@@ -778,33 +791,53 @@ void ShellState::updateDockItems()
         newItems.append(item);
     }
 
-    // 2. Unpinned running apps
-    for (auto it = appWindows.constBegin(); it != appWindows.constEnd(); ++it) {
-        QString appId = it.key();
-        if (processedApps.contains(appId) || it.value().isEmpty()) {
-            continue;
-        }
-        processedApps.insert(appId);
-
-        RegisteredAppInfo app = resolveApp(it.value().first());
+    // 2. Recent section (macOS "recent apps"): every running app that is not pinned,
+    //    plus the most recently used unpinned apps that have since quit, up to
+    //    kMaxRecentApps; older ones drop off. Ordered most recent first.
+    auto makeItem = [&](const QString &appId, const QList<ShellWindowEntry> &wins) {
+        RegisteredAppInfo app = m_knownApps.contains(appId) ? m_knownApps.value(appId)
+                                                            : (wins.isEmpty() ? RegisteredAppInfo() : resolveApp(wins.first()));
         QVariantMap item;
         item["id"] = appId;
-        item["name"] = app.name;
-        item["icon"] = app.icon;
+        item["name"] = !app.name.isEmpty() ? app.name : appId;
+        item["icon"] = !app.icon.isEmpty() ? app.icon : QStringLiteral("application-x-executable");
         item["pinned"] = false;
-        item["running"] = true;
-        item["windowCount"] = it.value().size();
-
+        item["section"] = QStringLiteral("recent");
+        item["running"] = !wins.isEmpty();
+        item["windowCount"] = wins.size();
         bool active = false;
         QStringList winIds;
-        for (const auto &w : it.value()) {
+        for (const auto &w : wins) {
             winIds.append(w.internalId);
             if (w.active) active = true;
         }
         item["active"] = active;
         item["windowIds"] = winIds;
+        return item;
+    };
 
-        newItems.append(item);
+    QStringList recentOrder;
+    for (const QString &id : m_recentApps) {
+        if (!processedApps.contains(id)) recentOrder.append(id);
+    }
+    for (auto it = appWindows.constBegin(); it != appWindows.constEnd(); ++it) {
+        if (!it.value().isEmpty() && !processedApps.contains(it.key()) && !recentOrder.contains(it.key()))
+            recentOrder.append(it.key());
+    }
+    int shownQuit = 0;
+    int runningRecent = 0;
+    for (const QString &id : recentOrder) {
+        if (!appWindows.value(id).isEmpty()) ++runningRecent;
+    }
+    for (const QString &id : recentOrder) {
+        const QList<ShellWindowEntry> wins = appWindows.value(id);
+        if (wins.isEmpty()) {
+            // Quit apps only fill the section up to kMaxRecentApps total.
+            if (runningRecent + shownQuit >= kMaxRecentApps || !m_knownApps.contains(id)) continue;
+            ++shownQuit;
+        }
+        processedApps.insert(id);
+        newItems.append(makeItem(id, wins));
     }
 
     m_minimizedWindows.clear();
@@ -865,7 +898,16 @@ void ShellState::onWindowListChanged()
 
 void ShellState::onActiveWindowChanged(const QString &winId)
 {
-    Q_UNUSED(winId);
+    const ShellWindowEntry win = m_winMgr->getWindow(winId);
+    if (!win.internalId.isEmpty()) {
+        const QString appId = resolveApp(win).id;
+        if (!appId.isEmpty() && !m_pinnedApps.contains(appId) && m_recentApps.value(0) != appId) {
+            m_recentApps.removeAll(appId);
+            m_recentApps.prepend(appId);
+            while (m_recentApps.size() > 12) m_recentApps.removeLast();
+            saveDockConfig();
+        }
+    }
     updateDockItems();
     updateActiveApp();
 }
@@ -940,9 +982,47 @@ void ShellState::pinApp(const QString &appId)
     }
 }
 
+QString ShellState::appIconName(const QString &appId, const QString &icon) const
+{
+    QStringList candidates;
+    // Conjunction's own Files app has its own drawn icon (see AppIcon.qml); the theme's
+    // file-manager art is just a folder.
+    if (appId == QLatin1String("org.conjunction.files"))
+        return QString();
+    if (appId == QLatin1String("org.conjunction.terminal"))
+        candidates << QStringLiteral("utilities-terminal") << QStringLiteral("org.kde.konsole");
+    else if (appId == QLatin1String("org.conjunction.settings"))
+        candidates << QStringLiteral("preferences-system") << QStringLiteral("systemsettings");
+    else if (appId == QLatin1String("trash"))
+        candidates << QStringLiteral("user-trash");
+    else if (appId == QLatin1String("trash-full"))
+        candidates << QStringLiteral("user-trash-full") << QStringLiteral("user-trash");
+    if (!icon.isEmpty()) candidates << icon;
+    if (!appId.isEmpty()) candidates << appId;
+    for (const QString &c : std::as_const(candidates)) {
+        if (c.startsWith(QLatin1Char('/')) ? QFile::exists(c) : QIcon::hasThemeIcon(c))
+            return c;
+    }
+    return QString();
+}
+
+void ShellState::moveDockItem(const QString &appId, int toPinnedIndex)
+{
+    if (appId.isEmpty()) return;
+    const int from = m_pinnedApps.indexOf(appId);
+    if (from >= 0) m_pinnedApps.removeAt(from);
+    m_pinnedApps.insert(qBound(0, toPinnedIndex, int(m_pinnedApps.size())), appId);
+    m_recentApps.removeAll(appId);
+    saveDockConfig();
+    updateDockItems();
+}
+
 void ShellState::unpinApp(const QString &appId)
 {
     if (m_pinnedApps.removeAll(appId) > 0) {
+        // An app taken out of the pinned section drops into Recents, like macOS.
+        m_recentApps.removeAll(appId);
+        m_recentApps.prepend(appId);
         saveDockConfig();
         updateDockItems();
     }
