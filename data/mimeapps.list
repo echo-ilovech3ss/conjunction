@@ -1,5 +1,10 @@
 [Default Applications]
 inode/directory=conjunction-files.desktop
-application/x-cdmg=conjunction-cdmg.desktop
+application/x-conjunction-disk-image=conjunction-cdmg.desktop
 application/x-conjunction-app=conjunction-open.desktop
+application/x-ms-dos-executable=conjunction-windows.desktop
+application/vnd.microsoft.portable-executable=conjunction-windows.desktop
+application/x-msdownload=conjunction-windows.desktop
+application/x-dosexec=conjunction-windows.desktop
+application/x-msi=conjunction-windows.desktop
 x-scheme-handler/conjunction-settings=conjunction-settings.desktop

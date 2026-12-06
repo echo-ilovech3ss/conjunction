@@ -484,6 +484,33 @@ fn set_exec_perms(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Renders `s` as a TOML basic string, quotes included, so user-supplied names can't break
+/// out of the value and inject keys into Info.toml.
+fn toml_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\u{:04X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Single-quotes `s` for POSIX sh, so file names like `x$(cmd).exe` stay literal.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 fn wrap_appimage_cmd(
     appimage: &Path,
     output: &Path,
@@ -522,8 +549,15 @@ fn wrap_appimage_cmd(
     let icon_line = copy_optional_icon_file(icon, &res_dir);
     let target_arch = arch.unwrap_or_else(|| host_arch());
     let toml = format!(
-        "bundle_format = \"{}\"\nid = \"{}\"\nname = \"{}\"\nversion = \"{}\"\nexecutable = \"Contents/MacOS/{}\"\narchitectures = [\"{}\"]\nruntime = \"appimage\"\n{}\n[appimage]\npayload = \"Contents/MacOS/{}\"\nextract_and_run_fallback = true\n",
-        BUNDLE_FORMAT_V2, id, name, version, fname, target_arch, icon_line, fname
+        "bundle_format = {}\nid = {}\nname = {}\nversion = {}\nexecutable = {}\narchitectures = [{}]\nruntime = \"appimage\"\n{}\n[appimage]\npayload = {}\nextract_and_run_fallback = true\n",
+        toml_str(BUNDLE_FORMAT_V2),
+        toml_str(id),
+        toml_str(name),
+        toml_str(version),
+        toml_str(&format!("Contents/MacOS/{}", fname)),
+        toml_str(&target_arch),
+        icon_line,
+        toml_str(&format!("Contents/MacOS/{}", fname))
     );
     if let Err(e) = fs::write(output.join("Contents/Info.toml"), toml) {
         eprintln!("error: failed to write Info.toml: {}", e);
@@ -574,15 +608,22 @@ fn wrap_flatpak_cmd(
         if ic_path.is_file() {
             copy_optional_icon_file(Some(ic_path), &res_dir)
         } else {
-            format!("icon = \"{}\"\n", ic)
+            format!("icon = {}\n", toml_str(ic))
         }
     } else {
-        format!("icon = \"{}\"\n", flatpak_id)
+        format!("icon = {}\n", toml_str(flatpak_id))
     };
 
     let toml = format!(
-        "bundle_format = \"{}\"\nid = \"{}\"\nname = \"{}\"\nversion = \"{}\"\nexecutable = \"Contents/MacOS/launch\"\narchitectures = [\"x86_64\", \"aarch64\"]\nruntime = \"flatpak\"\n{}\n[flatpak]\nid = \"{}\"\nscope = \"{}\"\nremote = \"{}\"\n",
-        BUNDLE_FORMAT_V2, flatpak_id, display_name, version, icon_line, flatpak_id, scope, remote
+        "bundle_format = {}\nid = {}\nname = {}\nversion = {}\nexecutable = \"Contents/MacOS/launch\"\narchitectures = [\"x86_64\", \"aarch64\"]\nruntime = \"flatpak\"\n{}\n[flatpak]\nid = {}\nscope = {}\nremote = {}\n",
+        toml_str(BUNDLE_FORMAT_V2),
+        toml_str(flatpak_id),
+        toml_str(display_name),
+        toml_str(version),
+        icon_line,
+        toml_str(flatpak_id),
+        toml_str(scope),
+        toml_str(remote)
     );
     if let Err(e) = fs::write(output.join("Contents/Info.toml"), toml) {
         eprintln!("error: {}", e);
@@ -670,8 +711,9 @@ fn wrap_exe_cmd(
     let launcher_name = if clean_name.is_empty() { "launch" } else { &clean_name };
     let launcher_path = macos_dir.join(launcher_name);
     let launcher_script = format!(
-        "#!/bin/sh\nset -eu\nSELF_DIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nCONTENTS_DIR=$(CDPATH= cd -- \"$SELF_DIR/..\" && pwd)\nexport WINEPREFIX=\"${{WINEPREFIX:-$CONTENTS_DIR/WinePrefix}}\"\nexport WINEARCH=\"${{WINEARCH:-win64}}\"\nexport WINEDLLOVERRIDES=\"${{WINEDLLOVERRIDES:-winemenubuilder.exe=d}}\"\nexport WINEDEBUG=\"${{WINEDEBUG:--all}}\"\nexec wine \"$CONTENTS_DIR/WinePrefix/drive_c/Program Files/{}/{}\" \"$@\"\n",
-        clean_name, exe_name
+        "#!/bin/sh\nset -eu\nSELF_DIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nCONTENTS_DIR=$(CDPATH= cd -- \"$SELF_DIR/..\" && pwd)\nexport WINEPREFIX=\"${{WINEPREFIX:-$CONTENTS_DIR/WinePrefix}}\"\nexport WINEARCH=\"${{WINEARCH:-win64}}\"\nexport WINEDLLOVERRIDES=\"${{WINEDLLOVERRIDES:-winemenubuilder.exe=d}}\"\nexport WINEDEBUG=\"${{WINEDEBUG:--all}}\"\nexec wine \"$CONTENTS_DIR/WinePrefix/drive_c/Program Files/\"{}/{} \"$@\"\n",
+        sh_quote(&clean_name),
+        sh_quote(exe_name)
     );
     if let Err(e) = fs::write(&launcher_path, launcher_script).and_then(|_| set_exec_perms(&launcher_path)) {
         eprintln!("error: {}", e);
@@ -680,8 +722,14 @@ fn wrap_exe_cmd(
 
     let icon_line = copy_optional_icon_file(icon, &res_dir);
     let toml = format!(
-        "bundle_format = \"{}\"\nid = \"{}\"\nname = \"{}\"\nversion = \"{}\"\nexecutable = \"Contents/MacOS/{}\"\narchitectures = [\"x86_64\", \"aarch64\"]\nruntime = \"wine\"\n{}\n[wine]\nprefix = \"Contents/WinePrefix\"\ntarget_exe = \"{}\"\narch = \"win64\"\nesync = true\nfsync = true\nwine_debug = \"-all\"\n",
-        BUNDLE_FORMAT_V2, id, name, version, launcher_name, icon_line, target_exe_rel
+        "bundle_format = {}\nid = {}\nname = {}\nversion = {}\nexecutable = {}\narchitectures = [\"x86_64\", \"aarch64\"]\nruntime = \"wine\"\n{}\n[wine]\nprefix = \"Contents/WinePrefix\"\ntarget_exe = {}\narch = \"win64\"\nesync = true\nfsync = true\nwine_debug = \"-all\"\n",
+        toml_str(BUNDLE_FORMAT_V2),
+        toml_str(id),
+        toml_str(name),
+        toml_str(version),
+        toml_str(&format!("Contents/MacOS/{}", launcher_name)),
+        icon_line,
+        toml_str(&target_exe_rel)
     );
     if let Err(e) = fs::write(output.join("Contents/Info.toml"), toml) {
         eprintln!("error: {}", e);
@@ -705,8 +753,26 @@ fn copy_optional_icon_file(icon: Option<&Path>, res_dir: &Path) -> String {
     let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("png");
     let dest = res_dir.join(format!("icon.{}", ext));
     if fs::copy(src, &dest).is_ok() {
-        format!("icon = \"Contents/Resources/icon.{}\"\n", ext)
+        format!("icon = {}\n", toml_str(&format!("Contents/Resources/icon.{}", ext)))
     } else {
         String::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sh_quote, toml_str};
+
+    #[test]
+    fn toml_str_cannot_inject_keys() {
+        let evil = "Game\"\nexecutable = \"/bin/evil";
+        let doc = format!("name = {}\n", toml_str(evil));
+        assert_eq!(doc.lines().count(), 1);
+        assert!(doc.starts_with(r#"name = "Game\"\nexecutable"#));
+    }
+
+    #[test]
+    fn sh_quote_keeps_metacharacters_literal() {
+        assert_eq!(sh_quote("a$(rm -rf ~)'b.exe"), r#"'a$(rm -rf ~)'\''b.exe'"#);
     }
 }
