@@ -4,6 +4,7 @@
 #include <QString>
 #include <QColor>
 #include <QVariant>
+#include <QDBusVariant>
 
 namespace Conjunction {
 
@@ -32,14 +33,14 @@ signals:
     void themeChanged();
 
 private slots:
-    void onSettingChanged(const QString &key, const QVariant &value);
+    void onSettingChanged(const QString &key, const QDBusVariant &value);
 
 private:
     explicit ThemeBridge(QObject *parent = nullptr);
     void initDBus();
     void loadFromConfigFile();
 
-    bool m_isDark = false;
+    bool m_isDark = true;
     bool m_forced = false;
     QString m_accent = QStringLiteral("blue");
 };

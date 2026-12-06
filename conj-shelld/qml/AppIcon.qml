@@ -18,15 +18,22 @@ Item {
     property color bottomColor: builtin ? builtin.bottom : Qt.hsla((hue + 0.04) % 1.0, 0.82, 0.44, 1.0)
 
     readonly property var builtin: ({
-        "org.conjunction.files": { "top": "#7FD0FF", "bottom": "#1468F0", "glyph": "folder" }
+        "org.conjunction.files": { "top": "#7FD0FF", "bottom": "#1468F0", "glyph": "folder" },
+        "org.kde.plasma-systemmonitor": { "top": "#56E08D", "bottom": "#1B9E56", "glyph": "activity" }
     })[appId]
+
+    // Dark symbolic theme icons (e.g. System Monitor) disappear into the Dark Glass Dock;
+    // render them inside a luminous macOS 27 layered squircle plate.
+    readonly property bool needsPlate: appId === "org.kde.plasma-systemmonitor"
+        || iconName === "utilities-system-monitor"
+        || iconName === "ksysguardd"
 
     readonly property real hue: {
         var h = 0;
         for (var i = 0; i < appId.length; ++i) h = (h * 31 + appId.charCodeAt(i)) % 360;
         return h / 360.0;
     }
-    readonly property string themeIcon: ShellState.appIconName(appId, iconName)
+    readonly property string themeIcon: needsPlate ? "" : ShellState.appIconName(appId, iconName)
 
     implicitWidth: 54
     implicitHeight: 54

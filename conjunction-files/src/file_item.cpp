@@ -45,6 +45,17 @@ QString FileItem::resolveIconName(const QString &mimeType, bool isDir, bool isAp
     if (isDir) {
         return QStringLiteral("folder");
     }
+    if (mimeType == QLatin1String("application/x-ms-dos-executable")
+        || mimeType == QLatin1String("application/vnd.microsoft.portable-executable")
+        || mimeType == QLatin1String("application/x-dosexec")) {
+        return QStringLiteral("application-x-ms-dos-executable");
+    }
+    if (mimeType == QLatin1String("application/x-msi")) {
+        return QStringLiteral("package-x-generic");
+    }
+    if (mimeType == QLatin1String("application/x-ms-shortcut")) {
+        return QStringLiteral("emblem-symbolic-link");
+    }
     if (mimeType.startsWith("image/")) {
         return QStringLiteral("image-x-generic");
     }

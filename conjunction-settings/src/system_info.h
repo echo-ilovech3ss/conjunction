@@ -12,6 +12,8 @@ class SystemInfo : public QObject {
     Q_PROPERTY(QString memoryTotal READ memoryTotal CONSTANT)
     Q_PROPERTY(QString graphicsDevice READ graphicsDevice CONSTANT)
     Q_PROPERTY(QString desktopSession READ desktopSession CONSTANT)
+    Q_PROPERTY(QString userName READ userName CONSTANT)
+    Q_PROPERTY(QString userDisplayName READ userDisplayName CONSTANT)
     Q_PROPERTY(QString uptime READ uptime NOTIFY uptimeChanged)
 
 public:
@@ -24,6 +26,8 @@ public:
     QString memoryTotal() const;
     QString graphicsDevice() const;
     QString desktopSession() const;
+    QString userName() const;
+    QString userDisplayName() const;
     QString uptime() const;
 
 Q_SIGNALS:
@@ -32,10 +36,12 @@ Q_SIGNALS:
 private:
     void probeSystem();
 
-    QString m_osName = "Conjunction 2026.09 (Rolling Release)";
+    QString m_osName = "Conjunction OS (Fedora 45)";
     QString m_osKernel = "Linux";
     QString m_cpuModel = "x86_64 Processor";
     QString m_memoryTotal = "16.0 GB";
     QString m_graphicsDevice = "Generic DRM / KMS Controller";
     QString m_desktopSession = "Conjunction (KWin Wayland)";
+    QString m_userName = "user";
+    QString m_userDisplayName = "User";
 };

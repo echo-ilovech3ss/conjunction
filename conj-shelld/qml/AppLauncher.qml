@@ -28,12 +28,20 @@ Item {
         return out;
     }
 
+    opacity: visible ? 1.0 : 0.0
+    scale: visible ? 1.0 : 0.96
+    Behavior on opacity { NumberAnimation { duration: Motion.duration(150); easing.type: Easing.OutCubic } }
+    Behavior on scale { NumberAnimation { duration: Motion.duration(180); easing.type: Easing.OutCubic } }
+
     GlassSurface {
         anchors.fill: parent
         variant: "clear"
         cornerRadius: 26
         shadowPreset: "window"
         backdropItem: root.backdropItem
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorWindowTag: "overlay"
+        compositorRegionId: "app-launcher"
 
         ColumnLayout {
             anchors.fill: parent
@@ -65,7 +73,7 @@ Item {
                         id: catRow
                         spacing: 6
                         Repeater {
-                            model: ["All", "Utilities", "Internet", "Development", "System"]
+                            model: ["All", "Windows Apps", "Utilities", "Internet", "Development", "Games", "System"]
                             delegate: Item {
                                 width: Math.min(132, catTxt.implicitWidth + 22)
                                 height: 28
@@ -127,35 +135,11 @@ Item {
                         anchors.centerIn: parent
                         spacing: 6
 
-                        Rectangle {
+                        AppIcon {
                             Layout.alignment: Qt.AlignHCenter
-                            width: 60; height: 60; radius: 15
-                            color: modelData.id === "org.conjunction.files" ? "#1E88E5"
-                                : modelData.id === "org.conjunction.terminal" ? "#26282C"
-                                : modelData.id === "org.conjunction.settings" ? "#6E737D"
-                                : Theme.systemBlue
-                            border.width: 0.75
-                            border.color: Qt.rgba(1, 1, 1, 0.25)
-
-                            Image {
-                                id: themeTileIcon
-                                anchors.centerIn: parent
-                                width: 36; height: 36
-                                sourceSize: Qt.size(72, 72)
-                                fillMode: Image.PreserveAspectFit
-                                smooth: true
-                                source: (modelData.icon && modelData.icon !== "" && Icons.getMaterialGlyph(modelData.icon) === "" && Icons.getPath(modelData.icon) === "")
-                                    ? ("image://icon/" + encodeURIComponent(modelData.icon)) : ""
-                                visible: status === Image.Ready
-                            }
-
-                            Icon {
-                                anchors.centerIn: parent
-                                visible: !themeTileIcon.visible
-                                name: modelData.icon || "applications"
-                                size: 32
-                                color: "#FFFFFF"
-                            }
+                            width: 60; height: 60
+                            appId: modelData.id || ""
+                            iconName: modelData.icon || ""
                         }
 
                         Text {

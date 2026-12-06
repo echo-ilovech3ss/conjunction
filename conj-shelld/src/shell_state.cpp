@@ -1,9 +1,12 @@
 #include "shell_state.h"
 #include <QStandardPaths>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QIcon>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QClipboard>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -14,6 +17,8 @@
 #include <QTextStream>
 #include <QWindow>
 #include <QDebug>
+#include <cmath>
+#include <csignal>
 #ifdef Q_OS_UNIX
 #include <unistd.h>
 #endif
@@ -24,9 +29,213 @@
 #include <QSettings>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
+#include <QDBusInterface>
 #include <QDBusMessage>
+#include <QDBusPendingCall>
+#include <QDBusReply>
 #include <QDBusVariant>
 #include <QDBusArgument>
+
+namespace {
+
+// Safe recursive-descent arithmetic evaluator for Quick Search calculator (no shell/eval!)
+class CalcParser {
+public:
+    explicit CalcParser(const QString &s) : m_s(s.trimmed()) {}
+    bool eval(double &out) {
+        skipWs();
+        if (m_pos >= m_s.size()) return false;
+        out = parseExpr();
+        skipWs();
+        return m_ok && m_hasOp && m_pos == m_s.size() && std::isfinite(out);
+    }
+private:
+    void skipWs() { while (m_pos < m_s.size() && m_s[m_pos].isSpace()) ++m_pos; }
+    double parseExpr() {
+        double v = parseTerm();
+        while (m_ok) {
+            skipWs();
+            if (m_pos < m_s.size() && (m_s[m_pos] == '+' || m_s[m_pos] == '-')) {
+                QChar op = m_s[m_pos++];
+                m_hasOp = true;
+                double rhs = parseTerm();
+                v = (op == '+') ? (v + rhs) : (v - rhs);
+            } else break;
+        }
+        return v;
+    }
+    double parseTerm() {
+        double v = parsePow();
+        while (m_ok) {
+            skipWs();
+            if (m_pos < m_s.size() && (m_s[m_pos] == '*' || m_s[m_pos] == '/' || m_s[m_pos] == '%' || m_s[m_pos] == QChar(0x00D7) || m_s[m_pos] == QChar(0x00F7))) {
+                QChar op = m_s[m_pos++];
+                m_hasOp = true;
+                double rhs = parsePow();
+                if (op == '*' || op == QChar(0x00D7)) v *= rhs;
+                else if (op == '/' || op == QChar(0x00F7)) { if (std::abs(rhs) < 1e-15) { m_ok = false; return 0; } v /= rhs; }
+                else { if (std::abs(rhs) < 1e-15) { m_ok = false; return 0; } v = std::fmod(v, rhs); }
+            } else break;
+        }
+        return v;
+    }
+    double parsePow() {
+        double base = parseUnary();
+        skipWs();
+        if (m_ok && m_pos < m_s.size() && m_s[m_pos] == '^') {
+            ++m_pos;
+            m_hasOp = true;
+            double exp = parsePow();
+            return std::pow(base, exp);
+        }
+        return base;
+    }
+    double parseUnary() {
+        skipWs();
+        if (m_pos < m_s.size() && m_s[m_pos] == '-') { ++m_pos; return -parseUnary(); }
+        if (m_pos < m_s.size() && m_s[m_pos] == '+') { ++m_pos; return parseUnary(); }
+        return parsePrimary();
+    }
+    double parsePrimary() {
+        skipWs();
+        if (m_pos < m_s.size() && m_s[m_pos] == '(') {
+            ++m_pos;
+            double v = parseExpr();
+            skipWs();
+            if (m_pos < m_s.size() && m_s[m_pos] == ')') { ++m_pos; return v; }
+            m_ok = false;
+            return 0;
+        }
+        int start = m_pos;
+        bool hasDot = false;
+        while (m_pos < m_s.size() && (m_s[m_pos].isDigit() || (!hasDot && m_s[m_pos] == '.'))) {
+            if (m_s[m_pos] == '.') hasDot = true;
+            ++m_pos;
+        }
+        if (m_pos == start) { m_ok = false; return 0; }
+        bool numOk = false;
+        double v = m_s.mid(start, m_pos - start).toDouble(&numOk);
+        if (!numOk) { m_ok = false; return 0; }
+        return v;
+    }
+    QString m_s;
+    int m_pos = 0;
+    bool m_ok = true;
+    bool m_hasOp = false;
+};
+
+static bool evaluateMathExpression(const QString &expr, QString &formattedOut)
+{
+    QString clean = expr.trimmed();
+    if (clean.startsWith('=')) clean = clean.mid(1).trimmed();
+    if (clean.size() < 3 || clean.size() > 80) return false;
+    CalcParser p(clean);
+    double val = 0.0;
+    if (!p.eval(val)) return false;
+    if (std::abs(val - std::round(val)) < 1e-9 && std::abs(val) < 1e15) {
+        formattedOut = QLocale::c().toString(static_cast<qint64>(std::llround(val)));
+    } else {
+        formattedOut = QString::number(val, 'g', 10);
+    }
+    return true;
+}
+
+// Clean INI helper that NEVER writes Qt's broken [%General] section header!
+static void writeCleanKdeGlobals(const QString &path, bool isDark, bool reducedMotion)
+{
+    QFile f(path);
+    QStringList lines;
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        const QString content = QString::fromUtf8(f.readAll());
+        lines = content.split('\n');
+        f.close();
+    }
+
+    // Parse sections cleanly (ignoring any corrupt [%General] section from older versions)
+    QMap<QString, QMap<QString, QString>> sections;
+    QString curSec;
+    for (const QString &raw : lines) {
+        QString ln = raw.trimmed();
+        if (ln.isEmpty() || ln.startsWith('#') || ln.startsWith(';')) continue;
+        if (ln.startsWith('[') && ln.endsWith(']')) {
+            curSec = ln.mid(1, ln.size() - 2);
+            if (curSec == QLatin1String("%General")) curSec.clear();
+            continue;
+        }
+        int eq = ln.indexOf('=');
+        if (eq > 0 && !curSec.isEmpty()) {
+            sections[curSec][ln.left(eq).trimmed()] = ln.mid(eq + 1).trimmed();
+        }
+    }
+
+    const QString scheme = isDark ? QStringLiteral("ConjunctionDark") : QStringLiteral("ConjunctionLight");
+    sections["General"]["ColorScheme"] = scheme;
+    sections["General"]["Name"] = isDark ? QStringLiteral("Conjunction Dark") : QStringLiteral("Conjunction Light");
+    sections["General"]["AccentColor"] = QStringLiteral("0,122,255");
+    sections["General"]["font"] = QStringLiteral("Inter,10,-1,5,400,0,0,0,0,0");
+    sections["General"]["fixed"] = QStringLiteral("JetBrains Mono,11,-1,5,400,0,0,0,0,0");
+    sections["General"]["menuFont"] = QStringLiteral("Inter,10,-1,5,400,0,0,0,0,0");
+    sections["General"]["toolBarFont"] = QStringLiteral("Inter,10,-1,5,400,0,0,0,0,0");
+    sections["General"]["smallestReadableFont"] = QStringLiteral("Inter,8,-1,5,400,0,0,0,0,0");
+
+    if (isDark) {
+        sections["Colors:Window"]["BackgroundNormal"] = QStringLiteral("50,50,50");
+        sections["Colors:Window"]["BackgroundAlternate"] = QStringLiteral("44,44,46");
+        sections["Colors:Window"]["ForegroundNormal"] = QStringLiteral("235,235,240");
+        sections["Colors:Window"]["ForegroundInactive"] = QStringLiteral("152,152,157");
+        sections["Colors:View"]["BackgroundNormal"] = QStringLiteral("30,30,30");
+        sections["Colors:View"]["BackgroundAlternate"] = QStringLiteral("38,38,42");
+        sections["Colors:View"]["ForegroundNormal"] = QStringLiteral("235,235,240");
+        sections["Colors:View"]["ForegroundInactive"] = QStringLiteral("152,152,157");
+        sections["Colors:View"]["DecorationFocus"] = QStringLiteral("0,122,255");
+        sections["Colors:View"]["DecorationHover"] = QStringLiteral("26,169,255");
+        sections["Colors:Button"]["BackgroundNormal"] = QStringLiteral("52,52,56");
+        sections["Colors:Button"]["BackgroundAlternate"] = QStringLiteral("56,56,60");
+        sections["Colors:Button"]["ForegroundNormal"] = QStringLiteral("235,235,240");
+        sections["Colors:Header"]["BackgroundNormal"] = QStringLiteral("38,38,42");
+        sections["Colors:Header"]["BackgroundAlternate"] = QStringLiteral("44,44,48");
+        sections["Colors:Header"]["ForegroundNormal"] = QStringLiteral("235,235,240");
+    } else {
+        sections["Colors:Window"]["BackgroundNormal"] = QStringLiteral("236,236,236");
+        sections["Colors:Window"]["BackgroundAlternate"] = QStringLiteral("229,229,229");
+        sections["Colors:Window"]["ForegroundNormal"] = QStringLiteral("38,38,38");
+        sections["Colors:Window"]["ForegroundInactive"] = QStringLiteral("127,127,127");
+        sections["Colors:View"]["BackgroundNormal"] = QStringLiteral("255,255,255");
+        sections["Colors:View"]["BackgroundAlternate"] = QStringLiteral("244,245,247");
+        sections["Colors:View"]["ForegroundNormal"] = QStringLiteral("38,38,38");
+        sections["Colors:View"]["ForegroundInactive"] = QStringLiteral("127,127,127");
+        sections["Colors:View"]["DecorationFocus"] = QStringLiteral("0,122,255");
+        sections["Colors:View"]["DecorationHover"] = QStringLiteral("0,136,255");
+        sections["Colors:Button"]["BackgroundNormal"] = QStringLiteral("255,255,255");
+        sections["Colors:Button"]["BackgroundAlternate"] = QStringLiteral("238,238,242");
+        sections["Colors:Button"]["ForegroundNormal"] = QStringLiteral("38,38,38");
+        sections["Colors:Header"]["BackgroundNormal"] = QStringLiteral("246,247,250");
+        sections["Colors:Header"]["BackgroundAlternate"] = QStringLiteral("236,236,240");
+        sections["Colors:Header"]["ForegroundNormal"] = QStringLiteral("38,38,38");
+    }
+    sections["Colors:Selection"]["BackgroundNormal"] = QStringLiteral("0,103,244");
+    sections["Colors:Selection"]["ForegroundNormal"] = QStringLiteral("255,255,255");
+    sections["Icons"]["Theme"] = isDark ? QStringLiteral("MacTahoe-dark") : QStringLiteral("MacTahoe-light");
+    sections["KDE"]["widgetStyle"] = QStringLiteral("Breeze");
+    sections["KDE"]["LookAndFeelPackage"] = QStringLiteral("org.conjunction.desktop");
+    sections["KDE"]["AnimationDurationFactor"] = reducedMotion ? QStringLiteral("0") : QStringLiteral("1");
+    sections["Mouse"]["cursorTheme"] = QStringLiteral("Bibata-Modern-Classic");
+    sections["Mouse"]["cursorSize"] = QStringLiteral("24");
+
+    QFile out(path);
+    if (out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        QTextStream ts(&out);
+        for (auto it = sections.constBegin(); it != sections.constEnd(); ++it) {
+            ts << "[" << it.key() << "]\n";
+            for (auto kv = it.value().constBegin(); kv != it.value().constEnd(); ++kv) {
+                ts << kv.key() << "=" << kv.value() << "\n";
+            }
+            ts << "\n";
+        }
+    }
+}
+
+} // namespace
 
 ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *parent)
     : QObject(parent)
@@ -38,6 +247,15 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     m_clockTimer->start(1000);
     onTimeTick();
 
+    m_hwTimer = new QTimer(this);
+    connect(m_hwTimer, &QTimer::timeout, this, &ShellState::refreshHardwareState);
+    m_hwTimer->start(5000);
+
+    m_glassFlushTimer = new QTimer(this);
+    m_glassFlushTimer->setSingleShot(true);
+    m_glassFlushTimer->setInterval(16);
+    connect(m_glassFlushTimer, &QTimer::timeout, this, &ShellState::flushGlassRegions);
+
     connect(m_winMgr, &WindowManager::windowListChanged, this, &ShellState::onWindowListChanged);
     connect(m_winMgr, &WindowManager::activeWindowChanged, this, &ShellState::onActiveWindowChanged);
     connect(m_menuReg, &MenuRegistrar::menuUpdated, this, &ShellState::onMenuUpdated);
@@ -46,8 +264,10 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     loadQuickNote();
     reloadKnownApps();
     refreshMountedVolumes();
+    refreshTrashState();
     loadDockConfig();
     updateDockItems();
+    QTimer::singleShot(300, this, &ShellState::refreshHardwareState);
 }
 
 ShellState::~ShellState() = default;
@@ -108,6 +328,9 @@ void ShellState::setControlCenterVisible(bool visible)
         if (visible) {
             setSpotlightVisible(false);
             setNotificationCenterVisible(false);
+            setAppLauncherVisible(false);
+            setForceQuitVisible(false);
+            refreshHardwareState();
         }
         Q_EMIT controlCenterVisibleChanged();
     }
@@ -119,42 +342,107 @@ void ShellState::setVolume(int vol)
     if (m_volume != vol) {
         m_volume = vol;
         saveSetting("sound.volume", vol);
+        QProcess::startDetached(QStringLiteral("wpctl"),
+            {QStringLiteral("set-volume"), QStringLiteral("@DEFAULT_AUDIO_SINK@"),
+             QString::number(vol / 100.0, 'f', 2)});
+        if (vol > 0 && m_muted) {
+            setMuted(false);
+        }
         Q_EMIT volumeChanged();
     }
 }
+bool ShellState::muted() const { return m_muted; }
+void ShellState::setMuted(bool m)
+{
+    if (m_muted != m) {
+        m_muted = m;
+        saveSetting("sound.muted", m);
+        QProcess::startDetached(QStringLiteral("wpctl"),
+            {QStringLiteral("set-mute"), QStringLiteral("@DEFAULT_AUDIO_SINK@"), m ? QStringLiteral("1") : QStringLiteral("0")});
+        Q_EMIT volumeChanged();
+    }
+}
+void ShellState::toggleMute() { setMuted(!m_muted); }
+void ShellState::adjustVolume(int delta) { setVolume(m_volume + delta); }
+
 int ShellState::brightness() const { return m_brightness; }
+bool ShellState::brightnessAvailable() const { return m_brightnessAvailable; }
 void ShellState::setBrightness(int bri)
 {
-    bri = qBound(0, bri, 100);
+    bri = qBound(5, bri, 100);
     if (m_brightness != bri) {
         m_brightness = bri;
+        if (m_brightnessAvailable && !m_backlightDir.isEmpty()) {
+            QFile maxF(m_backlightDir + QStringLiteral("/max_brightness"));
+            if (maxF.open(QIODevice::ReadOnly)) {
+                int maxV = maxF.readAll().trimmed().toInt();
+                if (maxV > 0) {
+                    int target = qMax(1, (maxV * bri) / 100);
+                    QProcess::startDetached(QStringLiteral("brightnessctl"),
+                        {QStringLiteral("set"), QString::number(target)});
+                }
+            }
+        }
         Q_EMIT brightnessChanged();
     }
 }
 bool ShellState::wifiEnabled() const { return m_wifiEnabled; }
+bool ShellState::wifiAvailable() const { return m_wifiAvailable; }
 void ShellState::setWifiEnabled(bool enabled)
 {
     if (m_wifiEnabled != enabled) {
         m_wifiEnabled = enabled;
         saveSetting("network.wifi.enabled", enabled);
+        if (m_wifiAvailable) {
+            QProcess::startDetached(QStringLiteral("nmcli"),
+                {QStringLiteral("radio"), QStringLiteral("wifi"), enabled ? QStringLiteral("on") : QStringLiteral("off")});
+        }
         Q_EMIT wifiChanged();
     }
 }
-QString ShellState::wifiSsid() const { return m_wifiEnabled ? m_wifiSsid : "Not Connected"; }
+QString ShellState::wifiSsid() const
+{
+    if (!m_wifiAvailable) return m_networkLabel;
+    return m_wifiEnabled ? (m_wifiSsid.isEmpty() ? QStringLiteral("Not Connected") : m_wifiSsid) : QStringLiteral("Off");
+}
+QString ShellState::networkType() const { return m_networkType; }
+QString ShellState::networkLabel() const { return m_networkLabel; }
+
 bool ShellState::bluetoothEnabled() const { return m_bluetoothEnabled; }
+bool ShellState::bluetoothAvailable() const { return m_bluetoothAvailable; }
 void ShellState::setBluetoothEnabled(bool enabled)
 {
     if (m_bluetoothEnabled != enabled) {
         m_bluetoothEnabled = enabled;
         saveSetting("bluetooth.enabled", enabled);
+        if (m_bluetoothAvailable) {
+            QProcess::startDetached(QStringLiteral("bluetoothctl"),
+                {QStringLiteral("power"), enabled ? QStringLiteral("on") : QStringLiteral("off")});
+        }
         Q_EMIT bluetoothChanged();
     }
 }
+bool ShellState::hasBattery() const { return m_hasBattery; }
+int ShellState::batteryPercent() const { return m_batteryPercent; }
+bool ShellState::batteryCharging() const { return m_batteryCharging; }
+bool ShellState::mediaAvailable() const { return m_mediaAvailable; }
+bool ShellState::mediaPlaying() const { return m_mediaPlaying; }
+QString ShellState::mediaTitle() const { return m_mediaTitle; }
+QString ShellState::mediaArtist() const { return m_mediaArtist; }
+
 bool ShellState::doNotDisturb() const { return m_doNotDisturb; }
 void ShellState::setDoNotDisturb(bool dnd)
 {
     if (m_doNotDisturb != dnd) {
         m_doNotDisturb = dnd;
+        saveSetting("sound.doNotDisturb", dnd);
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.conjunction.Notifications"),
+            QStringLiteral("/org/conjunction/Notifications"),
+            QStringLiteral("org.conjunction.Notifications"),
+            QStringLiteral("SetDoNotDisturb"));
+        msg << dnd;
+        QDBusConnection::sessionBus().asyncCall(msg);
         Q_EMIT doNotDisturbChanged();
     }
 }
@@ -214,20 +502,41 @@ void ShellState::toggleDoNotDisturb()
 
 void ShellState::toggleOverview()
 {
-    setOverviewActive(!m_overviewActive);
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        "org.kde.KWin",
-        "/Effects",
-        "org.kde.kwin.Effects",
-        "toggleEffect"
-    );
-    msg << QString("conjunction-overview");
-    QDBusConnection::sessionBus().send(msg);
+    // Prefer KWin 6's native hardware-accelerated Overview (Mission Control + Spaces bar);
+    // keep QML OverviewOverlay fallback only in composite test mode.
+    if (m_layerShellMode) {
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.kde.kglobalaccel"),
+            QStringLiteral("/component/kwin"),
+            QStringLiteral("org.kde.kglobalaccel.Component"),
+            QStringLiteral("invokeShortcut"));
+        msg << QStringLiteral("Overview");
+        QDBusConnection::sessionBus().asyncCall(msg);
+    } else {
+        setOverviewActive(!m_overviewActive);
+    }
 }
 
 void ShellState::aboutCurrentApp()
 {
-    qInfo() << "[ShellState] About requested for:" << m_activeAppName;
+    QVariantMap info;
+    RegisteredAppInfo app = m_knownApps.value(m_activeAppId);
+    info["name"] = !m_activeAppName.isEmpty() ? m_activeAppName : QStringLiteral("Conjunction OS");
+    info["id"] = !m_activeAppId.isEmpty() ? m_activeAppId : QStringLiteral("org.conjunction.os");
+    info["icon"] = !app.icon.isEmpty() ? app.icon : QStringLiteral("applications");
+    info["path"] = !app.bundlePath.isEmpty() ? app.bundlePath : app.executablePath;
+    info["isWindows"] = app.isWindows;
+    info["version"] = QStringLiteral("Conjunction OS 45");
+    m_aboutAppInfo = info;
+    m_aboutAppVisible = true;
+    Q_EMIT aboutAppChanged();
+}
+
+void ShellState::closeActiveWindow()
+{
+    if (!m_activeWindowId.isEmpty()) {
+        closeWindow(m_activeWindowId);
+    }
 }
 
 void ShellState::hideCurrentApp()
@@ -304,7 +613,7 @@ void ShellState::loadSettings()
     QString path = settingsFilePath();
     QSettings s(path, QSettings::IniFormat);
 
-    QString mode = s.value("Appearance/mode", "light").toString();
+    QString mode = s.value("Appearance/mode", "dark").toString();
     m_isDark = (mode == "dark");
     m_accentColor = s.value("Appearance/accent", "blue").toString();
 
@@ -384,7 +693,7 @@ void ShellState::saveSetting(const QString &key, const QVariant &val)
         s.setValue(key, val);
     }
     s.sync();
-    Q_EMIT SettingChanged(key, val);
+    Q_EMIT SettingChanged(key, QDBusVariant(val));
 }
 
 QDBusVariant ShellState::GetSetting(const QString &key) const
@@ -538,11 +847,17 @@ void ShellState::loadDockConfig()
             QJsonArray arr = doc.object().value("pinned_apps").toArray();
             m_pinnedApps.clear();
             for (const auto &val : arr) {
-                m_pinnedApps.append(val.toString());
+                const QString id = canonicalAppId(val.toString());
+                if (!id.isEmpty() && !m_pinnedApps.contains(id)) {
+                    m_pinnedApps.append(id);
+                }
             }
             m_recentApps.clear();
             for (const auto &val : doc.object().value("recent_apps").toArray()) {
-                m_recentApps.append(val.toString());
+                const QString id = canonicalAppId(val.toString());
+                if (!id.isEmpty() && !m_pinnedApps.contains(id) && !m_recentApps.contains(id)) {
+                    m_recentApps.append(id);
+                }
             }
         }
     }
@@ -580,12 +895,111 @@ void ShellState::saveDockConfig()
     }
 }
 
+QString ShellState::canonicalAppId(const QString &raw) const
+{
+    QString clean = raw.trimmed();
+    if (clean.endsWith(QLatin1String(".desktop"), Qt::CaseInsensitive)) {
+        clean.chop(8);
+    }
+    const QString low = clean.toLower();
+    if (m_appAliases.contains(low)) {
+        return m_appAliases.value(low);
+    }
+    if (low.startsWith(QLatin1String("conj-"))) {
+        const QString stripped = low.mid(5);
+        if (m_appAliases.contains(stripped)) {
+            return m_appAliases.value(stripped);
+        }
+    }
+    if (m_knownApps.contains(clean)) {
+        return clean;
+    }
+    for (auto it = m_knownApps.constBegin(); it != m_knownApps.constEnd(); ++it) {
+        if (it.key().compare(clean, Qt::CaseInsensitive) == 0) {
+            return it.key();
+        }
+    }
+    return clean;
+}
+
+void ShellState::scanDesktopDir(const QString &dirPath, bool recursive, bool isWineDir)
+{
+    QDir d(dirPath);
+    if (!d.exists()) return;
+    QDirIterator it(dirPath, QStringList() << QStringLiteral("*.desktop"),
+                    QDir::Files, recursive ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags);
+    while (it.hasNext()) {
+        const QFileInfo fi(it.next());
+        const QString base = fi.completeBaseName();
+        if (base == QLatin1String("conjunction-files-helper") || base == QLatin1String("conjunction-windows")) {
+            continue;
+        }
+        QFile df(fi.absoluteFilePath());
+        if (!df.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+        const QString txt = QString::fromUtf8(df.readAll());
+        if (txt.contains(QStringLiteral("NoDisplay=true")) || txt.contains(QStringLiteral("Hidden=true"))) continue;
+
+        auto getField = [&](const QString &k) -> QString {
+            QRegularExpression rx(QStringLiteral("^%1=(.+)$").arg(k), QRegularExpression::MultilineOption);
+            auto m = rx.match(txt);
+            return m.hasMatch() ? m.captured(1).trimmed() : QString();
+        };
+
+        QString execRaw = getField(QStringLiteral("Exec"));
+        QString execBin = execRaw.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts).value(0);
+        execBin.remove('"');
+        const QString execBase = QFileInfo(execBin).fileName().toLower();
+        const QString wmClass = getField(QStringLiteral("StartupWMClass"));
+
+        // Deduplicate against built-in Conjunction apps / already aliased desktop files
+        QString canon = base;
+        if (m_appAliases.contains(base.toLower())) {
+            canon = m_appAliases.value(base.toLower());
+        } else if (!execBase.isEmpty() && m_appAliases.contains(execBase)) {
+            canon = m_appAliases.value(execBase);
+        }
+
+        if (!wmClass.isEmpty()) {
+            m_appAliases.insert(wmClass.toLower(), canon);
+        }
+        m_appAliases.insert(base.toLower(), canon);
+        if (!execBase.isEmpty() && !m_appAliases.contains(execBase)) {
+            m_appAliases.insert(execBase, canon);
+        }
+
+        if (m_knownApps.contains(canon)) {
+            continue;
+        }
+
+        RegisteredAppInfo app;
+        app.id = canon;
+        app.name = getField(QStringLiteral("Name"));
+        if (app.name.isEmpty()) app.name = canon;
+        app.icon = getField(QStringLiteral("Icon"));
+        if (app.icon.isEmpty()) app.icon = QStringLiteral("applications");
+        app.executablePath = execBin;
+        app.wmClass = wmClass;
+        app.isWindows = isWineDir || execRaw.contains(QStringLiteral("wine"), Qt::CaseInsensitive)
+                        || execRaw.contains(QStringLiteral("conj-open"), Qt::CaseInsensitive);
+        const QString cats = getField(QStringLiteral("Categories"));
+        if (app.isWindows) app.category = QStringLiteral("Windows Apps");
+        else if (cats.contains(QLatin1String("Network"))) app.category = QStringLiteral("Internet");
+        else if (cats.contains(QLatin1String("Development"))) app.category = QStringLiteral("Development");
+        else if (cats.contains(QLatin1String("Game"))) app.category = QStringLiteral("Games");
+        else if (cats.contains(QLatin1String("Graphics")) || cats.contains(QLatin1String("AudioVideo"))) app.category = QStringLiteral("Creative");
+        else if (cats.contains(QLatin1String("System")) || cats.contains(QLatin1String("Settings"))) app.category = QStringLiteral("System");
+        else app.category = QStringLiteral("Utilities");
+        m_knownApps.insert(canon, app);
+    }
+}
+
 void ShellState::reloadKnownApps()
 {
     m_knownApps.clear();
+    m_appAliases.clear();
 
     auto regBuiltin = [&](const QString &id, const QString &name, const QString &icon,
-                          const QString &exec, const QString &cat) {
+                          const QString &exec, const QString &cat, const QStringList &aliases) {
         RegisteredAppInfo info;
         info.id = id;
         info.name = name;
@@ -593,13 +1007,30 @@ void ShellState::reloadKnownApps()
         info.executablePath = exec;
         info.category = cat;
         m_knownApps.insert(id, info);
+        m_appAliases.insert(id.toLower(), id);
+        for (const QString &a : aliases) {
+            m_appAliases.insert(a.toLower(), id);
+        }
     };
 
-    regBuiltin("org.conjunction.files", "Files", "folder", "/usr/bin/conjunction-files", "Utilities");
-    regBuiltin("org.conjunction.terminal", "Terminal", "terminal", "/usr/bin/conjunction-terminal", "Development");
-    regBuiltin("org.conjunction.settings", "System Settings", "settings", "/usr/bin/conjunction-settings", "System");
-    regBuiltin("dev.conjunction.gallery", "Conjunction Gallery", "gallery", "/usr/bin/conjunction-design-gallery", "Development");
-    regBuiltin("dev.conjunction.reference", "Desktop Reference", "desktop", "/usr/bin/conjunction-reference-app", "Utilities");
+    regBuiltin("org.conjunction.files", "Files", "folder", "/usr/bin/conjunction-files", "Utilities",
+               {"conjunction-files", "files"});
+    regBuiltin("org.conjunction.terminal", "Terminal", "terminal", "/usr/bin/conjunction-terminal", "Development",
+               {"conjunction-terminal", "terminal"});
+    regBuiltin("org.conjunction.settings", "System Settings", "settings", "/usr/bin/conjunction-settings", "System",
+               {"conjunction-settings", "settings"});
+    regBuiltin("dev.conjunction.gallery", "Conjunction Gallery", "gallery", "/usr/bin/conjunction-design-gallery", "Development",
+               {"conjunction-design-gallery"});
+    regBuiltin("dev.conjunction.reference", "Desktop Reference", "desktop", "/usr/bin/conjunction-reference-app", "Utilities",
+               {"conjunction-reference-app"});
+
+    // Canonical aliases for common system apps so pinned Dock items never duplicate in Recents
+    m_appAliases.insert(QStringLiteral("firefox"), QStringLiteral("org.mozilla.firefox"));
+    m_appAliases.insert(QStringLiteral("mozilla-firefox"), QStringLiteral("org.mozilla.firefox"));
+    m_appAliases.insert(QStringLiteral("firefox-esr"), QStringLiteral("org.mozilla.firefox"));
+    m_appAliases.insert(QStringLiteral("plasma-discover"), QStringLiteral("org.kde.discover"));
+    m_appAliases.insert(QStringLiteral("discover"), QStringLiteral("org.kde.discover"));
+    m_appAliases.insert(QStringLiteral("plasma-systemmonitor"), QStringLiteral("org.kde.plasma-systemmonitor"));
 
     // Scan .app bundles directly across /Applications, /var/Applications, ~/Applications
     const QStringList bundleRoots = {
@@ -640,50 +1071,25 @@ void ShellState::reloadKnownApps()
             }
             app.executablePath = parseTomlString(content, "executable");
             if (app.executablePath.isEmpty()) app.executablePath = fi.absoluteFilePath();
+            const QString runtime = parseTomlString(content, "runtime");
+            app.isWindows = (runtime.compare(QLatin1String("windows"), Qt::CaseInsensitive) == 0)
+                            || app.executablePath.endsWith(QLatin1String(".exe"), Qt::CaseInsensitive);
             app.category = parseTomlString(content, "category");
-            if (app.category.isEmpty()) app.category = QStringLiteral("Utilities");
+            if (app.category.isEmpty()) {
+                app.category = app.isWindows ? QStringLiteral("Windows Apps") : QStringLiteral("Utilities");
+            }
             m_knownApps.insert(app.id, app);
+            m_appAliases.insert(app.id.toLower(), app.id);
         }
     }
 
-    // Scan XDG .desktop entries generated by conj-appd or installed on Fedora
-    const QStringList xdgDirs = {
-        QDir::homePath() + QStringLiteral("/.local/share/conjunction/xdg/applications"),
-        QDir::homePath() + QStringLiteral("/.local/share/applications"),
-        QStringLiteral("/usr/share/applications")
-    };
-    for (const QString &dirPath : xdgDirs) {
-        QDir d(dirPath);
-        if (!d.exists()) continue;
-        const QFileInfoList desks = d.entryInfoList(QStringList() << "*.desktop", QDir::Files);
-        for (const QFileInfo &fi : desks) {
-            if (fi.completeBaseName() == QStringLiteral("conjunction-files-helper")) continue;
-            QFile df(fi.absoluteFilePath());
-            if (!df.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
-            QString txt = QString::fromUtf8(df.readAll());
-            if (txt.contains(QStringLiteral("NoDisplay=true"))) continue;
-            auto getField = [&](const QString &k) -> QString {
-                QRegularExpression rx(QStringLiteral("^%1=(.+)$").arg(k), QRegularExpression::MultilineOption);
-                auto m = rx.match(txt);
-                return m.hasMatch() ? m.captured(1).trimmed() : QString();
-            };
-            QString id = fi.completeBaseName();
-            if (m_knownApps.contains(id)) continue;
-            RegisteredAppInfo app;
-            app.id = id;
-            app.name = getField("Name");
-            if (app.name.isEmpty()) app.name = id;
-            app.icon = getField("Icon");
-            if (app.icon.isEmpty()) app.icon = QStringLiteral("applications");
-            app.executablePath = getField("Exec").split(' ').first();
-            QString cats = getField("Categories");
-            if (cats.contains("Network")) app.category = "Internet";
-            else if (cats.contains("Development")) app.category = "Development";
-            else if (cats.contains("System") || cats.contains("Settings")) app.category = "System";
-            else app.category = "Utilities";
-            m_knownApps.insert(id, app);
-        }
-    }
+    // Scan XDG .desktop entries including Flatpak & Wine Start Menu entries
+    scanDesktopDir(QDir::homePath() + QStringLiteral("/.local/share/conjunction/xdg/applications"), false, false);
+    scanDesktopDir(QDir::homePath() + QStringLiteral("/.local/share/applications/wine"), true, true);
+    scanDesktopDir(QDir::homePath() + QStringLiteral("/.local/share/applications"), false, false);
+    scanDesktopDir(QDir::homePath() + QStringLiteral("/.local/share/flatpak/exports/share/applications"), false, false);
+    scanDesktopDir(QStringLiteral("/var/lib/flatpak/exports/share/applications"), false, false);
+    scanDesktopDir(QStringLiteral("/usr/share/applications"), false, false);
 
     // Merge registered bundles from conj-appctl list --json if daemon/registry exists
     QProcess proc;
@@ -719,6 +1125,7 @@ void ShellState::reloadKnownApps()
         row["icon"] = a.icon;
         row["category"] = a.category;
         row["isBundle"] = a.isBundle;
+        row["isWindows"] = a.isWindows;
         row["bundlePath"] = a.bundlePath;
         row["executable"] = a.executablePath;
         catalog.append(row);
@@ -729,23 +1136,27 @@ void ShellState::reloadKnownApps()
 
 RegisteredAppInfo ShellState::resolveApp(const ShellWindowEntry &win)
 {
-    QString cleanId = win.appId.trimmed();
-    if (cleanId.endsWith(".desktop")) {
-        cleanId.chop(8);
+    const QString canon = canonicalAppId(win.appId);
+    if (!canon.isEmpty() && m_knownApps.contains(canon)) {
+        return m_knownApps.value(canon);
     }
 
-    // 1. Exact appId match
-    if (m_knownApps.contains(cleanId)) {
-        return m_knownApps.value(cleanId);
-    }
-    if (m_knownApps.contains(win.appId)) {
-        return m_knownApps.value(win.appId);
+    // Match by executable basename / Wine .exe process name
+    if (canon.endsWith(QLatin1String(".exe"), Qt::CaseInsensitive)) {
+        RegisteredAppInfo winApp;
+        winApp.id = canon;
+        QString title = win.title.trimmed();
+        winApp.name = !title.isEmpty() ? title : canon;
+        winApp.icon = QStringLiteral("application-x-ms-dos-executable");
+        winApp.isWindows = true;
+        winApp.category = QStringLiteral("Windows Apps");
+        return winApp;
     }
 
-    // 2. Fallback by window title or process
+    // Fallback by window title or appId
     RegisteredAppInfo fallback;
-    fallback.id = !cleanId.isEmpty() ? cleanId : QString("unknown.%1").arg(win.pid);
-    fallback.name = !win.title.trimmed().isEmpty() ? win.title.trimmed() : (!cleanId.isEmpty() ? cleanId : "Application");
+    fallback.id = !canon.isEmpty() ? canon : QString("unknown.%1").arg(win.pid);
+    fallback.name = !win.title.trimmed().isEmpty() ? win.title.trimmed() : (!canon.isEmpty() ? canon : "Application");
     fallback.icon = "application-x-executable";
     return fallback;
 }
@@ -868,19 +1279,26 @@ void ShellState::updateActiveApp()
         m_activeAppId = app.id;
         m_activeWindowId = activeWin.internalId;
         m_isFullscreen = activeWin.isFullscreen;
+        m_activeMenuService = activeWin.menuService;
+        m_activeMenuPath = activeWin.menuObjectPath;
 
-        // Check if menu registrar has exported menus for this window
-        uint winId = activeWin.internalId.toUInt();
-        if (winId > 0 && m_menuReg->hasMenuForWindow(winId)) {
-            m_globalMenus = m_menuReg->fetchLayoutForWindow(winId);
+        // Prefer Wayland KWin-forwarded DBusMenu service/path; fall back to X11 windowId registrar
+        if (!m_activeMenuService.isEmpty() && !m_activeMenuPath.isEmpty()) {
+            m_globalMenus = m_menuReg->fetchLayout(m_activeMenuService, m_activeMenuPath);
         } else {
-            // No exported menu
-            m_globalMenus.clear();
+            uint winId = activeWin.internalId.toUInt();
+            if (winId > 0 && m_menuReg->hasMenuForWindow(winId)) {
+                m_globalMenus = m_menuReg->fetchLayoutForWindow(winId);
+            } else {
+                m_globalMenus.clear();
+            }
         }
     } else {
         m_activeAppName = "Files";
         m_activeAppId = "org.conjunction.files";
         m_activeWindowId.clear();
+        m_activeMenuService.clear();
+        m_activeMenuPath.clear();
         m_isFullscreen = false;
         m_globalMenus.clear();
     }
@@ -940,19 +1358,32 @@ void ShellState::launchApp(const QString &appId)
 
 void ShellState::focusApp(const QString &appId)
 {
+    const QString canon = canonicalAppId(appId);
     for (const auto &val : m_dockItems) {
         QVariantMap item = val.toMap();
-        if (item["id"].toString() == appId) {
+        if (item["id"].toString() == canon || item["id"].toString() == appId) {
             QStringList winIds = item["windowIds"].toStringList();
             if (!winIds.isEmpty()) {
-                activateWindow(winIds.first());
+                int idx = 0;
+                if (winIds.size() > 1 && winIds.contains(m_activeWindowId)) {
+                    idx = (winIds.indexOf(m_activeWindowId) + 1) % winIds.size();
+                } else if (winIds.size() > 1) {
+                    idx = m_appCycleIndex.value(canon, 0) % winIds.size();
+                }
+                m_appCycleIndex[canon] = idx;
+                const QString targetId = winIds.at(idx);
+                const ShellWindowEntry w = m_winMgr->getWindow(targetId);
+                if (w.minimized) {
+                    m_winMgr->unminimizeWindow(targetId);
+                }
+                activateWindow(targetId);
             } else {
-                launchApp(appId);
+                launchApp(canon);
             }
             return;
         }
     }
-    launchApp(appId);
+    launchApp(canon);
 }
 
 void ShellState::activateWindow(const QString &windowId)
@@ -967,6 +1398,10 @@ void ShellState::closeWindow(const QString &windowId)
 
 void ShellState::triggerMenuAction(int actionId)
 {
+    if (!m_activeMenuService.isEmpty() && !m_activeMenuPath.isEmpty()) {
+        m_menuReg->triggerAction(m_activeMenuService, m_activeMenuPath, actionId);
+        return;
+    }
     uint winId = m_activeWindowId.toUInt();
     if (winId > 0) {
         m_menuReg->triggerAction(winId, actionId);
@@ -1030,12 +1465,28 @@ void ShellState::unpinApp(const QString &appId)
 
 void ShellState::quitApp(const QString &appId)
 {
+    const QString canon = canonicalAppId(appId);
     for (const auto &val : m_dockItems) {
         QVariantMap item = val.toMap();
-        if (item["id"].toString() == appId) {
+        if (item["id"].toString() == canon || item["id"].toString() == appId) {
             QStringList winIds = item["windowIds"].toStringList();
             for (const auto &wId : winIds) {
                 closeWindow(wId);
+            }
+            return;
+        }
+    }
+}
+
+void ShellState::hideApp(const QString &appId)
+{
+    const QString canon = canonicalAppId(appId);
+    for (const auto &val : m_dockItems) {
+        QVariantMap item = val.toMap();
+        if (item["id"].toString() == canon || item["id"].toString() == appId) {
+            QStringList winIds = item["windowIds"].toStringList();
+            for (const auto &wId : winIds) {
+                minimizeWindow(wId);
             }
             return;
         }
@@ -1078,7 +1529,13 @@ void ShellState::performSearch(const QString &query)
     QVariantList results;
 
     if (q.isEmpty()) {
-        QStringList defaultAppIds = {"dev.conjunction.gallery", "dev.conjunction.reference", "org.conjunction.files"};
+        QStringList defaultAppIds = {
+            "org.conjunction.files",
+            "org.mozilla.firefox",
+            "org.conjunction.terminal",
+            "org.conjunction.settings",
+            "org.kde.discover"
+        };
         for (const auto &appId : defaultAppIds) {
             if (m_knownApps.contains(appId)) {
                 RegisteredAppInfo app = m_knownApps[appId];
@@ -1086,7 +1543,7 @@ void ShellState::performSearch(const QString &query)
                 item["id"] = app.id;
                 item["title"] = app.name;
                 item["subtitle"] = "Application • " + app.id;
-                item["category"] = "Applications";
+                item["category"] = "Top Hits";
                 item["icon"] = app.icon;
                 item["actionData"] = "app:" + app.id;
                 results.append(item);
@@ -1095,6 +1552,19 @@ void ShellState::performSearch(const QString &query)
         m_searchResults = results;
         Q_EMIT searchResultsChanged();
         return;
+    }
+
+    // 0. Live Calculator Top Hit
+    QString calcOut;
+    if (evaluateMathExpression(query, calcOut)) {
+        QVariantMap calcItem;
+        calcItem["id"] = QStringLiteral("calc.result");
+        calcItem["title"] = calcOut;
+        calcItem["subtitle"] = query.trimmed() + QStringLiteral(" = ") + calcOut + QStringLiteral("  •  Press Enter to copy");
+        calcItem["category"] = QStringLiteral("Calculator");
+        calcItem["icon"] = QStringLiteral("accessories-calculator");
+        calcItem["actionData"] = QStringLiteral("copy:") + calcOut;
+        results.append(calcItem);
     }
 
     // 1. Search Applications (.app bundles + XDG + built-ins)
@@ -1139,6 +1609,9 @@ void ShellState::performSearch(const QString &query)
         {"settings.sound", "Sound & Audio", "Sound • Output volume, audio devices", "audio-volume-high", "settings://sound", "audio volume speakers sound"},
         {"settings.network", "Wi-Fi & Network", "Network • Wireless connections, Ethernet", "network-wireless", "settings://network", "wifi wireless network internet"},
         {"settings.bluetooth", "Bluetooth", "Bluetooth • Connected devices and wireless pairing", "bluetooth", "settings://bluetooth", "bluetooth wireless pair devices"},
+        {"settings.windows", "Windows Apps & Compatibility", "Windows • Wine, DXVK, VKD3D-Proton, NTSYNC, Prefixes", "application-x-ms-dos-executable", "settings://windows", "windows exe msi wine dxvk vkd3d proton ntsync gaming compatibility"},
+        {"action.forcequit", "Force Quit Applications", "End unresponsive apps (⌘⌥⎋)", "process-stop", "action:forcequit", "force quit kill end process task manager"},
+        {"action.screenshot", "Take Screenshot", "Capture screen to ~/Pictures/Screenshots", "spectacle", "action:screenshot", "screenshot capture screen snap"},
         {"action.lock", "Lock Screen", "Lock session (Ctrl+Alt+L)", "system-lock-screen", "action:lock", "lock screen session"},
         {"action.logout", "Log Out", "Log out current user", "system-log-out", "action:logout", "logout exit sign out"},
         {"action.restart", "Restart Computer", "Reboot system", "system-reboot", "action:restart", "restart reboot"},
@@ -1198,7 +1671,11 @@ void ShellState::activateSearchResult(int index)
     QString actionData = item["actionData"].toString();
     setSpotlightVisible(false);
 
-    if (actionData.startsWith("bundle:")) {
+    if (actionData.startsWith("copy:")) {
+        if (QClipboard *cb = QGuiApplication::clipboard()) {
+            cb->setText(actionData.mid(5));
+        }
+    } else if (actionData.startsWith("bundle:")) {
         launchBundle(actionData.mid(7));
     } else if (actionData.startsWith("app:")) {
         QString appId = actionData.mid(4);
@@ -1213,6 +1690,10 @@ void ShellState::activateSearchResult(int index)
         QString act = actionData.mid(7);
         if (act == "overview") {
             toggleOverview();
+        } else if (act == "forcequit") {
+            toggleForceQuit();
+        } else if (act == "screenshot") {
+            captureScreenshot(QStringLiteral("fullscreen"));
         } else {
             requestSystemAction(act);
         }
@@ -1594,21 +2075,61 @@ void ShellState::onNotificationHistoryChanged()
 
 void ShellState::syncPortalAppearance()
 {
-    QString configDir = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    const QString configDir = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
     QDir().mkpath(configDir);
 
-    QString kdeglobalsPath = configDir + "/kdeglobals";
-    QSettings kde(kdeglobalsPath, QSettings::IniFormat);
-    kde.beginGroup("General");
-    kde.setValue("ColorScheme", m_isDark ? "BreezeDark" : "BreezeLight");
-    kde.endGroup();
-    kde.beginGroup("KDE");
-    kde.setValue("widgetStyle", "Breeze");
-    kde.setValue("AnimationDurationFactor", m_reducedMotion ? 0.0 : 1.0);
-    kde.endGroup();
-    kde.sync();
+    // 1. Write clean ~/.config/kdeglobals WITHOUT Qt's broken [%General] section
+    writeCleanKdeGlobals(configDir + QStringLiteral("/kdeglobals"), m_isDark, m_reducedMotion);
 
-    QString kwinrcPath = configDir + "/kwinrc";
+    // 2. Sync GTK 3 & GTK 4 settings.ini + gtk.css (MacTahoe theme + macOS traffic lights + Bibata cursor)
+    const bool hasMacTahoe = QDir(QStringLiteral("/usr/share/themes/MacTahoe-Dark")).exists();
+    const QString gtkTheme = hasMacTahoe
+        ? (m_isDark ? QStringLiteral("MacTahoe-Dark") : QStringLiteral("MacTahoe-Light"))
+        : (m_isDark ? QStringLiteral("Adwaita-dark") : QStringLiteral("Adwaita"));
+    const QString iconTheme = m_isDark ? QStringLiteral("MacTahoe-dark") : QStringLiteral("MacTahoe-light");
+    const QString gtkIni = QStringLiteral(
+        "[Settings]\n"
+        "gtk-application-prefer-dark-theme=%1\n"
+        "gtk-theme-name=%2\n"
+        "gtk-icon-theme-name=%3\n"
+        "gtk-font-name=Inter 10\n"
+        "gtk-cursor-theme-name=Bibata-Modern-Classic\n"
+        "gtk-cursor-theme-size=24\n"
+        "gtk-decoration-layout=close,minimize,maximize:\n"
+        "gtk-enable-animations=%4\n"
+        "gtk-overlay-scrolling=1\n"
+    ).arg(m_isDark ? QStringLiteral("1") : QStringLiteral("0"),
+          gtkTheme,
+          iconTheme,
+          m_reducedMotion ? QStringLiteral("0") : QStringLiteral("1"));
+
+    for (const QString &ver : {QStringLiteral("gtk-3.0"), QStringLiteral("gtk-4.0")}) {
+        const QString dir = configDir + QLatin1Char('/') + ver;
+        QDir().mkpath(dir);
+        QFile f(dir + QStringLiteral("/settings.ini"));
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+            f.write(gtkIni.toUtf8());
+        }
+        const QString sysCss = QStringLiteral("/etc/") + ver + QStringLiteral("/gtk.css");
+        const QString userCss = dir + QStringLiteral("/gtk.css");
+        if (QFile::exists(sysCss)) {
+            QFile uf(userCss);
+            if (uf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                uf.write(QStringLiteral("@import url(\"file://%1\");\n").arg(sysCss).toUtf8());
+            }
+        }
+    }
+
+    // 3. Sync gsettings for XDG Desktop Portal / Firefox / GTK4 live theme switching
+    const QString colorScheme = m_isDark ? QStringLiteral("prefer-dark") : QStringLiteral("prefer-light");
+    QProcess::startDetached(QStringLiteral("gsettings"), {QStringLiteral("set"), QStringLiteral("org.gnome.desktop.interface"), QStringLiteral("color-scheme"), colorScheme});
+    QProcess::startDetached(QStringLiteral("gsettings"), {QStringLiteral("set"), QStringLiteral("org.gnome.desktop.interface"), QStringLiteral("gtk-theme"), gtkTheme});
+    QProcess::startDetached(QStringLiteral("gsettings"), {QStringLiteral("set"), QStringLiteral("org.gnome.desktop.interface"), QStringLiteral("icon-theme"), iconTheme});
+    QProcess::startDetached(QStringLiteral("gsettings"), {QStringLiteral("set"), QStringLiteral("org.gnome.desktop.interface"), QStringLiteral("cursor-theme"), QStringLiteral("Bibata-Modern-Classic")});
+    QProcess::startDetached(QStringLiteral("gsettings"), {QStringLiteral("set"), QStringLiteral("org.gnome.desktop.wm.preferences"), QStringLiteral("button-layout"), QStringLiteral("close,minimize,maximize:")});
+
+    // 4. Sync KWin motion settings
+    const QString kwinrcPath = configDir + QStringLiteral("/kwinrc");
     QSettings kwin(kwinrcPath, QSettings::IniFormat);
     kwin.beginGroup("Windows");
     kwin.setValue("AnimationSpeed", m_reducedMotion ? 0 : 3);
@@ -1618,6 +2139,33 @@ void ShellState::syncPortalAppearance()
     kwin.setValue("ReduceMotion", m_reducedMotion);
     kwin.endGroup();
     kwin.sync();
+
+    // 5. Notify KDE/Qt6 apps (System Monitor, Discover, Dolphin) + KWin immediately via D-Bus
+    QDBusMessage paletteSig = QDBusMessage::createSignal(
+        QStringLiteral("/KGlobalSettings"),
+        QStringLiteral("org.kde.KGlobalSettings"),
+        QStringLiteral("notifyChange"));
+    paletteSig << 0 << 0; // PaletteChanged
+    QDBusConnection::sessionBus().send(paletteSig);
+
+    QDBusMessage iconSig = QDBusMessage::createSignal(
+        QStringLiteral("/KGlobalSettings"),
+        QStringLiteral("org.kde.KGlobalSettings"),
+        QStringLiteral("notifyChange"));
+    iconSig << 4 << 0; // IconChanged
+    QDBusConnection::sessionBus().send(iconSig);
+
+    // 6. Sync Wine AppsUseLightTheme asynchronously (never blocks shell!)
+    syncWineThemeAsync();
+}
+
+void ShellState::syncWineThemeAsync()
+{
+    const QString mode = m_isDark ? QStringLiteral("dark") : QStringLiteral("light");
+    const QString wineDir = QDir::homePath() + QStringLiteral("/.local/share/conjunction/wine/default");
+    if (QDir(wineDir).exists()) {
+        QProcess::startDetached(QStringLiteral("conj-open"), {QStringLiteral("--sync-theme"), mode});
+    }
 }
 
 QVariantList ShellState::minimizedWindows() const { return m_minimizedWindows; }
@@ -1813,6 +2361,13 @@ void ShellState::setNightShiftEnabled(bool enabled)
 {
     if (m_nightShiftEnabled != enabled) {
         m_nightShiftEnabled = enabled;
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.kde.KWin.NightLight"),
+            QStringLiteral("/org/kde/KWin/NightLight"),
+            QStringLiteral("org.kde.KWin.NightLight"),
+            QStringLiteral("preview"));
+        msg << static_cast<uint>(enabled ? 3800 : 6500);
+        QDBusConnection::sessionBus().asyncCall(msg);
         Q_EMIT nightShiftChanged();
     }
 }
@@ -2003,4 +2558,502 @@ void ShellState::simulateMountedVolume(const QString &name, const QString &mount
     v["device"] = QStringLiteral("/dev/loop0");
     m_mountedVolumes.append(v);
     Q_EMIT mountedVolumesChanged();
+}
+
+// ==================== Trash, Compositor Glass & Motion Bridges ====================
+
+bool ShellState::trashFull() const { return m_trashFull; }
+
+void ShellState::refreshTrashState()
+{
+    const QString trashFiles = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                               + QStringLiteral("/Trash/files");
+    QDir d(trashFiles);
+    const bool full = d.exists() && !d.entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
+    if (m_trashFull != full) {
+        m_trashFull = full;
+        Q_EMIT trashFullChanged();
+    }
+}
+
+void ShellState::openTrash()
+{
+    const QString trashFiles = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                               + QStringLiteral("/Trash/files");
+    QDir().mkpath(trashFiles);
+    QProcess::startDetached(QStringLiteral("conjunction-files"), {trashFiles});
+}
+
+void ShellState::emptyTrash()
+{
+    const QString trashBase = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                              + QStringLiteral("/Trash");
+    for (const QString &sub : {QStringLiteral("files"), QStringLiteral("info")}) {
+        QDir d(trashBase + QLatin1Char('/') + sub);
+        if (!d.exists()) continue;
+        for (const QFileInfo &fi : d.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot)) {
+            if (fi.isDir() && !fi.isSymLink()) {
+                QDir(fi.absoluteFilePath()).removeRecursively();
+            } else {
+                QFile::remove(fi.absoluteFilePath());
+            }
+        }
+    }
+    refreshTrashState();
+}
+
+void ShellState::setLayerKeyboardExclusive(QObject *windowObj, bool exclusive)
+{
+#ifdef HAVE_LAYERSHELLQT
+    auto *w = qobject_cast<QWindow *>(windowObj);
+    if (!w || !m_layerShellMode) return;
+    auto *ls = LayerShellQt::Window::get(w);
+    if (!ls) return;
+    ls->setKeyboardInteractivity(exclusive
+        ? LayerShellQt::Window::KeyboardInteractivityExclusive
+        : LayerShellQt::Window::KeyboardInteractivityOnDemand);
+#else
+    Q_UNUSED(windowObj)
+    Q_UNUSED(exclusive)
+#endif
+}
+
+void ShellState::registerGlassRegion(const QString &windowTag, const QString &regionId,
+                                     double x, double y, double w, double h,
+                                     double radius, bool isClear, int cornerMode,
+                                     const QString &tint)
+{
+    if (windowTag.isEmpty() || regionId.isEmpty()) return;
+    if (w < 2.0 || h < 2.0) {
+        unregisterGlassRegion(windowTag, regionId);
+        return;
+    }
+    ShellGlassRect r;
+    r.x = x;
+    r.y = y;
+    r.w = w;
+    r.h = h;
+    r.radius = radius;
+    r.isClear = isClear;
+    r.cornerMode = cornerMode;
+    r.tint = tint;
+    m_glassRegions[windowTag][regionId] = r;
+    m_dirtyGlassTags.insert(windowTag);
+    if (!m_glassFlushTimer->isActive()) {
+        m_glassFlushTimer->start();
+    }
+}
+
+void ShellState::unregisterGlassRegion(const QString &windowTag, const QString &regionId)
+{
+    if (!m_glassRegions.contains(windowTag)) return;
+    if (m_glassRegions[windowTag].remove(regionId) > 0) {
+        m_dirtyGlassTags.insert(windowTag);
+        if (!m_glassFlushTimer->isActive()) {
+            m_glassFlushTimer->start();
+        }
+    }
+}
+
+void ShellState::clearGlassRegions(const QString &windowTag)
+{
+    m_glassRegions.remove(windowTag);
+    m_dirtyGlassTags.remove(windowTag);
+    if (!m_layerShellMode) return;
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.KWin"),
+        QStringLiteral("/org/conjunction/KWin/LiquidGlass"),
+        QStringLiteral("org.conjunction.KWin.LiquidGlass"),
+        QStringLiteral("ClearRegions"));
+    msg << windowTag;
+    QDBusConnection::sessionBus().asyncCall(msg);
+}
+
+void ShellState::flushGlassRegions()
+{
+    if (!m_layerShellMode || m_dirtyGlassTags.isEmpty()) {
+        m_dirtyGlassTags.clear();
+        return;
+    }
+    const QSet<QString> tags = m_dirtyGlassTags;
+    m_dirtyGlassTags.clear();
+
+    for (const QString &tag : tags) {
+        const auto regions = m_glassRegions.value(tag);
+        if (regions.isEmpty()) {
+            QDBusMessage msg = QDBusMessage::createMethodCall(
+                QStringLiteral("org.kde.KWin"),
+                QStringLiteral("/org/conjunction/KWin/LiquidGlass"),
+                QStringLiteral("org.conjunction.KWin.LiquidGlass"),
+                QStringLiteral("ClearRegions"));
+            msg << tag;
+            QDBusConnection::sessionBus().asyncCall(msg);
+            continue;
+        }
+        QJsonArray arr;
+        for (auto it = regions.constBegin(); it != regions.constEnd(); ++it) {
+            const ShellGlassRect &r = it.value();
+            QJsonObject o;
+            o["x"] = r.x;
+            o["y"] = r.y;
+            o["w"] = r.w;
+            o["h"] = r.h;
+            o["radius"] = r.radius;
+            o["clear"] = r.isClear;
+            o["isClear"] = r.isClear;
+            o["cornerMode"] = r.cornerMode;
+            if (!r.tint.isEmpty()) o["tint"] = r.tint;
+            arr.append(o);
+        }
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.kde.KWin"),
+            QStringLiteral("/org/conjunction/KWin/LiquidGlass"),
+            QStringLiteral("org.conjunction.KWin.LiquidGlass"),
+            QStringLiteral("SetRegions"));
+        msg << tag << QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+        QDBusConnection::sessionBus().asyncCall(msg);
+    }
+}
+
+void ShellState::reportWindowDockRect(const QString &windowId, double x, double y, double w, double h)
+{
+    if (!m_layerShellMode || windowId.isEmpty() || w <= 0 || h <= 0) return;
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.KWin"),
+        QStringLiteral("/org/conjunction/KWin/Motion"),
+        QStringLiteral("org.conjunction.KWin.Motion"),
+        QStringLiteral("SetWindowDockRect"));
+    msg << windowId << x << y << w << h;
+    QDBusConnection::sessionBus().asyncCall(msg);
+}
+
+// ==================== Force Quit, About App & Screenshots ====================
+
+bool ShellState::forceQuitVisible() const { return m_forceQuitVisible; }
+void ShellState::setForceQuitVisible(bool visible)
+{
+    if (m_forceQuitVisible != visible) {
+        m_forceQuitVisible = visible;
+        if (visible) {
+            setSpotlightVisible(false);
+            setControlCenterVisible(false);
+            setNotificationCenterVisible(false);
+            setAppLauncherVisible(false);
+            QVariantList procs;
+            QSet<int> seenPids;
+            for (const auto &w : m_winMgr->windows()) {
+                if (w.pid <= 0 || seenPids.contains(w.pid)) continue;
+                seenPids.insert(w.pid);
+                RegisteredAppInfo app = resolveApp(w);
+                QVariantMap row;
+                row["pid"] = w.pid;
+                row["appId"] = app.id;
+                row["name"] = app.name;
+                row["title"] = w.title;
+                row["icon"] = app.icon;
+                procs.append(row);
+            }
+            m_runningProcesses = procs;
+        }
+        Q_EMIT forceQuitChanged();
+    }
+}
+QVariantList ShellState::runningProcesses() const { return m_runningProcesses; }
+void ShellState::toggleForceQuit() { setForceQuitVisible(!m_forceQuitVisible); }
+
+void ShellState::forceQuitApp(int pid)
+{
+    if (pid <= 1) return;
+#ifdef Q_OS_UNIX
+    ::kill(static_cast<pid_t>(pid), SIGTERM);
+    QTimer::singleShot(350, this, [pid]() {
+        if (::kill(static_cast<pid_t>(pid), 0) == 0) {
+            ::kill(static_cast<pid_t>(pid), SIGKILL);
+        }
+    });
+#endif
+    QVariantList updated;
+    for (const auto &v : m_runningProcesses) {
+        if (v.toMap().value("pid").toInt() != pid) {
+            updated.append(v);
+        }
+    }
+    m_runningProcesses = updated;
+    Q_EMIT forceQuitChanged();
+}
+
+bool ShellState::aboutAppVisible() const { return m_aboutAppVisible; }
+void ShellState::setAboutAppVisible(bool visible)
+{
+    if (m_aboutAppVisible != visible) {
+        m_aboutAppVisible = visible;
+        Q_EMIT aboutAppChanged();
+    }
+}
+QVariantMap ShellState::aboutAppInfo() const { return m_aboutAppInfo; }
+
+void ShellState::captureScreenshot(const QString &mode)
+{
+    const QString outDir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)
+                           + QStringLiteral("/Screenshots");
+    QDir().mkpath(outDir);
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd-hhmmss"));
+    const QString outFile = outDir + QStringLiteral("/Screenshot-%1.png").arg(stamp);
+    QStringList args = {QStringLiteral("-b"), QStringLiteral("-n"), QStringLiteral("-o"), outFile};
+    if (mode == QLatin1String("region") || mode == QLatin1String("area")) {
+        args.prepend(QStringLiteral("-r"));
+    } else if (mode == QLatin1String("window")) {
+        args.prepend(QStringLiteral("-a"));
+    } else {
+        args.prepend(QStringLiteral("-f"));
+    }
+    QProcess::startDetached(QStringLiteral("spectacle"), args);
+}
+
+// ==================== Hardware & MPRIS2 Live Polling ====================
+
+void ShellState::mediaPlayPause()
+{
+    if (m_mprisService.isEmpty()) return;
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        m_mprisService, QStringLiteral("/org/mpris/MediaPlayer2"),
+        QStringLiteral("org.mpris.MediaPlayer2.Player"), QStringLiteral("PlayPause"));
+    QDBusConnection::sessionBus().asyncCall(msg);
+    QTimer::singleShot(150, this, &ShellState::pollMprisMedia);
+}
+
+void ShellState::mediaNext()
+{
+    if (m_mprisService.isEmpty()) return;
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        m_mprisService, QStringLiteral("/org/mpris/MediaPlayer2"),
+        QStringLiteral("org.mpris.MediaPlayer2.Player"), QStringLiteral("Next"));
+    QDBusConnection::sessionBus().asyncCall(msg);
+    QTimer::singleShot(150, this, &ShellState::pollMprisMedia);
+}
+
+void ShellState::mediaPrevious()
+{
+    if (m_mprisService.isEmpty()) return;
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        m_mprisService, QStringLiteral("/org/mpris/MediaPlayer2"),
+        QStringLiteral("org.mpris.MediaPlayer2.Player"), QStringLiteral("Previous"));
+    QDBusConnection::sessionBus().asyncCall(msg);
+    QTimer::singleShot(150, this, &ShellState::pollMprisMedia);
+}
+
+void ShellState::pollMprisMedia()
+{
+    QDBusConnectionInterface *iface = QDBusConnection::sessionBus().interface();
+    if (!iface) return;
+    const QStringList services = iface->registeredServiceNames().value();
+    QString found;
+    for (const QString &s : services) {
+        if (s.startsWith(QLatin1String("org.mpris.MediaPlayer2."))) {
+            found = s;
+            break;
+        }
+    }
+    if (found.isEmpty()) {
+        if (m_mediaAvailable) {
+            m_mediaAvailable = false;
+            m_mediaPlaying = false;
+            m_mediaTitle.clear();
+            m_mediaArtist.clear();
+            m_mprisService.clear();
+            Q_EMIT mediaChanged();
+        }
+        return;
+    }
+    m_mprisService = found;
+    QDBusInterface props(found, QStringLiteral("/org/mpris/MediaPlayer2"),
+                         QStringLiteral("org.freedesktop.DBus.Properties"),
+                         QDBusConnection::sessionBus());
+    QDBusReply<QDBusVariant> statusReply = props.call(
+        QStringLiteral("Get"), QStringLiteral("org.mpris.MediaPlayer2.Player"), QStringLiteral("PlaybackStatus"));
+    const bool playing = statusReply.isValid()
+                         && statusReply.value().variant().toString().compare(QLatin1String("Playing"), Qt::CaseInsensitive) == 0;
+
+    QDBusReply<QDBusVariant> metaReply = props.call(
+        QStringLiteral("Get"), QStringLiteral("org.mpris.MediaPlayer2.Player"), QStringLiteral("Metadata"));
+    QString title;
+    QString artist;
+    if (metaReply.isValid()) {
+        const QVariant v = metaReply.value().variant();
+        QVariantMap map;
+        if (v.canConvert<QDBusArgument>()) {
+            const QDBusArgument arg = v.value<QDBusArgument>();
+            arg >> map;
+        } else {
+            map = v.toMap();
+        }
+        title = map.value(QStringLiteral("xesam:title")).toString();
+        const QStringList artists = map.value(QStringLiteral("xesam:artist")).toStringList();
+        artist = artists.isEmpty() ? map.value(QStringLiteral("xesam:artist")).toString() : artists.join(QStringLiteral(", "));
+    }
+    if (title.isEmpty()) {
+        title = found.mid(QStringLiteral("org.mpris.MediaPlayer2.").size());
+    }
+    if (!m_mediaAvailable || m_mediaPlaying != playing || m_mediaTitle != title || m_mediaArtist != artist) {
+        m_mediaAvailable = true;
+        m_mediaPlaying = playing;
+        m_mediaTitle = title;
+        m_mediaArtist = artist;
+        Q_EMIT mediaChanged();
+    }
+}
+
+void ShellState::pollBattery()
+{
+    QDir psDir(QStringLiteral("/sys/class/power_supply"));
+    bool found = false;
+    int pct = 100;
+    bool charging = false;
+    if (psDir.exists()) {
+        for (const QString &name : psDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            QFile typeF(psDir.filePath(name + QStringLiteral("/type")));
+            if (typeF.open(QIODevice::ReadOnly) && typeF.readAll().trimmed() == "Battery") {
+                found = true;
+                QFile capF(psDir.filePath(name + QStringLiteral("/capacity")));
+                if (capF.open(QIODevice::ReadOnly)) pct = qBound(0, capF.readAll().trimmed().toInt(), 100);
+                QFile stF(psDir.filePath(name + QStringLiteral("/status")));
+                if (stF.open(QIODevice::ReadOnly)) {
+                    const QString st = QString::fromUtf8(stF.readAll()).trimmed();
+                    charging = (st == QLatin1String("Charging") || st == QLatin1String("Full"));
+                }
+                break;
+            }
+        }
+    }
+    if (m_hasBattery != found || m_batteryPercent != pct || m_batteryCharging != charging) {
+        m_hasBattery = found;
+        m_batteryPercent = pct;
+        m_batteryCharging = charging;
+        Q_EMIT batteryChanged();
+    }
+}
+
+void ShellState::pollBacklight()
+{
+    QDir blDir(QStringLiteral("/sys/class/backlight"));
+    bool avail = false;
+    int pct = 100;
+    QString foundDir;
+    if (blDir.exists()) {
+        const QStringList entries = blDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        if (!entries.isEmpty()) {
+            foundDir = blDir.filePath(entries.first());
+            QFile curF(foundDir + QStringLiteral("/brightness"));
+            QFile maxF(foundDir + QStringLiteral("/max_brightness"));
+            if (curF.open(QIODevice::ReadOnly) && maxF.open(QIODevice::ReadOnly)) {
+                const int cur = curF.readAll().trimmed().toInt();
+                const int mx = maxF.readAll().trimmed().toInt();
+                if (mx > 0) {
+                    avail = true;
+                    pct = qBound(5, (cur * 100) / mx, 100);
+                }
+            }
+        }
+    }
+    if (m_brightnessAvailable != avail || m_brightness != pct || m_backlightDir != foundDir) {
+        m_brightnessAvailable = avail;
+        m_brightness = pct;
+        m_backlightDir = foundDir;
+        Q_EMIT brightnessChanged();
+    }
+}
+
+void ShellState::refreshHardwareState()
+{
+    refreshTrashState();
+    pollBattery();
+    pollBacklight();
+    pollMprisMedia();
+
+    // Real PipeWire volume via wpctl (non-blocking fast query)
+    auto *volProc = new QProcess(this);
+    connect(volProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, volProc](int code, QProcess::ExitStatus) {
+                if (code == 0) {
+                    const QString out = QString::fromUtf8(volProc->readAllStandardOutput()).trimmed();
+                    // Example: "Volume: 0.75" or "Volume: 0.75 [MUTED]"
+                    QRegularExpression rx(QStringLiteral("Volume:\\s*([0-9]+\\.?[0-9]*)"));
+                    auto m = rx.match(out);
+                    if (m.hasMatch()) {
+                        int v = qBound(0, static_cast<int>(std::lround(m.captured(1).toDouble() * 100.0)), 100);
+                        bool muted = out.contains(QLatin1String("MUTED"), Qt::CaseInsensitive);
+                        if (m_volume != v || m_muted != muted) {
+                            m_volume = v;
+                            m_muted = muted;
+                            Q_EMIT volumeChanged();
+                        }
+                    }
+                }
+                volProc->deleteLater();
+            });
+    volProc->start(QStringLiteral("wpctl"), {QStringLiteral("get-volume"), QStringLiteral("@DEFAULT_AUDIO_SINK@")});
+
+    // Real NetworkManager device state via nmcli
+    auto *nmProc = new QProcess(this);
+    connect(nmProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, nmProc](int code, QProcess::ExitStatus) {
+                if (code == 0) {
+                    const QStringList lines = QString::fromUtf8(nmProc->readAllStandardOutput())
+                                                  .split('\n', Qt::SkipEmptyParts);
+                    bool hasWifi = false;
+                    bool wifiConnected = false;
+                    bool ethConnected = false;
+                    QString ssid;
+                    QString ethName;
+                    for (const QString &ln : lines) {
+                        const QStringList cols = ln.split(':');
+                        if (cols.size() < 4) continue;
+                        const QString type = cols[1];
+                        const QString state = cols[2];
+                        const QString conn = cols[3];
+                        if (type == QLatin1String("wifi")) {
+                            hasWifi = true;
+                            if (state == QLatin1String("connected")) {
+                                wifiConnected = true;
+                                ssid = conn;
+                            }
+                        } else if (type == QLatin1String("ethernet") && state == QLatin1String("connected")) {
+                            ethConnected = true;
+                            ethName = conn;
+                        }
+                    }
+                    QString netType = QStringLiteral("offline");
+                    QString netLabel = QStringLiteral("Offline");
+                    if (wifiConnected) {
+                        netType = QStringLiteral("wifi");
+                        netLabel = ssid.isEmpty() ? QStringLiteral("Wi-Fi") : ssid;
+                    } else if (ethConnected) {
+                        netType = QStringLiteral("ethernet");
+                        netLabel = QStringLiteral("Ethernet");
+                    } else if (hasWifi) {
+                        netType = QStringLiteral("wifi");
+                        netLabel = QStringLiteral("Not Connected");
+                    }
+                    if (m_wifiAvailable != hasWifi || m_wifiSsid != ssid
+                        || m_networkType != netType || m_networkLabel != netLabel) {
+                        m_wifiAvailable = hasWifi;
+                        m_wifiSsid = ssid;
+                        m_networkType = netType;
+                        m_networkLabel = netLabel;
+                        Q_EMIT wifiChanged();
+                    }
+                }
+                nmProc->deleteLater();
+            });
+    nmProc->start(QStringLiteral("nmcli"), {QStringLiteral("-t"), QStringLiteral("-f"),
+                                            QStringLiteral("DEVICE,TYPE,STATE,CONNECTION"), QStringLiteral("device")});
+
+    // Real Bluetooth adapter check via sysfs
+    QDir btDir(QStringLiteral("/sys/class/bluetooth"));
+    const bool btAvail = btDir.exists() && !btDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty();
+    if (m_bluetoothAvailable != btAvail) {
+        m_bluetoothAvailable = btAvail;
+        if (!btAvail) m_bluetoothEnabled = false;
+        Q_EMIT bluetoothChanged();
+    }
 }

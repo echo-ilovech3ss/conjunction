@@ -31,8 +31,26 @@ QtObject {
         || ShellState.appLauncherVisible
         || ShellState.appSwitcherVisible
         || ShellState.quickNoteVisible
+        || ShellState.forceQuitVisible
+        || ShellState.aboutAppVisible
         || ShellState.overviewActive
         || ShellState.activeBanners.length > 0
+
+    readonly property bool overlayNeedsExclusiveKeys: ShellState.spotlightVisible
+        || ShellState.appSwitcherVisible
+        || ShellState.forceQuitVisible
+        || ShellState.appLauncherVisible
+
+    onAnyLayerOverlayActiveChanged: {
+        if (!anyLayerOverlayActive && ShellState.layerShellMode) {
+            ShellState.clearGlassRegions("overlay");
+        }
+    }
+    onOverlayNeedsExclusiveKeysChanged: {
+        if (ShellState.layerShellMode) {
+            ShellState.setLayerKeyboardExclusive(lsOverlayWindow, overlayNeedsExclusiveKeys);
+        }
+    }
 
     property list<QtObject> shellObjects: [
     Connections {
@@ -154,6 +172,20 @@ QtObject {
             z: 76
         }
 
+        ForceQuitOverlay {
+            visible: ShellState.forceQuitVisible
+            anchors.centerIn: parent
+            backdropItem: wallpaperBackdrop
+            z: 86
+        }
+
+        AboutAppOverlay {
+            visible: ShellState.aboutAppVisible
+            anchors.centerIn: parent
+            backdropItem: wallpaperBackdrop
+            z: 87
+        }
+
         OverviewOverlay {
             visible: ShellState.overviewActive
             anchors.fill: parent
@@ -169,6 +201,7 @@ QtObject {
     // menu bar and dock as floating windows in the middle of the screen).
     Window {
         id: lsBackgroundWindow
+        title: "conjunction-background"
         visible: false
         width: Screen.width
         height: Screen.height
@@ -187,17 +220,18 @@ QtObject {
 
     Window {
         id: lsTopBarWindow
+        title: "conjunction-topbar"
         visible: false
         width: Screen.width
-        // Menus (system menu, File/Edit/View...) drop down below the bar, so the bar's
+        // Menus (system menu, app menu, File/Edit/View...) drop down below the bar, so the bar's
         // surface grows to full height while one is open; otherwise they are clipped to
         // the 28 pt strip and nothing appears. The exclusive zone stays at bar height.
-        height: lsTopBar.openMenuIndex >= -1 ? Screen.height : (ShellState.notchBar ? 39 : 28)
+        height: lsTopBar.openMenuIndex >= -2 ? Screen.height : (ShellState.notchBar ? 39 : 28)
         color: "transparent"
         flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
         Component.onCompleted: {
             if (ShellState.layerShellMode) ShellState.bindLayerShell(lsTopBarWindow, "topbar", ShellState.notchBar ? 39 : 28)
-            visible = Qt.binding(function() { return ShellState.layerShellMode })
+            visible = Qt.binding(function() { return ShellState.layerShellMode && !ShellState.isFullscreen })
         }
 
         Item {
@@ -209,7 +243,7 @@ QtObject {
             // Click anywhere outside an open menu closes it (macOS behaviour).
             MouseArea {
                 anchors.fill: parent
-                enabled: lsTopBar.openMenuIndex >= -1
+                enabled: lsTopBar.openMenuIndex >= -2
                 onClicked: lsTopBar.closeMenus()
             }
 
@@ -224,14 +258,15 @@ QtObject {
 
     Window {
         id: lsDockWindow
+        title: "conjunction-dock"
         visible: false
         width: Math.max(480, lsDock.width)
-        height: lsDock.height
+        height: lsDock.contextMenuOpen ? Math.max(lsDock.height, 320) : lsDock.height
         color: "transparent"
         flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
         Component.onCompleted: {
             if (ShellState.layerShellMode) ShellState.bindLayerShell(lsDockWindow, "dock", 0)
-            visible = Qt.binding(function() { return ShellState.layerShellMode })
+            visible = Qt.binding(function() { return ShellState.layerShellMode && !ShellState.isFullscreen })
         }
 
         Item {
@@ -239,12 +274,24 @@ QtObject {
             height: lsDockWindow.height
             LayoutMirroring.enabled: Appearance.isRTL
             LayoutMirroring.childrenInherit: true
-            Dock { id: lsDock; anchors.centerIn: parent }
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: lsDock.contextMenuOpen
+                onClicked: lsDock.closeContextMenu()
+            }
+
+            Dock {
+                id: lsDock
+                anchors.bottom: parent.bottom
+                anchors.horizontalCenter: parent.horizontalCenter
+            }
         }
     },
 
     Window {
         id: lsOverlayWindow
+        title: "conjunction-overlay"
         visible: false
         width: Screen.width
         height: Screen.height
@@ -269,6 +316,8 @@ QtObject {
                     ShellState.notificationCenterVisible = false;
                     ShellState.spotlightVisible = false;
                     ShellState.appLauncherVisible = false;
+                    ShellState.forceQuitVisible = false;
+                    ShellState.aboutAppVisible = false;
                 }
             }
 
@@ -296,6 +345,8 @@ QtObject {
                     && !ShellState.quickNoteVisible
                     && !ShellState.appLauncherVisible
                     && !ShellState.spotlightVisible
+                    && !ShellState.forceQuitVisible
+                    && !ShellState.aboutAppVisible
                 anchors.top: parent.top
                 anchors.topMargin: (ShellState.notchBar ? 39 : 28) + 12
                 anchors.right: parent.right
@@ -326,6 +377,16 @@ QtObject {
                 anchors.rightMargin: 24
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 112
+            }
+
+            ForceQuitOverlay {
+                visible: ShellState.forceQuitVisible
+                anchors.centerIn: parent
+            }
+
+            AboutAppOverlay {
+                visible: ShellState.aboutAppVisible
+                anchors.centerIn: parent
             }
 
             OverviewOverlay {

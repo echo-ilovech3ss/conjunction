@@ -7,6 +7,8 @@
 #include <QTimer>
 #include <QDateTime>
 #include <QDBusVariant>
+#include <QHash>
+#include <QMap>
 #include "window_manager.h"
 #include "menu_registrar.h"
 
@@ -19,9 +21,22 @@ struct RegisteredAppInfo {
     QString executablePath;
     QString packageName;
     QString flatpakId;
+    QString wmClass;
     QString category = "Utilities";
     QString bundlePath;
     bool isBundle = false;
+    bool isWindows = false;
+};
+
+struct ShellGlassRect {
+    double x = 0;
+    double y = 0;
+    double w = 0;
+    double h = 0;
+    double radius = 16;
+    bool isClear = false;
+    int cornerMode = 0;
+    QString tint;
 };
 
 class ShellState : public QObject {
@@ -41,6 +56,7 @@ class ShellState : public QObject {
     Q_PROPERTY(bool isDark READ isDark WRITE setIsDark NOTIFY themeChanged)
     Q_PROPERTY(QString accentColor READ accentColor WRITE setAccentColor NOTIFY accentColorChanged)
     Q_PROPERTY(bool notchBar READ notchBar WRITE setNotchBar NOTIFY notchBarChanged)
+    Q_PROPERTY(bool trashFull READ trashFull NOTIFY trashFullChanged)
 
     // Search / Quick Search + Quick Look
     Q_PROPERTY(bool spotlightVisible READ spotlightVisible WRITE setSpotlightVisible NOTIFY spotlightVisibleChanged)
@@ -52,20 +68,37 @@ class ShellState : public QObject {
     Q_PROPERTY(QString quickLookBody READ quickLookBody NOTIFY quickLookChanged)
     Q_PROPERTY(QString quickLookIcon READ quickLookIcon NOTIFY quickLookChanged)
 
-    // Overlays (App Launcher, App Switcher HUD, Quick Note)
+    // Overlays (App Launcher, App Switcher HUD, Quick Note, Force Quit, About App)
     Q_PROPERTY(bool appLauncherVisible READ appLauncherVisible WRITE setAppLauncherVisible NOTIFY appLauncherVisibleChanged)
     Q_PROPERTY(bool quickNoteVisible READ quickNoteVisible WRITE setQuickNoteVisible NOTIFY quickNoteVisibleChanged)
     Q_PROPERTY(QString quickNoteText READ quickNoteText WRITE setQuickNoteText NOTIFY quickNoteTextChanged)
     Q_PROPERTY(bool appSwitcherVisible READ appSwitcherVisible WRITE setAppSwitcherVisible NOTIFY appSwitcherChanged)
     Q_PROPERTY(int appSwitcherIndex READ appSwitcherIndex WRITE setAppSwitcherIndex NOTIFY appSwitcherChanged)
+    Q_PROPERTY(bool forceQuitVisible READ forceQuitVisible WRITE setForceQuitVisible NOTIFY forceQuitChanged)
+    Q_PROPERTY(QVariantList runningProcesses READ runningProcesses NOTIFY forceQuitChanged)
+    Q_PROPERTY(bool aboutAppVisible READ aboutAppVisible WRITE setAboutAppVisible NOTIFY aboutAppChanged)
+    Q_PROPERTY(QVariantMap aboutAppInfo READ aboutAppInfo NOTIFY aboutAppChanged)
 
-    // Control Center
+    // Control Center & Hardware Status
     Q_PROPERTY(bool controlCenterVisible READ controlCenterVisible WRITE setControlCenterVisible NOTIFY controlCenterVisibleChanged)
     Q_PROPERTY(int volume READ volume WRITE setVolume NOTIFY volumeChanged)
+    Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY volumeChanged)
     Q_PROPERTY(int brightness READ brightness WRITE setBrightness NOTIFY brightnessChanged)
+    Q_PROPERTY(bool brightnessAvailable READ brightnessAvailable NOTIFY brightnessChanged)
     Q_PROPERTY(bool wifiEnabled READ wifiEnabled WRITE setWifiEnabled NOTIFY wifiChanged)
+    Q_PROPERTY(bool wifiAvailable READ wifiAvailable NOTIFY wifiChanged)
     Q_PROPERTY(QString wifiSsid READ wifiSsid NOTIFY wifiChanged)
+    Q_PROPERTY(QString networkType READ networkType NOTIFY wifiChanged)
+    Q_PROPERTY(QString networkLabel READ networkLabel NOTIFY wifiChanged)
     Q_PROPERTY(bool bluetoothEnabled READ bluetoothEnabled WRITE setBluetoothEnabled NOTIFY bluetoothChanged)
+    Q_PROPERTY(bool bluetoothAvailable READ bluetoothAvailable NOTIFY bluetoothChanged)
+    Q_PROPERTY(bool hasBattery READ hasBattery NOTIFY batteryChanged)
+    Q_PROPERTY(int batteryPercent READ batteryPercent NOTIFY batteryChanged)
+    Q_PROPERTY(bool batteryCharging READ batteryCharging NOTIFY batteryChanged)
+    Q_PROPERTY(bool mediaAvailable READ mediaAvailable NOTIFY mediaChanged)
+    Q_PROPERTY(bool mediaPlaying READ mediaPlaying NOTIFY mediaChanged)
+    Q_PROPERTY(QString mediaTitle READ mediaTitle NOTIFY mediaChanged)
+    Q_PROPERTY(QString mediaArtist READ mediaArtist NOTIFY mediaChanged)
     Q_PROPERTY(bool doNotDisturb READ doNotDisturb WRITE setDoNotDisturb NOTIFY doNotDisturbChanged)
     Q_PROPERTY(bool nearbyShareEnabled READ nearbyShareEnabled WRITE setNearbyShareEnabled NOTIFY nearbyShareChanged)
     Q_PROPERTY(bool stageManagerEnabled READ stageManagerEnabled WRITE setStageManagerEnabled NOTIFY stageManagerChanged)
@@ -112,6 +145,7 @@ public:
     void setAccentColor(const QString &accent);
     bool notchBar() const;
     void setNotchBar(bool notch);
+    bool trashFull() const;
 
     bool spotlightVisible() const;
     void setSpotlightVisible(bool visible);
@@ -136,18 +170,38 @@ public:
     void setAppSwitcherVisible(bool visible);
     int appSwitcherIndex() const;
     void setAppSwitcherIndex(int idx);
+    bool forceQuitVisible() const;
+    void setForceQuitVisible(bool visible);
+    QVariantList runningProcesses() const;
+    bool aboutAppVisible() const;
+    void setAboutAppVisible(bool visible);
+    QVariantMap aboutAppInfo() const;
 
     bool controlCenterVisible() const;
     void setControlCenterVisible(bool visible);
     int volume() const;
     void setVolume(int vol);
+    bool muted() const;
+    void setMuted(bool m);
     int brightness() const;
     void setBrightness(int bri);
+    bool brightnessAvailable() const;
     bool wifiEnabled() const;
     void setWifiEnabled(bool enabled);
+    bool wifiAvailable() const;
     QString wifiSsid() const;
+    QString networkType() const;
+    QString networkLabel() const;
     bool bluetoothEnabled() const;
     void setBluetoothEnabled(bool enabled);
+    bool bluetoothAvailable() const;
+    bool hasBattery() const;
+    int batteryPercent() const;
+    bool batteryCharging() const;
+    bool mediaAvailable() const;
+    bool mediaPlaying() const;
+    QString mediaTitle() const;
+    QString mediaArtist() const;
     bool doNotDisturb() const;
     void setDoNotDisturb(bool dnd);
     bool nearbyShareEnabled() const;
@@ -194,6 +248,7 @@ public:
     void saveDockConfig();
     void reloadKnownApps();
     void refreshMountedVolumes();
+    void refreshTrashState();
 
 public Q_SLOTS:
     // D-Bus Scriptable Settings & Shell Methods
@@ -209,67 +264,87 @@ public Q_SLOTS:
     Q_INVOKABLE void minimizeWindow(const QString &windowId);
     Q_INVOKABLE void unminimizeWindow(const QString &windowId);
     Q_INVOKABLE void closeWindow(const QString &windowId);
+    Q_SCRIPTABLE Q_INVOKABLE void closeActiveWindow();
     Q_INVOKABLE void triggerMenuAction(int actionId);
     Q_INVOKABLE void pinApp(const QString &appId);
     Q_INVOKABLE void unpinApp(const QString &appId);
-    // Drag & drop in the dock: pins appId (if needed) at position toPinnedIndex.
     Q_INVOKABLE void moveDockItem(const QString &appId, int toPinnedIndex);
-    // Best full-colour icon-theme name for a dock/launcher entry, or "" if the theme
-    // has none (the QML then draws a coloured squircle instead).
     Q_INVOKABLE QString appIconName(const QString &appId, const QString &icon) const;
     Q_INVOKABLE void quitApp(const QString &appId);
+    Q_INVOKABLE void hideApp(const QString &appId);
     Q_INVOKABLE void ejectVolume(const QString &mountPoint);
     Q_INVOKABLE void openPath(const QString &path);
+    Q_INVOKABLE void openTrash();
+    Q_INVOKABLE void emptyTrash();
     Q_INVOKABLE void toggleTheme();
-    Q_INVOKABLE void requestSystemAction(const QString &action);
+    Q_SCRIPTABLE Q_INVOKABLE void requestSystemAction(const QString &action);
     Q_INVOKABLE void setDraggingDockItem(bool dragging, const QString &type = QString(), const QString &id = QString());
     Q_INVOKABLE void bindLayerShell(QObject *windowObj, const QString &role, int exclusiveZone = 0);
+    Q_INVOKABLE void setLayerKeyboardExclusive(QObject *windowObj, bool exclusive);
+
+    // Compositor Liquid Glass & Motion bridge helpers
+    Q_INVOKABLE void registerGlassRegion(const QString &windowTag, const QString &regionId,
+                                         double x, double y, double w, double h,
+                                         double radius, bool isClear, int cornerMode = 0,
+                                         const QString &tint = QString());
+    Q_INVOKABLE void unregisterGlassRegion(const QString &windowTag, const QString &regionId);
+    Q_INVOKABLE void clearGlassRegions(const QString &windowTag);
+    Q_INVOKABLE void reportWindowDockRect(const QString &windowId, double x, double y, double w, double h);
 
     // Search & Quick Look
-    Q_INVOKABLE void toggleSpotlight();
+    Q_SCRIPTABLE Q_INVOKABLE void toggleSpotlight();
     Q_INVOKABLE void activateSearchResult(int index);
     Q_INVOKABLE void openQuickLook(int index);
     Q_INVOKABLE void closeQuickLook();
 
-    // App Launcher, Quick Note, App Switcher
-    Q_INVOKABLE void toggleAppLauncher();
-    Q_INVOKABLE void toggleQuickNote();
+    // App Launcher, Quick Note, App Switcher, Force Quit, Screenshots
+    Q_SCRIPTABLE Q_INVOKABLE void toggleAppLauncher();
+    Q_SCRIPTABLE Q_INVOKABLE void toggleQuickNote();
     Q_SCRIPTABLE Q_INVOKABLE void triggerQuickNote();
-    Q_INVOKABLE void showAppSwitcher(bool reverse = false);
+    Q_SCRIPTABLE Q_INVOKABLE void showAppSwitcher(bool reverse = false);
     Q_INVOKABLE void commitAppSwitcher();
     Q_INVOKABLE void dismissAppSwitcher();
+    Q_SCRIPTABLE Q_INVOKABLE void toggleForceQuit();
+    Q_INVOKABLE void forceQuitApp(int pid);
+    Q_SCRIPTABLE Q_INVOKABLE void captureScreenshot(const QString &mode = QStringLiteral("fullscreen"));
 
-    // Control Center
-    Q_INVOKABLE void toggleControlCenter();
+    // Control Center & Media
+    Q_SCRIPTABLE Q_INVOKABLE void toggleControlCenter();
+    Q_INVOKABLE void toggleMute();
+    Q_INVOKABLE void adjustVolume(int delta);
     Q_INVOKABLE void toggleWifi();
     Q_INVOKABLE void toggleBluetooth();
     Q_INVOKABLE void toggleDoNotDisturb();
     Q_INVOKABLE void toggleNearbyShare();
     Q_INVOKABLE void toggleStageManager();
     Q_INVOKABLE void toggleNightShift();
+    Q_INVOKABLE void mediaPlayPause();
+    Q_INVOKABLE void mediaNext();
+    Q_INVOKABLE void mediaPrevious();
+    Q_INVOKABLE void refreshHardwareState();
 
     // App Menu standard actions
     Q_INVOKABLE void aboutCurrentApp();
-    Q_INVOKABLE void hideCurrentApp();
+    Q_SCRIPTABLE Q_INVOKABLE void hideCurrentApp();
     Q_INVOKABLE void hideOthers();
     Q_INVOKABLE void showAll();
-    Q_INVOKABLE void quitCurrentApp();
+    Q_SCRIPTABLE Q_INVOKABLE void quitCurrentApp();
 
     // Mission Control / Overview
-    Q_INVOKABLE void toggleOverview();
+    Q_SCRIPTABLE Q_INVOKABLE void toggleOverview();
 
     // Notifications
-    Q_INVOKABLE void toggleNotificationCenter();
+    Q_SCRIPTABLE Q_INVOKABLE void toggleNotificationCenter();
     Q_INVOKABLE void dismissNotification(uint id);
     Q_INVOKABLE void invokeNotificationAction(uint id, const QString &actionKey);
     Q_INVOKABLE void clearNotificationHistory();
 
     // Power & Session Management
-    Q_INVOKABLE void lockScreen();
-    Q_INVOKABLE void suspendSession();
-    Q_INVOKABLE void restartSystem();
-    Q_INVOKABLE void shutdownSystem();
-    Q_INVOKABLE void logoutSession();
+    Q_SCRIPTABLE Q_INVOKABLE void lockScreen();
+    Q_SCRIPTABLE Q_INVOKABLE void suspendSession();
+    Q_SCRIPTABLE Q_INVOKABLE void restartSystem();
+    Q_SCRIPTABLE Q_INVOKABLE void shutdownSystem();
+    Q_SCRIPTABLE Q_INVOKABLE void logoutSession();
     Q_INVOKABLE QVariantList checkInhibitors() const;
     Q_INVOKABLE bool canSuspend() const;
     Q_INVOKABLE bool canReboot() const;
@@ -283,7 +358,7 @@ public Q_SLOTS:
     Q_INVOKABLE void simulateNotification(uint id, const QString &appName, const QString &summary, const QString &body);
 
 Q_SIGNALS:
-    void SettingChanged(const QString &key, const QVariant &value);
+    void SettingChanged(const QString &key, const QDBusVariant &value);
 
     void activeAppChanged();
     void fullscreenChanged();
@@ -295,6 +370,7 @@ Q_SIGNALS:
     void themeChanged();
     void accentColorChanged();
     void notchBarChanged();
+    void trashFullChanged();
     void systemActionTriggered(const QString &action);
 
     void spotlightVisibleChanged();
@@ -306,12 +382,16 @@ Q_SIGNALS:
     void quickNoteVisibleChanged();
     void quickNoteTextChanged();
     void appSwitcherChanged();
+    void forceQuitChanged();
+    void aboutAppChanged();
 
     void controlCenterVisibleChanged();
     void volumeChanged();
     void brightnessChanged();
     void wifiChanged();
     void bluetoothChanged();
+    void batteryChanged();
+    void mediaChanged();
     void doNotDisturbChanged();
     void nearbyShareChanged();
     void stageManagerChanged();
@@ -338,6 +418,7 @@ private Q_SLOTS:
     void onActiveWindowChanged(const QString &winId);
     void onMenuUpdated(uint windowId);
     void onTimeTick();
+    void flushGlassRegions();
 
     void onNotificationAdded(uint id, const QString &json);
     void onNotificationUpdated(uint id, const QString &json);
@@ -347,25 +428,40 @@ private Q_SLOTS:
 private:
     void updateDockItems();
     void updateActiveApp();
+    QString canonicalAppId(const QString &raw) const;
     RegisteredAppInfo resolveApp(const ShellWindowEntry &win);
     void initNotificationService();
     void fetchNotifications();
     void syncPortalAppearance();
+    void syncWineThemeAsync();
     void loadQuickNote();
     void saveQuickNote();
+    void pollMprisMedia();
+    void pollBattery();
+    void pollBacklight();
+    void scanDesktopDir(const QString &dirPath, bool recursive, bool isWineDir);
 
     WindowManager *m_winMgr;
     MenuRegistrar *m_menuReg;
     QTimer *m_clockTimer;
+    QTimer *m_hwTimer;
+    QTimer *m_glassFlushTimer;
+
+    QHash<QString, QMap<QString, ShellGlassRect>> m_glassRegions;
+    QSet<QString> m_dirtyGlassTags;
+    QMap<QString, int> m_appCycleIndex;
 
     QStringList m_pinnedApps;
-    QStringList m_recentApps; // most recently used unpinned apps, newest first
+    QStringList m_recentApps;
     static constexpr int kMaxRecentApps = 3;
     QMap<QString, RegisteredAppInfo> m_knownApps;
+    QHash<QString, QString> m_appAliases;
 
-    QString m_activeAppName = "Conjunction";
-    QString m_activeAppId = "org.conjunction.shell";
+    QString m_activeAppName = "Files";
+    QString m_activeAppId = "org.conjunction.files";
     QString m_activeWindowId;
+    QString m_activeMenuService;
+    QString m_activeMenuPath;
     bool m_isFullscreen = false;
     QVariantList m_globalMenus;
     QVariantList m_dockItems;
@@ -373,9 +469,10 @@ private:
     QVariantList m_mountedVolumes;
     QVariantList m_appCatalog;
     QString m_systemTime;
-    bool m_isDark = false;
+    bool m_isDark = true;
     QString m_accentColor = "blue";
     bool m_notchBar = false;
+    bool m_trashFull = false;
 
     bool m_spotlightVisible = false;
     QString m_searchQuery;
@@ -391,13 +488,32 @@ private:
     QString m_quickNoteText;
     bool m_appSwitcherVisible = false;
     int m_appSwitcherIndex = 0;
+    bool m_forceQuitVisible = false;
+    QVariantList m_runningProcesses;
+    bool m_aboutAppVisible = false;
+    QVariantMap m_aboutAppInfo;
 
     bool m_controlCenterVisible = false;
     int m_volume = 75;
-    int m_brightness = 85;
+    bool m_muted = false;
+    int m_brightness = 100;
+    bool m_brightnessAvailable = false;
+    QString m_backlightDir;
     bool m_wifiEnabled = true;
-    QString m_wifiSsid = "Conjunction-5G";
-    bool m_bluetoothEnabled = true;
+    bool m_wifiAvailable = false;
+    QString m_wifiSsid;
+    QString m_networkType = QStringLiteral("ethernet");
+    QString m_networkLabel = QStringLiteral("Connected");
+    bool m_bluetoothEnabled = false;
+    bool m_bluetoothAvailable = false;
+    bool m_hasBattery = false;
+    int m_batteryPercent = 100;
+    bool m_batteryCharging = false;
+    bool m_mediaAvailable = false;
+    bool m_mediaPlaying = false;
+    QString m_mediaTitle;
+    QString m_mediaArtist;
+    QString m_mprisService;
     bool m_doNotDisturb = false;
     bool m_nearbyShareEnabled = true;
     bool m_stageManagerEnabled = false;

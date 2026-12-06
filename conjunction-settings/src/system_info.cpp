@@ -7,6 +7,7 @@
 #include <QRegularExpression>
 #ifdef Q_OS_UNIX
 #include <sys/utsname.h>
+#include <pwd.h>
 #include <unistd.h>
 #endif
 
@@ -79,6 +80,38 @@ void SystemInfo::probeSystem()
     } else {
         m_desktopSession = "Conjunction Desktop (KWin Wayland)";
     }
+
+    // 4. Real OS Name from /etc/os-release
+    QFile osRel("/etc/os-release");
+    if (osRel.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QTextStream in(&osRel);
+        while (!in.atEnd()) {
+            const QString ln = in.readLine().trimmed();
+            if (ln.startsWith(QLatin1String("PRETTY_NAME="))) {
+                QString val = ln.mid(12).trimmed();
+                val.remove('"');
+                if (!val.isEmpty()) m_osName = val;
+                break;
+            }
+        }
+    }
+
+    // 5. Real User Name & Display Name
+    m_userName = qEnvironmentVariable("USER");
+#ifdef Q_OS_UNIX
+    if (struct passwd *pw = getpwuid(getuid())) {
+        if (m_userName.isEmpty() && pw->pw_name) m_userName = QString::fromLocal8Bit(pw->pw_name);
+        if (pw->pw_gecos) {
+            const QString gecos = QString::fromLocal8Bit(pw->pw_gecos).split(',').value(0).trimmed();
+            if (!gecos.isEmpty()) m_userDisplayName = gecos;
+        }
+    }
+#endif
+    if (m_userName.isEmpty()) m_userName = QStringLiteral("user");
+    if (m_userDisplayName.isEmpty() || m_userDisplayName == QLatin1String("User")) {
+        m_userDisplayName = m_userName;
+        if (!m_userDisplayName.isEmpty()) m_userDisplayName[0] = m_userDisplayName[0].toUpper();
+    }
 }
 
 QString SystemInfo::osName() const { return m_osName; }
@@ -87,6 +120,8 @@ QString SystemInfo::cpuModel() const { return m_cpuModel; }
 QString SystemInfo::memoryTotal() const { return m_memoryTotal; }
 QString SystemInfo::graphicsDevice() const { return m_graphicsDevice; }
 QString SystemInfo::desktopSession() const { return m_desktopSession; }
+QString SystemInfo::userName() const { return m_userName; }
+QString SystemInfo::userDisplayName() const { return m_userDisplayName; }
 QString SystemInfo::uptime() const
 {
     QFile up("/proc/uptime");

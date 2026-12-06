@@ -215,6 +215,90 @@ Rectangle {
                     }
                 }
 
+                // Windows PE / Installer / Shortcut Preview
+                Item {
+                    visible: root.previewData.previewType === "windows"
+                    anchors.fill: parent
+                    anchors.margins: 20
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        spacing: 12
+                        width: Math.min(parent.width, 520)
+
+                        Image {
+                            Layout.alignment: Qt.AlignHCenter
+                            width: 72
+                            height: 72
+                            fillMode: Image.PreserveAspectFit
+                            source: "image://icon/application-x-ms-dos-executable"
+                        }
+
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideMiddle
+                            text: root.previewData.name || ""
+                            font.pixelSize: 18
+                            font.weight: Font.Bold
+                            color: isDarkTheme ? "#FFFFFF" : "#1D1D1F"
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: winMetaCol.implicitHeight + 20
+                            radius: 10
+                            color: isDarkTheme ? "#1C1C1E" : "#FFFFFF"
+                            border.color: isDarkTheme ? "#38383A" : "#D2D2D7"
+                            border.width: 1
+
+                            ColumnLayout {
+                                id: winMetaCol
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 6
+
+                                Repeater {
+                                    model: ["Kind", "Format", "Architecture", "Subsystem", "Runtime", "Size"]
+                                    delegate: RowLayout {
+                                        required property string modelData
+                                        readonly property var meta: root.previewData.metadata || ({})
+                                        visible: meta[modelData] !== undefined && String(meta[modelData]).length > 0
+                                        Layout.fillWidth: true
+                                        spacing: 12
+
+                                        Text {
+                                            Layout.preferredWidth: 96
+                                            text: modelData
+                                            font.pixelSize: 12
+                                            font.weight: Font.Medium
+                                            color: isDarkTheme ? "#8E8E93" : "#6E6E73"
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: meta[modelData] !== undefined ? String(meta[modelData]) : ""
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
+                                            color: isDarkTheme ? "#F2F2F7" : "#1D1D1F"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Button {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: "Open with Windows Layer"
+                            isDefault: true
+                            onClicked: {
+                                QuickLook.openWithDefault(root.targetPath);
+                                root.hide();
+                            }
+                        }
+                    }
+                }
+
                 // Generic / Fallback Document Preview
                 Item {
                     visible: root.previewData.previewType === "generic" || root.previewData.previewType === "pdf" || root.previewData.previewType === "directory"

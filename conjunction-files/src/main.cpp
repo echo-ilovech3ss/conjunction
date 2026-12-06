@@ -12,6 +12,7 @@
 #include "../../conjunction-design/common/overflow_audit.h"
 
 #include "files_model.h"
+#include "files_theme.h"
 #include "sidebar_model.h"
 #include "column_model.h"
 #include "file_operations.h"
@@ -62,7 +63,9 @@ public:
 int main(int argc, char *argv[])
 {
     QGuiApplication::setApplicationName("conjunction-files");
+    QGuiApplication::setApplicationDisplayName("Files");
     QGuiApplication::setOrganizationName("Conjunction");
+    QGuiApplication::setDesktopFileName("org.conjunction.files");
 
     // Command line options parsing before QGuiApplication if scaling requested
     for (int i = 1; i < argc; ++i) {
@@ -174,17 +177,18 @@ int main(int argc, char *argv[])
     addCompiledImportPath("/usr/share/conjunction/qml");
     addCompiledImportPath(appDir + "/../share/conjunction/qml");
 
-    bool isDark = false;
-    if (parser.isSet(lightOption)) isDark = false;
-    else if (parser.isSet(darkOption)) isDark = true;
+    auto *filesTheme = new FilesThemeBridge(&app);
+    if (parser.isSet(lightOption)) filesTheme->setForcedDark(false);
+    else if (parser.isSet(darkOption)) filesTheme->setForcedDark(true);
 
+    engine.rootContext()->setContextProperty("FilesTheme", filesTheme);
     engine.rootContext()->setContextProperty("FilesModel", filesModel);
     engine.rootContext()->setContextProperty("SidebarModel", sidebarModel);
     engine.rootContext()->setContextProperty("ColumnModel", columnModel);
     engine.rootContext()->setContextProperty("FileOps", fileOps);
     engine.rootContext()->setContextProperty("QuickLook", quickLook);
     engine.rootContext()->setContextProperty("initialViewMode", parser.value(viewOption) == "all" ? QString("icon") : parser.value(viewOption));
-    engine.rootContext()->setContextProperty("isDarkTheme", isDark);
+    engine.rootContext()->setContextProperty("isDarkTheme", filesTheme->isDark());
     engine.rootContext()->setContextProperty("cliQuickLookTarget", parser.value(quicklookOption));
     engine.rootContext()->setContextProperty("cliGetInfoTarget", parser.value(getInfoOption));
     engine.rootContext()->setContextProperty("initialRtl", reqRtl);

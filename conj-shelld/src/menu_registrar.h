@@ -28,7 +28,9 @@ public:
     MenuRegistration getRegistration(uint windowId) const;
 
     QVariantList fetchLayoutForWindow(uint windowId);
+    QVariantList fetchLayout(const QString &service, const QString &objectPath);
     bool triggerAction(uint windowId, int actionId);
+    bool triggerAction(const QString &service, const QString &objectPath, int actionId);
 
 public Q_SLOTS:
     Q_SCRIPTABLE void RegisterWindow(uint windowId, const QDBusObjectPath &menuObjectPath);

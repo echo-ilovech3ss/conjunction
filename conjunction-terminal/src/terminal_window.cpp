@@ -15,6 +15,8 @@
 #include <QFileInfo>
 #include <QApplication>
 #include <QClipboard>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <KParts/ReadOnlyPart>
 #include <KActionCollection>
 
@@ -78,6 +80,12 @@ void TerminalWindow::setupUi()
 void TerminalWindow::setupMenus()
 {
     QMenuBar *mb = menuBar();
+    // Hide redundant in-window menu bar when Conjunction's global AppMenu registrar is running
+    // (KDE Qt platform theme still exports QMenuBar actions over DBusMenu to the TopBar!).
+    auto *dbusIface = QDBusConnection::sessionBus().interface();
+    if (dbusIface && dbusIface->isServiceRegistered(QStringLiteral("com.canonical.AppMenu.Registrar"))) {
+        mb->setNativeMenuBar(true);
+    }
 
     // 1. File Menu
     m_fileMenu = mb->addMenu(QStringLiteral("&File"));

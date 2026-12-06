@@ -51,8 +51,8 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 1
-                    Text { text: "Conjunction User"; font: Typography.headline; color: Theme.labelColor; elide: Text.ElideRight; Layout.fillWidth: true }
-                    Text { text: "Local Account"; font: Typography.caption1; color: Theme.secondaryLabelColor; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Text { text: SystemInfo.userDisplayName; font: Typography.headline; color: Theme.labelColor; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Text { text: SystemInfo.userName + " • Local Account"; font: Typography.caption1; color: Theme.secondaryLabelColor; elide: Text.ElideRight; Layout.fillWidth: true }
                 }
             }
         }
