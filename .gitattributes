@@ -4,3 +4,8 @@
 *.conf text eol=lf
 *.desktop text eol=lf
 archiso/airootfs/usr/local/bin/* text eol=lf
+data/conjunction-session text eol=lf
+data/conjunction-session-init text eol=lf
+*.qml text eol=lf
+qmldir text eol=lf
+*.toml text eol=lf

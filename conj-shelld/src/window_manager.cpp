@@ -1,6 +1,7 @@
 #include "window_manager.h"
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <QDBusPendingCall>
 #include <QDebug>
 
 WindowManager::WindowManager(QObject *parent)
@@ -28,6 +29,18 @@ bool WindowManager::initDBus()
     }
 
     qInfo() << "[WindowManager] Successfully registered org.conjunction.Shell.WindowManager";
+
+    // The KWin bridge script only reports the window list when it loads, so a shell
+    // that (re)starts later would believe no apps are open (wrong dock, menu bar stuck
+    // on "Files"). The bridge exposes a resync action as a KWin global shortcut; invoke
+    // it through kglobalaccel. Asynchronous and harmless if KWin is not running.
+    QDBusMessage resync = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.kglobalaccel"),
+        QStringLiteral("/component/kwin"),
+        QStringLiteral("org.kde.kglobalaccel.Component"),
+        QStringLiteral("invokeShortcut"));
+    resync << QStringLiteral("ConjunctionShellResync");
+    bus.asyncCall(resync);
     return true;
 }
 
@@ -46,13 +59,13 @@ ShellWindowEntry WindowManager::getWindow(const QString &internalId) const
     return m_windows.value(internalId);
 }
 
-void WindowManager::WindowAdded(const QString &internalId, const QString &title, const QString &appId, uint pid, bool isFullscreen)
+void WindowManager::WindowAdded(const QString &internalId, const QString &title, const QString &appId, const QString &pid, bool isFullscreen)
 {
     ShellWindowEntry entry;
     entry.internalId = internalId;
     entry.title = title;
     entry.appId = appId;
-    entry.pid = pid;
+    entry.pid = pid.toUInt();
     entry.isFullscreen = isFullscreen;
     entry.active = false;
 
@@ -77,7 +90,7 @@ void WindowManager::WindowRemoved(const QString &internalId)
     }
 }
 
-void WindowManager::WindowActivated(const QString &internalId, const QString &title, const QString &appId, uint pid, bool isFullscreen)
+void WindowManager::WindowActivated(const QString &internalId, const QString &title, const QString &appId, const QString &pid, bool isFullscreen)
 {
     for (auto &win : m_windows) {
         win.active = false;
@@ -88,14 +101,14 @@ void WindowManager::WindowActivated(const QString &internalId, const QString &ti
         entry.internalId = internalId;
         entry.title = title;
         entry.appId = appId;
-        entry.pid = pid;
+        entry.pid = pid.toUInt();
         entry.isFullscreen = isFullscreen;
         entry.active = true;
         m_windows.insert(internalId, entry);
     } else {
         m_windows[internalId].title = title;
         m_windows[internalId].appId = appId;
-        m_windows[internalId].pid = pid;
+        m_windows[internalId].pid = pid.toUInt();
         m_windows[internalId].isFullscreen = isFullscreen;
         m_windows[internalId].active = true;
     }
@@ -138,15 +151,7 @@ void WindowManager::WindowMinimizedChanged(const QString &internalId, const QStr
 
 void WindowManager::activateWindow(const QString &internalId)
 {
-    // Send D-Bus call to KWin bridge script
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        "org.conjunction.KWinBridge",
-        "/org/conjunction/KWinBridge",
-        "org.conjunction.KWinBridge",
-        "ActivateWindow"
-    );
-    msg << internalId;
-    QDBusConnection::sessionBus().send(msg);
+    sendBridgeCommand(QStringLiteral("activate"), internalId);
 
     // Also update local state optimistically
     if (m_windows.contains(internalId)) {
@@ -162,17 +167,9 @@ void WindowManager::activateWindow(const QString &internalId)
 
 void WindowManager::closeWindow(const QString &internalId)
 {
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        "org.conjunction.KWinBridge",
-        "/org/conjunction/KWinBridge",
-        "org.conjunction.KWinBridge",
-        "CloseWindow"
-    );
-    msg << internalId;
-    QDBusConnection::sessionBus().send(msg);
-
-    // If local window
-    WindowRemoved(internalId);
+    // The bridge reports WindowRemoved once the window is really gone; it may instead
+    // ask to save changes, so it must not be dropped from the dock optimistically.
+    sendBridgeCommand(QStringLiteral("close"), internalId);
 }
 
 void WindowManager::minimizeWindow(const QString &internalId)
@@ -182,14 +179,7 @@ void WindowManager::minimizeWindow(const QString &internalId)
         m_windows[internalId].active = false;
         Q_EMIT windowListChanged();
     }
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        "org.conjunction.KWinBridge",
-        "/org/conjunction/KWinBridge",
-        "org.conjunction.KWinBridge",
-        "MinimizeWindow"
-    );
-    msg << internalId;
-    QDBusConnection::sessionBus().send(msg);
+    sendBridgeCommand(QStringLiteral("minimize"), internalId);
 }
 
 void WindowManager::unminimizeWindow(const QString &internalId)
@@ -201,12 +191,32 @@ void WindowManager::unminimizeWindow(const QString &internalId)
         Q_EMIT activeWindowChanged(internalId);
         Q_EMIT windowListChanged();
     }
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        "org.conjunction.KWinBridge",
-        "/org/conjunction/KWinBridge",
-        "org.conjunction.KWinBridge",
-        "UnminimizeWindow"
-    );
-    msg << internalId;
-    QDBusConnection::sessionBus().send(msg);
+    sendBridgeCommand(QStringLiteral("unminimize"), internalId);
+}
+
+// KWin scripts cannot publish a D-Bus service, so the shell cannot call into the bridge
+// directly (the old org.conjunction.KWinBridge calls went nowhere: dock clicks and the
+// Window menu never reached KWin). Instead commands are queued here and the bridge is
+// poked through its internal global shortcut; it then fetches them with
+// TakePendingCommands() and applies them to the matching KWin windows.
+void WindowManager::sendBridgeCommand(const QString &verb, const QString &internalId)
+{
+    if (internalId.isEmpty()) {
+        return;
+    }
+    m_pendingCommands.append(verb + QLatin1Char(':') + internalId);
+    QDBusMessage poke = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.kglobalaccel"),
+        QStringLiteral("/component/kwin"),
+        QStringLiteral("org.kde.kglobalaccel.Component"),
+        QStringLiteral("invokeShortcut"));
+    poke << QStringLiteral("ConjunctionBridgeCommand");
+    QDBusConnection::sessionBus().asyncCall(poke);
+}
+
+QStringList WindowManager::TakePendingCommands()
+{
+    QStringList out;
+    out.swap(m_pendingCommands);
+    return out;
 }

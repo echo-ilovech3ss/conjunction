@@ -159,12 +159,14 @@ Item {
                 spacing: 2
 
                 Repeater {
+                    // Apps that do not export a menu (most Wayland apps today) get a
+                    // minimal generic bar. Only entries the shell can actually perform are
+                    // enabled; app-specific ones stay visible but greyed out.
                     model: ShellState.globalMenus.length > 0 ? ShellState.globalMenus : [
-                        { "id": 1, "label": "File",   "children": [{"id": 101, "label": "New Window", "shortcut": "⌘N", "enabled": true}, {"id": 102, "label": "Close Window", "shortcut": "⌘W", "enabled": true}] },
-                        { "id": 2, "label": "Edit",   "children": [{"id": 201, "label": "Copy", "shortcut": "⌘C", "enabled": true}, {"id": 202, "label": "Paste", "shortcut": "⌘V", "enabled": true}] },
-                        { "id": 3, "label": "View",   "children": [{"id": 301, "label": "as Icons", "shortcut": "⌘1", "enabled": true}, {"id": 302, "label": "as List", "shortcut": "⌘2", "enabled": true}] },
-                        { "id": 4, "label": "Window", "children": [{"id": 401, "label": "Minimize", "shortcut": "⌘M", "enabled": true}] },
-                        { "id": 5, "label": "Help",   "children": [{"id": 501, "label": "Conjunction Help", "shortcut": "", "enabled": true}] }
+                        { "id": 1, "label": "File",   "children": [{"id": 102, "label": "Close Window", "action": "closeWindow", "shortcut": "⌘W", "enabled": ShellState.activeWindowId !== ""}] },
+                        { "id": 2, "label": "Edit",   "children": [{"id": 201, "label": "Copy", "shortcut": "⌘C", "enabled": false}, {"id": 202, "label": "Paste", "shortcut": "⌘V", "enabled": false}] },
+                        { "id": 4, "label": "Window", "children": [{"id": 401, "label": "Minimize", "action": "minimizeWindow", "shortcut": "⌘M", "enabled": ShellState.activeWindowId !== ""}] },
+                        { "id": 5, "label": "Help",   "children": [{"id": 501, "label": "Conjunction Help", "action": "settings", "shortcut": "", "enabled": true}] }
                     ]
 
                     delegate: Item {
@@ -198,13 +200,18 @@ Item {
                             id: mHover
                             anchors.fill: parent
                             hoverEnabled: true
+                            property bool openedOnPress: false
                             onEntered: {
                                 if (root.openMenuIndex >= -1) {
                                     root.openGlobalMenu(index, menuBtn.mapToItem(root, 0, 0).x, modelData.children || []);
                                 }
                             }
+                            // Toggle on press, based on the state before this click: with a
+                            // menu already open, hovering opens this one and the click that
+                            // follows used to close it again.
+                            onPressed: openedOnPress = root.openMenuIndex !== index || root.hoverOpenedRecently()
                             onClicked: {
-                                if (root.openMenuIndex === index) root.closeMenus();
+                                if (root.openMenuIndex === index && !openedOnPress) root.closeMenus();
                                 else root.openGlobalMenu(index, menuBtn.mapToItem(root, 0, 0).x, modelData.children || []);
                             }
                         }
@@ -307,7 +314,11 @@ Item {
         ];
     }
 
+    property double lastHoverOpen: 0
+    function hoverOpenedRecently() { return Date.now() - lastHoverOpen < 350; }
+
     function openGlobalMenu(idx, xPos, children) {
+        if (root.openMenuIndex !== idx) root.lastHoverOpen = Date.now();
         root.openMenuIndex = idx;
         root.activeMenuX = xPos;
         root.activeMenuChildren = children;
@@ -401,12 +412,17 @@ Item {
                             if (modelData.enabled === false) return;
                             var act = modelData.action || "";
                             var id = modelData.id;
-                            root.closeMenus();
+                            // Act first, close last: closing destroys this delegate, and any
+                            // code after that runs without a context (ReferenceError:
+                            // ShellState is not defined), so no menu entry ever fired.
                             if (act === "settings") ShellState.OpenSetting("");
                             else if (act === "launcher") ShellState.toggleAppLauncher();
                             else if (act === "about") ShellState.OpenSetting("about");
+                            else if (act === "closeWindow") ShellState.closeWindow(ShellState.activeWindowId);
+                            else if (act === "minimizeWindow") ShellState.minimizeWindow(ShellState.activeWindowId);
                             else if (act !== "") ShellState.requestSystemAction(act);
                             else if (id !== undefined) ShellState.triggerMenuAction(id);
+                            root.closeMenus();
                         }
                     }
                 }

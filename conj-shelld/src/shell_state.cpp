@@ -2,6 +2,7 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
+#include <QIcon>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,6 +23,7 @@
 
 #include <QSettings>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusVariant>
 #include <QDBusArgument>
@@ -538,15 +540,21 @@ void ShellState::loadDockConfig()
             for (const auto &val : arr) {
                 m_pinnedApps.append(val.toString());
             }
+            m_recentApps.clear();
+            for (const auto &val : doc.object().value("recent_apps").toArray()) {
+                m_recentApps.append(val.toString());
+            }
         }
     }
 
     if (m_pinnedApps.isEmpty()) {
+        // Everyday apps, not the design gallery / reference demos that used to ship here.
         m_pinnedApps = {
-            "dev.conjunction.gallery",
-            "dev.conjunction.reference",
             "org.conjunction.files",
-            "org.conjunction.terminal"
+            "org.mozilla.firefox",
+            "org.conjunction.terminal",
+            "org.kde.discover",
+            "org.conjunction.settings"
         };
     }
 }
@@ -563,6 +571,11 @@ void ShellState::saveDockConfig()
             arr.append(id);
         }
         root["pinned_apps"] = arr;
+        QJsonArray recents;
+        for (const auto &id : m_recentApps) {
+            recents.append(id);
+        }
+        root["recent_apps"] = recents;
         file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     }
 }
@@ -756,6 +769,7 @@ void ShellState::updateDockItems()
         QVariantMap item;
         item["id"] = pinnedId;
         item["pinned"] = true;
+        item["section"] = QStringLiteral("pinned");
 
         RegisteredAppInfo app = m_knownApps.value(pinnedId);
         item["name"] = !app.name.isEmpty() ? app.name : pinnedId;
@@ -777,33 +791,53 @@ void ShellState::updateDockItems()
         newItems.append(item);
     }
 
-    // 2. Unpinned running apps
-    for (auto it = appWindows.constBegin(); it != appWindows.constEnd(); ++it) {
-        QString appId = it.key();
-        if (processedApps.contains(appId) || it.value().isEmpty()) {
-            continue;
-        }
-        processedApps.insert(appId);
-
-        RegisteredAppInfo app = resolveApp(it.value().first());
+    // 2. Recent section (macOS "recent apps"): every running app that is not pinned,
+    //    plus the most recently used unpinned apps that have since quit, up to
+    //    kMaxRecentApps; older ones drop off. Ordered most recent first.
+    auto makeItem = [&](const QString &appId, const QList<ShellWindowEntry> &wins) {
+        RegisteredAppInfo app = m_knownApps.contains(appId) ? m_knownApps.value(appId)
+                                                            : (wins.isEmpty() ? RegisteredAppInfo() : resolveApp(wins.first()));
         QVariantMap item;
         item["id"] = appId;
-        item["name"] = app.name;
-        item["icon"] = app.icon;
+        item["name"] = !app.name.isEmpty() ? app.name : appId;
+        item["icon"] = !app.icon.isEmpty() ? app.icon : QStringLiteral("application-x-executable");
         item["pinned"] = false;
-        item["running"] = true;
-        item["windowCount"] = it.value().size();
-
+        item["section"] = QStringLiteral("recent");
+        item["running"] = !wins.isEmpty();
+        item["windowCount"] = wins.size();
         bool active = false;
         QStringList winIds;
-        for (const auto &w : it.value()) {
+        for (const auto &w : wins) {
             winIds.append(w.internalId);
             if (w.active) active = true;
         }
         item["active"] = active;
         item["windowIds"] = winIds;
+        return item;
+    };
 
-        newItems.append(item);
+    QStringList recentOrder;
+    for (const QString &id : m_recentApps) {
+        if (!processedApps.contains(id)) recentOrder.append(id);
+    }
+    for (auto it = appWindows.constBegin(); it != appWindows.constEnd(); ++it) {
+        if (!it.value().isEmpty() && !processedApps.contains(it.key()) && !recentOrder.contains(it.key()))
+            recentOrder.append(it.key());
+    }
+    int shownQuit = 0;
+    int runningRecent = 0;
+    for (const QString &id : recentOrder) {
+        if (!appWindows.value(id).isEmpty()) ++runningRecent;
+    }
+    for (const QString &id : recentOrder) {
+        const QList<ShellWindowEntry> wins = appWindows.value(id);
+        if (wins.isEmpty()) {
+            // Quit apps only fill the section up to kMaxRecentApps total.
+            if (runningRecent + shownQuit >= kMaxRecentApps || !m_knownApps.contains(id)) continue;
+            ++shownQuit;
+        }
+        processedApps.insert(id);
+        newItems.append(makeItem(id, wins));
     }
 
     m_minimizedWindows.clear();
@@ -864,7 +898,16 @@ void ShellState::onWindowListChanged()
 
 void ShellState::onActiveWindowChanged(const QString &winId)
 {
-    Q_UNUSED(winId);
+    const ShellWindowEntry win = m_winMgr->getWindow(winId);
+    if (!win.internalId.isEmpty()) {
+        const QString appId = resolveApp(win).id;
+        if (!appId.isEmpty() && !m_pinnedApps.contains(appId) && m_recentApps.value(0) != appId) {
+            m_recentApps.removeAll(appId);
+            m_recentApps.prepend(appId);
+            while (m_recentApps.size() > 12) m_recentApps.removeLast();
+            saveDockConfig();
+        }
+    }
     updateDockItems();
     updateActiveApp();
 }
@@ -939,9 +982,47 @@ void ShellState::pinApp(const QString &appId)
     }
 }
 
+QString ShellState::appIconName(const QString &appId, const QString &icon) const
+{
+    QStringList candidates;
+    // Conjunction's own Files app has its own drawn icon (see AppIcon.qml); the theme's
+    // file-manager art is just a folder.
+    if (appId == QLatin1String("org.conjunction.files"))
+        return QString();
+    if (appId == QLatin1String("org.conjunction.terminal"))
+        candidates << QStringLiteral("utilities-terminal") << QStringLiteral("org.kde.konsole");
+    else if (appId == QLatin1String("org.conjunction.settings"))
+        candidates << QStringLiteral("preferences-system") << QStringLiteral("systemsettings");
+    else if (appId == QLatin1String("trash"))
+        candidates << QStringLiteral("user-trash");
+    else if (appId == QLatin1String("trash-full"))
+        candidates << QStringLiteral("user-trash-full") << QStringLiteral("user-trash");
+    if (!icon.isEmpty()) candidates << icon;
+    if (!appId.isEmpty()) candidates << appId;
+    for (const QString &c : std::as_const(candidates)) {
+        if (c.startsWith(QLatin1Char('/')) ? QFile::exists(c) : QIcon::hasThemeIcon(c))
+            return c;
+    }
+    return QString();
+}
+
+void ShellState::moveDockItem(const QString &appId, int toPinnedIndex)
+{
+    if (appId.isEmpty()) return;
+    const int from = m_pinnedApps.indexOf(appId);
+    if (from >= 0) m_pinnedApps.removeAt(from);
+    m_pinnedApps.insert(qBound(0, toPinnedIndex, int(m_pinnedApps.size())), appId);
+    m_recentApps.removeAll(appId);
+    saveDockConfig();
+    updateDockItems();
+}
+
 void ShellState::unpinApp(const QString &appId)
 {
     if (m_pinnedApps.removeAll(appId) > 0) {
+        // An app taken out of the pinned section drops into Recents, like macOS.
+        m_recentApps.removeAll(appId);
+        m_recentApps.prepend(appId);
         saveDockConfig();
         updateDockItems();
     }
@@ -965,9 +1046,9 @@ void ShellState::quitApp(const QString &appId)
 void ShellState::simulateWindow(const QString &winId, const QString &title, const QString &appId, bool active)
 {
     if (active) {
-        m_winMgr->WindowActivated(winId, title, appId, 1234, false);
+        m_winMgr->WindowActivated(winId, title, appId, QStringLiteral("1234"), false);
     } else {
-        m_winMgr->WindowAdded(winId, title, appId, 1234, false);
+        m_winMgr->WindowAdded(winId, title, appId, QStringLiteral("1234"), false);
     }
 }
 
@@ -1273,15 +1354,26 @@ void ShellState::shutdownSystem()
 
 void ShellState::logoutSession()
 {
-    QDBusMessage call = QDBusMessage::createMethodCall(
-        QStringLiteral("org.kde.ksmserver"),
-        QStringLiteral("/KSMServer"),
-        QStringLiteral("org.kde.KSMServerInterface"),
-        QStringLiteral("logout")
-    );
-    call << 0 << 0 << 0;
-    QDBusConnection::sessionBus().call(call, QDBus::NoBlock);
     Q_EMIT systemActionTriggered("logout");
+
+    // Inside a Plasma session ksmserver owns logout. The Conjunction session has no
+    // ksmserver: conjunction-session-init keeps KWin alive for exactly as long as
+    // conjunction-session.target is active, so stopping the target logs out.
+    QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
+    if (bus && bus->isServiceRegistered(QStringLiteral("org.kde.ksmserver"))) {
+        QDBusMessage call = QDBusMessage::createMethodCall(
+            QStringLiteral("org.kde.ksmserver"),
+            QStringLiteral("/KSMServer"),
+            QStringLiteral("org.kde.KSMServerInterface"),
+            QStringLiteral("logout")
+        );
+        call << 0 << 0 << 0;
+        QDBusConnection::sessionBus().call(call, QDBus::NoBlock);
+        return;
+    }
+    QProcess::startDetached(QStringLiteral("systemctl"),
+                            {QStringLiteral("--user"), QStringLiteral("stop"),
+                             QStringLiteral("conjunction-session.target")});
 }
 
 void ShellState::requestSystemAction(const QString &action)
@@ -1810,8 +1902,17 @@ void ShellState::bindLayerShell(QObject *windowObj, const QString &role, int exc
         ls->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft | LayerShellQt::Window::AnchorRight));
         ls->setLayer(LayerShellQt::Window::LayerTop);
         ls->setExclusiveZone(exclusiveZone > 0 ? exclusiveZone : (m_notchBar ? 39 : 28));
-        ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);
+        // Like the macOS menu bar, clicking it must not steal focus from the frontmost
+        // app; with OnDemand the app went inactive (grey traffic lights) and the menu
+        // bar lost track of which app it belongs to.
+        ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
         ls->setScope(QStringLiteral("conjunction-topbar"));
+    } else if (role == QStringLiteral("background")) {
+        ls->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorBottom | LayerShellQt::Window::AnchorLeft | LayerShellQt::Window::AnchorRight));
+        ls->setLayer(LayerShellQt::Window::LayerBackground);
+        ls->setExclusiveZone(-1);
+        ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+        ls->setScope(QStringLiteral("conjunction-background"));
     } else if (role == QStringLiteral("dock")) {
         ls->setAnchors(LayerShellQt::Window::AnchorBottom);
         ls->setLayer(LayerShellQt::Window::LayerTop);

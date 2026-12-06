@@ -4,7 +4,12 @@ import Conjunction.Design
 
 // Root Desktop Shell supporting both multi-window Wayland LayerShell panels AND
 // single-window Composite Verification Mode with real Clear/Regular Glass backdrop refraction.
-Item {
+//
+// The root must NOT be an Item: since Qt 6.7 a Window declared inside an Item becomes a
+// child window of that Item's window, and this root Item is never placed in a window, so
+// none of the shell windows were ever shown (a black desktop). A QtObject root keeps them
+// top-level.
+QtObject {
     id: rootContainer
 
     // Synchronize Conjunction.Design Appearance singleton dynamically from ShellState
@@ -20,6 +25,16 @@ Item {
 
     Component.onCompleted: syncDesignTokens()
 
+    readonly property bool anyLayerOverlayActive: ShellState.controlCenterVisible
+        || ShellState.notificationCenterVisible
+        || ShellState.spotlightVisible
+        || ShellState.appLauncherVisible
+        || ShellState.appSwitcherVisible
+        || ShellState.quickNoteVisible
+        || ShellState.overviewActive
+        || ShellState.activeBanners.length > 0
+
+    property list<QtObject> shellObjects: [
     Connections {
         target: ShellState
         function onThemeChanged() { rootContainer.syncDesignTokens(); }
@@ -27,7 +42,7 @@ Item {
         function onReducedMotionChanged() { rootContainer.syncDesignTokens(); }
         function onReduceTransparencyChanged() { rootContainer.syncDesignTokens(); }
         function onIncreaseContrastChanged() { rootContainer.syncDesignTokens(); }
-    }
+    },
 
     // ---- 1. COMPOSITE WINDOW MODE (screenshot, headless/Xvfb check, or --composite) ----
     Window {
@@ -47,49 +62,9 @@ Item {
             LayoutMirroring.childrenInherit: true
 
             // Crisp procedural Light/Dark Conjunction Desktop Wallpaper (Backdrop for Liquid Glass shader)
-        Item {
+        DesktopWallpaper {
             id: wallpaperBackdrop
             anchors.fill: parent
-
-            Rectangle {
-                anchors.fill: parent
-                gradient: Gradient {
-                    orientation: Gradient.Vertical
-                    GradientStop { position: 0.0; color: Appearance.isDark ? "#0A1A36" : "#4CA5E8" }
-                    GradientStop { position: 0.45; color: Appearance.isDark ? "#132E52" : "#80C7F2" }
-                    GradientStop { position: 0.85; color: Appearance.isDark ? "#1F1D48" : "#F3D3B8" }
-                    GradientStop { position: 1.0; color: Appearance.isDark ? "#0F1224" : "#E59876" }
-                }
-            }
-
-            // Abstract layered coastal/ridge organic contours for natural refraction detail
-            Canvas {
-                anchors.fill: parent
-                property bool dark: Appearance.isDark
-                onDarkChanged: requestPaint()
-                onPaint: {
-                    var ctx = getContext("2d");
-                    ctx.clearRect(0, 0, width, height);
-
-                    ctx.fillStyle = dark ? "rgba(38, 125, 195, 0.28)" : "rgba(255, 255, 255, 0.26)";
-                    ctx.beginPath();
-                    ctx.moveTo(0, height * 0.62);
-                    ctx.bezierCurveTo(width * 0.28, height * 0.44, width * 0.55, height * 0.72, width, height * 0.48);
-                    ctx.lineTo(width, height);
-                    ctx.lineTo(0, height);
-                    ctx.closePath();
-                    ctx.fill();
-
-                    ctx.fillStyle = dark ? "rgba(18, 42, 82, 0.45)" : "rgba(48, 128, 196, 0.22)";
-                    ctx.beginPath();
-                    ctx.moveTo(0, height * 0.78);
-                    ctx.bezierCurveTo(width * 0.35, height * 0.65, width * 0.72, height * 0.86, width, height * 0.68);
-                    ctx.lineTo(width, height);
-                    ctx.lineTo(0, height);
-                    ctx.closePath();
-                    ctx.fill();
-                }
-            }
         }
 
         TopBar {
@@ -112,9 +87,9 @@ Item {
         ControlCenter {
             visible: ShellState.controlCenterVisible
             anchors.top: topBar.bottom
-            anchors.topMargin: 10
+            anchors.topMargin: 6 - outerInset
             anchors.right: parent.right
-            anchors.rightMargin: 12
+            anchors.rightMargin: 8 - outerInset
             backdropItem: wallpaperBackdrop
             z: 70
         }
@@ -186,35 +161,78 @@ Item {
             z: 90
         }
         }
-    }
+    },
 
     // ---- 2. WAYLAND LAYERSHELL MULTI-WINDOW MODE (Native KWin 6 Desktop Session) ----
+    // Each layer window starts hidden: LayerShellQt must be attached before the first
+    // show, or the window is created as an ordinary xdg-toplevel (KWin then places the
+    // menu bar and dock as floating windows in the middle of the screen).
+    Window {
+        id: lsBackgroundWindow
+        visible: false
+        width: Screen.width
+        height: Screen.height
+        color: Appearance.isDark ? "#0D1526" : "#CFE4F7"
+        flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+        Component.onCompleted: {
+            if (ShellState.layerShellMode) ShellState.bindLayerShell(lsBackgroundWindow, "background", -1)
+            visible = Qt.binding(function() { return ShellState.layerShellMode })
+        }
+
+        DesktopWallpaper {
+            width: lsBackgroundWindow.width
+            height: lsBackgroundWindow.height
+        }
+    },
+
     Window {
         id: lsTopBarWindow
-        visible: ShellState.layerShellMode
+        visible: false
         width: Screen.width
-        height: ShellState.notchBar ? 39 : 28
+        // Menus (system menu, File/Edit/View...) drop down below the bar, so the bar's
+        // surface grows to full height while one is open; otherwise they are clipped to
+        // the 28 pt strip and nothing appears. The exclusive zone stays at bar height.
+        height: lsTopBar.openMenuIndex >= -1 ? Screen.height : (ShellState.notchBar ? 39 : 28)
         color: "transparent"
         flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
-        Component.onCompleted: if (ShellState.layerShellMode) ShellState.bindLayerShell(lsTopBarWindow, "topbar", ShellState.notchBar ? 39 : 28)
+        Component.onCompleted: {
+            if (ShellState.layerShellMode) ShellState.bindLayerShell(lsTopBarWindow, "topbar", ShellState.notchBar ? 39 : 28)
+            visible = Qt.binding(function() { return ShellState.layerShellMode })
+        }
 
         Item {
             width: lsTopBarWindow.width
             height: lsTopBarWindow.height
             LayoutMirroring.enabled: Appearance.isRTL
             LayoutMirroring.childrenInherit: true
-            TopBar { anchors.fill: parent }
+
+            // Click anywhere outside an open menu closes it (macOS behaviour).
+            MouseArea {
+                anchors.fill: parent
+                enabled: lsTopBar.openMenuIndex >= -1
+                onClicked: lsTopBar.closeMenus()
+            }
+
+            TopBar {
+                id: lsTopBar
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+            }
         }
-    }
+    },
 
     Window {
         id: lsDockWindow
-        visible: ShellState.layerShellMode
+        visible: false
         width: Math.max(480, lsDock.width)
         height: lsDock.height
         color: "transparent"
         flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
-        Component.onCompleted: if (ShellState.layerShellMode) ShellState.bindLayerShell(lsDockWindow, "dock", 0)
+        Component.onCompleted: {
+            if (ShellState.layerShellMode) ShellState.bindLayerShell(lsDockWindow, "dock", 0)
+            visible = Qt.binding(function() { return ShellState.layerShellMode })
+        }
 
         Item {
             width: lsDockWindow.width
@@ -223,25 +241,19 @@ Item {
             LayoutMirroring.childrenInherit: true
             Dock { id: lsDock; anchors.centerIn: parent }
         }
-    }
-
-    readonly property bool anyLayerOverlayActive: ShellState.controlCenterVisible
-        || ShellState.notificationCenterVisible
-        || ShellState.spotlightVisible
-        || ShellState.appLauncherVisible
-        || ShellState.appSwitcherVisible
-        || ShellState.quickNoteVisible
-        || ShellState.overviewActive
-        || ShellState.activeBanners.length > 0
+    },
 
     Window {
         id: lsOverlayWindow
-        visible: ShellState.layerShellMode && rootContainer.anyLayerOverlayActive
+        visible: false
         width: Screen.width
         height: Screen.height
         color: "transparent"
         flags: Qt.FramelessWindowHint
-        Component.onCompleted: if (ShellState.layerShellMode) ShellState.bindLayerShell(lsOverlayWindow, "overlay", -1)
+        Component.onCompleted: {
+            if (ShellState.layerShellMode) ShellState.bindLayerShell(lsOverlayWindow, "overlay", -1)
+            visible = Qt.binding(function() { return ShellState.layerShellMode && rootContainer.anyLayerOverlayActive })
+        }
 
         Item {
             id: overlayCanvas
@@ -263,9 +275,9 @@ Item {
             ControlCenter {
                 visible: ShellState.controlCenterVisible
                 anchors.top: parent.top
-                anchors.topMargin: (ShellState.notchBar ? 39 : 28) + 10
+                anchors.topMargin: (ShellState.notchBar ? 39 : 28) + 6 - outerInset
                 anchors.right: parent.right
-                anchors.rightMargin: 12
+                anchors.rightMargin: 8 - outerInset
             }
 
             NotificationCenter {
@@ -322,4 +334,5 @@ Item {
             }
         }
     }
+    ]
 }
