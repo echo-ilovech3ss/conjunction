@@ -1,0 +1,14 @@
+[Unit]
+Description=Conjunction: keep Windows and Conjunction in the firmware boot order
+Documentation=https://github.com/echo-ilovech3ss/conjunction/blob/main/docs/daily-driver-readiness.md
+ConditionPathExists=/sys/firmware/efi/efivars
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# Reorders only (DEFAULT_OS first, the other OS second); never deletes an entry,
+# never fails the boot.
+ExecStart=/usr/bin/conj-dualboot boot-order --apply --from-config
+
+[Install]
+WantedBy=multi-user.target
