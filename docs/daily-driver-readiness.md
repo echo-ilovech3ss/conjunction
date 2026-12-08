@@ -190,10 +190,11 @@ Legend: DONE means implemented in this branch and unit-tested only; nothing is b
 
 Do all of these **before** booting any installer:
 
-1. **BitLocker / Device Encryption recovery key.** Settings > Privacy & security > Device
-   encryption (or `manage-bde -protectors -get C:` in an admin terminal). Save the 48-digit
-   key **off this PC** (phone photo, printed, Microsoft account at account.microsoft.com/devices/recoverykey).
-   Do this even if you think encryption is off.
+1. **Confirm BitLocker / Device Encryption is still OFF.** Checked 2026-12-08: BitLocker on `C:` is
+   **Off**, and `B:`/`E:` are dynamic-disk volumes, which BitLocker doesn't encrypt. The BitLocker recovery-prompt risks
+   in B2 and section 5 therefore don't currently apply to this PC. Windows 11 can turn on "Device encryption"
+   by itself (for example after a Microsoft-account sign-in), so re-check Settings > Privacy & security > Device
+   encryption right before installing. If it has turned on, save the 48-digit recovery key **off this PC** first.
 2. **Disable Fast Startup.** Control Panel > Power Options > "Choose what the power buttons do"
    > untick "Turn on fast startup" (or `powercfg /h off`, which also disables hibernation). This
    stops Windows from leaving C: (and possibly B:/E:) in a hibernated state that Linux must not write to.
