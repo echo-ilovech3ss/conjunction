@@ -617,7 +617,7 @@ void ShellState::loadSettings()
     QString mode = s.value("Appearance/mode", "dark").toString();
     m_isDark = (mode == "dark");
     m_accentColor = s.value("Appearance/accent", "blue").toString();
-    m_desktopWallpaper = s.value("Desktop/wallpaper", "obsidian-dunes").toString();
+    m_desktopWallpaper = s.value("Desktop/wallpaper", "cosmic-dark").toString();
     m_notchBar = s.value("TopBar/notch", false).toBool();
     m_windowsBootMenuEnabled = s.value("System/windowsBootMenu", true).toBool();
 

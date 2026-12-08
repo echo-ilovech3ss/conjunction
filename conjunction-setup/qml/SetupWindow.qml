@@ -196,7 +196,7 @@ ApplicationWindow {
                             selected: Setup.appearanceMode === "dark"
                             onActivated: {
                                 Setup.appearanceMode = "dark";
-                                Setup.wallpaperPreset = "obsidian-dunes";
+                                Setup.wallpaperPreset = "cosmic-dark";
                             }
 
                             ColumnLayout {
@@ -214,7 +214,7 @@ ApplicationWindow {
 
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    Text { text: "Obsidian Dark"; font: Typography.headline; color: Theme.labelColor; Layout.fillWidth: true }
+                                    Text { text: "Midnight Cosmic"; font: Typography.headline; color: Theme.labelColor; Layout.fillWidth: true }
                                     Text { visible: Setup.appearanceMode === "dark"; text: "Active"; font: Typography.caption2; color: Theme.accent }
                                 }
                             }
@@ -226,7 +226,7 @@ ApplicationWindow {
                             selected: Setup.appearanceMode === "light"
                             onActivated: {
                                 Setup.appearanceMode = "light";
-                                Setup.wallpaperPreset = "warm-dunes";
+                                Setup.wallpaperPreset = "cosmic-light";
                             }
 
                             ColumnLayout {
@@ -244,7 +244,7 @@ ApplicationWindow {
 
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    Text { text: "Warm Daylight"; font: Typography.headline; color: Theme.labelColor; Layout.fillWidth: true }
+                                    Text { text: "Horizon Daylight"; font: Typography.headline; color: Theme.labelColor; Layout.fillWidth: true }
                                     Text { visible: Setup.appearanceMode === "light"; text: "Active"; font: Typography.caption2; color: Theme.accent }
                                 }
                             }
@@ -292,9 +292,9 @@ ApplicationWindow {
                         height: 108
                         radius: 54
                         gradient: Gradient {
-                            GradientStop { position: 0.0; color: "#EBD7C0" }
-                            GradientStop { position: 0.5; color: "#B89E84" }
-                            GradientStop { position: 1.0; color: "#584C42" }
+                            GradientStop { position: 0.0; color: "#7DD3FC" }
+                            GradientStop { position: 0.5; color: "#3B82F6" }
+                            GradientStop { position: 1.0; color: "#6D28D9" }
                         }
 
                         Rectangle {
@@ -302,8 +302,8 @@ ApplicationWindow {
                             anchors.margins: 3
                             radius: 51
                             gradient: Gradient {
-                                GradientStop { position: 0.0; color: "#2D2927" }
-                                GradientStop { position: 1.0; color: "#151312" }
+                                GradientStop { position: 0.0; color: "#132B57" }
+                                GradientStop { position: 1.0; color: "#090F1E" }
                             }
 
                             Text {
@@ -313,7 +313,7 @@ ApplicationWindow {
                                 font.family: Typography.sansDisplayFamily
                                 font.pixelSize: 40
                                 font.weight: Font.DemiBold
-                                color: "#F6EFE6"
+                                color: "#E0F2FE"
                             }
 
                             Image {
@@ -369,12 +369,12 @@ ApplicationWindow {
 
                         Repeater {
                             model: [
-                                { "id": 0, "top": "#2A2420", "bot": "#0E0D0C", "ring": "#C99A63" },
-                                { "id": 1, "top": "#D9B48F", "bot": "#6B4C32", "ring": "#FFF1DF" },
-                                { "id": 2, "top": "#9E5338", "bot": "#351A13", "ring": "#E89B74" },
+                                { "id": 0, "top": "#132B57", "bot": "#090F1E", "ring": "#38BDF8" },
+                                { "id": 1, "top": "#5EAEEB", "bot": "#234982", "ring": "#BAE6FD" },
+                                { "id": 2, "top": "#6D28D9", "bot": "#240C47", "ring": "#C084FC" },
                                 { "id": 3, "top": "#3A3D42", "bot": "#16181B", "ring": "#A0A6AF" },
-                                { "id": 4, "top": "#4B6455", "bot": "#1C2821", "ring": "#8DB59A" },
-                                { "id": 5, "top": "#7A2B36", "bot": "#2A0F14", "ring": "#D96A7A" }
+                                { "id": 4, "top": "#0D9488", "bot": "#0F292E", "ring": "#2DD4BF" },
+                                { "id": 5, "top": "#9D174D", "bot": "#3B071E", "ring": "#F472B6" }
                             ]
                             delegate: Rectangle {
                                 required property var modelData
@@ -393,7 +393,7 @@ ApplicationWindow {
                                     font.family: Typography.sansTextFamily
                                     font.pixelSize: 16
                                     font.weight: Font.DemiBold
-                                    color: modelData.id === 1 ? "#1A1512" : "#F6EFE6"
+                                    color: "#E0F2FE"
                                 }
                                 TapHandler { onTapped: Setup.selectPresetAvatar(modelData.id) }
                             }
@@ -689,8 +689,8 @@ ApplicationWindow {
 
                                 Repeater {
                                     model: [
-                                        { "id": "obsidian-dunes", "name": "Obsidian Dunes", "img": "file:///usr/share/wallpapers/Conjunction/conjunction-dark.jpg" },
-                                        { "id": "warm-dunes", "name": "Warm Dunes", "img": "file:///usr/share/wallpapers/Conjunction/conjunction-light.jpg" },
+                                        { "id": "cosmic-dark", "name": "Midnight Cosmic", "img": "file:///usr/share/wallpapers/Conjunction/conjunction-dark.jpg" },
+                                        { "id": "cosmic-light", "name": "Horizon Sky", "img": "file:///usr/share/wallpapers/Conjunction/conjunction-light.jpg" },
                                         { "id": "custom", "name": Setup.customWallpaperPath.length > 0 ? "Custom Photo" : "Custom...", "img": Setup.customWallpaperPath.length > 0 ? ("file://" + Setup.customWallpaperPath) : "" }
                                     ]
                                     delegate: ChoiceCard {
@@ -764,12 +764,12 @@ ApplicationWindow {
                                 spacing: 8
                                 Repeater {
                                     model: [
-                                        { "id": "amber",    "hex": "#E08E2B" },
                                         { "id": "blue",     "hex": "#007AFF" },
                                         { "id": "teal",     "hex": "#00C3D0" },
-                                        { "id": "green",    "hex": "#34C759" },
                                         { "id": "purple",   "hex": "#CB30E0" },
+                                        { "id": "green",    "hex": "#34C759" },
                                         { "id": "pink",     "hex": "#FF2D55" },
+                                        { "id": "amber",    "hex": "#E08E2B" },
                                         { "id": "graphite", "hex": "#8E8E93" }
                                     ]
                                     delegate: Rectangle {
@@ -916,7 +916,7 @@ ApplicationWindow {
                             RowLayout {
                                 Layout.fillWidth: true
                                 Text { text: "Appearance"; font: Typography.callout; color: Theme.secondaryLabelColor; Layout.preferredWidth: 160 }
-                                Text { text: (Setup.appearanceMode === "dark" ? "Obsidian Dark" : "Warm Light") + " · Accent: " + Setup.accentColor; font: Typography.headline; color: Theme.labelColor; Layout.fillWidth: true }
+                                Text { text: (Setup.appearanceMode === "dark" ? "Midnight Cosmic" : "Horizon Daylight") + " · Accent: " + Setup.accentColor; font: Typography.headline; color: Theme.labelColor; Layout.fillWidth: true }
                             }
                             RowLayout {
                                 Layout.fillWidth: true

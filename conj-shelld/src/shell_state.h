@@ -479,7 +479,7 @@ private:
     QString m_systemTime;
     bool m_isDark = true;
     QString m_accentColor = "blue";
-    QString m_desktopWallpaper = "obsidian-dunes";
+    QString m_desktopWallpaper = "cosmic-dark";
     bool m_notchBar = false;
     bool m_windowsEfiEntryFound = false;
     bool m_windowsBootMenuEnabled = true;
