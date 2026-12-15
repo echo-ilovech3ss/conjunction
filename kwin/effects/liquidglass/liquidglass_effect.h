@@ -5,6 +5,7 @@
 #include <opengl/glshader.h>
 #include <opengl/gltexture.h>
 
+#include <QCache>
 #include <QColor>
 #include <QDBusVariant>
 #include <QHash>
@@ -15,9 +16,12 @@
 namespace Conjunction
 {
 
+class GlassProtocol;
+
 struct GlassRegionSpec {
     QRectF localRect;
     qreal cornerRadius = 16.0;
+    qreal opacity = 1.0;
     bool isClear = false;
     int cornerMode = 0; // 0 = all corners, 1 = top only, 2 = left only
     QColor tint = QColor(0, 0, 0, 0);
@@ -51,11 +55,17 @@ private Q_SLOTS:
 
 private:
     bool ensureShaders();
-    bool ensureBuffers(const QSize &texSize);
+    struct Buffers {
+        // Framebuffers must be destroyed before their texture attachments.
+        std::unique_ptr<KWin::GLTexture> capture, horizontal, vertical;
+        std::unique_ptr<KWin::GLFramebuffer> captureFbo, horizontalFbo, verticalFbo;
+    };
+    Buffers *buffersFor(const QSize &texSize);
     QString matchWindowTag(KWin::EffectWindow *w) const;
     bool collectGlassRegions(KWin::EffectWindow *w, QList<GlassRegionSpec> &outRegions) const;
     void renderBackdropGlass(const KWin::RenderTarget &renderTarget,
                              const KWin::RenderViewport &viewport,
+                             const KWin::Region &deviceRegion,
                              const KWin::RectF &glassRect,
                              qreal cornerRadius,
                              bool isClear,
@@ -66,14 +76,9 @@ private:
     std::unique_ptr<KWin::GLShader> m_blurShader;
     std::unique_ptr<KWin::GLShader> m_glassShader;
 
-    std::unique_ptr<KWin::GLTexture> m_capTex;
-    std::unique_ptr<KWin::GLFramebuffer> m_capFbo;
-    std::unique_ptr<KWin::GLTexture> m_blurHTex;
-    std::unique_ptr<KWin::GLFramebuffer> m_blurHFbo;
-    std::unique_ptr<KWin::GLTexture> m_blurVTex;
-    std::unique_ptr<KWin::GLFramebuffer> m_blurVFbo;
-    QSize m_bufSize;
+    QCache<QSize, Buffers> m_buffers{12 * 1024 * 1024};
 
+    std::unique_ptr<GlassProtocol> m_glassProtocol;
     QHash<QString, QList<GlassRegionSpec>> m_registeredRegions;
 
     bool m_darkMode = true;

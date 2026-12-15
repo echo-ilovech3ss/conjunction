@@ -77,3 +77,14 @@ install(DIRECTORY reference_app DESTINATION share/conjunction)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../data/icons/phosphor")
     install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../data/icons/phosphor" DESTINATION share/conjunction/icons)
 endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    find_program(QML_TEST_RUNNER NAMES qmltestrunner-qt6 qmltestrunner HINTS /usr/lib64/qt6/bin)
+    if(QML_TEST_RUNNER)
+        add_test(NAME design_motion COMMAND "${QML_TEST_RUNNER}"
+            -import "${CMAKE_CURRENT_BINARY_DIR}/qml" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        set_tests_properties(design_motion PROPERTIES TIMEOUT 45 ENVIRONMENT
+            "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic;QML_DISABLE_DISK_CACHE=1")
+    endif()
+endif()

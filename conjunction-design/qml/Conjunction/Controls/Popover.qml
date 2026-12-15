@@ -22,38 +22,63 @@ T.Popup {
     focus: true
     closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
 
-    // SPEC §3.1 Popover Open 158 ms (0.94 -> 1.00) / Close 150 ms
+    // Grow away from the anchor without changing the caller's x and y.
+    transformOrigin: {
+        const anchor = targetAnchor || invokerItem
+        if (!anchor || !parent)
+            return T.Popup.Top
+        const center = anchor.mapToItem(parent, anchor.width / 2, anchor.height / 2)
+        return center.y > y + height / 2 ? T.Popup.Bottom : T.Popup.Top
+    }
+    scale: Appearance.reducedMotion || !visible ? 1 : growth
+    property real growth: 0.60
+    property bool closing: false
+    enabled: !closing
+
+    // Qt restores pre-exit opacity after closed. Only reset on a fresh
+    // open so an interrupted transition continues from its current frame.
+    onAboutToShow: {
+        if (!closing) {
+            opacity = 0
+            growth = 0.60
+        }
+        closing = false
+    }
+    onAboutToHide: closing = true
+
     enter: Transition {
         NumberAnimation {
             property: "opacity"
-            from: 0.0
-            to: 1.0
-            duration: Motion.duration(Motion.popoverOpen)
-            easing.type: Easing.OutCubic
+            to: 1
+            duration: Motion.duration(Math.round(Motion.popoverOpen * 0.40))
+            easing.type: Easing.OutQuad
         }
         NumberAnimation {
-            property: "scale"
-            from: Appearance.reducedMotion ? 1.0 : 0.94
-            to: 1.0
-            duration: Motion.duration(Motion.popoverOpen)
-            easing.type: Easing.OutCubic
+            target: control
+            property: "growth"
+            to: 1
+            duration: Motion.spatialDuration(Motion.popoverOpen)
+            easing.type: Easing.BezierSpline
+            // Peak at 324 pt for a 318 pt body after about 167 ms.
+            easing.bezierCurve: [0.11, 0.62, 0.23, 1.0475, 0.52, 1.0475,
+                                 0.68, 1.0475, 0.84, 1, 1, 1]
         }
     }
 
     exit: Transition {
         NumberAnimation {
             property: "opacity"
-            from: 1.0
-            to: 0.0
+            to: 0
             duration: Motion.duration(Motion.popoverClose)
-            easing.type: Easing.OutCubic
+            easing.type: Easing.InQuad
         }
         NumberAnimation {
-            property: "scale"
-            from: 1.0
-            to: Appearance.reducedMotion ? 1.0 : 0.94
-            duration: Motion.duration(Motion.popoverClose)
-            easing.type: Easing.OutCubic
+            target: control
+            property: "growth"
+            to: 0.50
+            duration: Motion.spatialDuration(Motion.popoverClose)
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: [0.10, 0, 0.18, 0, 1, 1]
         }
     }
 
@@ -64,6 +89,7 @@ T.Popup {
 
     onOpened: forceActiveFocus()
     onClosed: {
+        closing = false
         if (invokerItem) invokerItem.forceActiveFocus();
     }
 }

@@ -9,10 +9,13 @@
 #include <QDBusVariant>
 #include <QHash>
 #include <QMap>
+#include <QRectF>
+#include <memory>
 #include "window_manager.h"
 #include "menu_registrar.h"
 
 class QWindow;
+struct ShellGlassFrame;
 
 struct RegisteredAppInfo {
     QString id;
@@ -34,6 +37,7 @@ struct ShellGlassRect {
     double w = 0;
     double h = 0;
     double radius = 16;
+    double opacity = 1;
     bool isClear = false;
     int cornerMode = 0;
     QString tint;
@@ -285,13 +289,14 @@ public Q_SLOTS:
     Q_SCRIPTABLE Q_INVOKABLE void requestSystemAction(const QString &action);
     Q_INVOKABLE void setDraggingDockItem(bool dragging, const QString &type = QString(), const QString &id = QString());
     Q_INVOKABLE void bindLayerShell(QObject *windowObj, const QString &role, int exclusiveZone = 0);
-    Q_INVOKABLE void setLayerKeyboardExclusive(QObject *windowObj, bool exclusive);
+    Q_INVOKABLE void setLayerKeyboardExclusive(QObject *windowObj, bool exclusive, bool interactive = true);
+    Q_INVOKABLE void setLayerInputRects(QObject *windowObj, const QVariantList &rects);
 
     // Compositor Liquid Glass & Motion bridge helpers
     Q_INVOKABLE void registerGlassRegion(const QString &windowTag, const QString &regionId,
                                          double x, double y, double w, double h,
                                          double radius, bool isClear, int cornerMode = 0,
-                                         const QString &tint = QString());
+                                         const QString &tint = QString(), double opacity = 1.0);
     Q_INVOKABLE void unregisterGlassRegion(const QString &windowTag, const QString &regionId);
     Q_INVOKABLE void clearGlassRegions(const QString &windowTag);
     Q_INVOKABLE void reportWindowDockRect(const QString &windowId, double x, double y, double w, double h);
@@ -425,14 +430,13 @@ private Q_SLOTS:
     void onActiveWindowChanged(const QString &winId);
     void onMenuUpdated(uint windowId);
     void onTimeTick();
-    void flushGlassRegions();
 
-    void onNotificationAdded(uint id, const QString &json);
     void onNotificationUpdated(uint id, const QString &json);
     void onNotificationRemoved(uint id);
     void onNotificationHistoryChanged();
 
 private:
+    std::shared_ptr<ShellGlassFrame> glassFrame(const QString &tag);
     void updateDockItems();
     void updateActiveApp();
     QString canonicalAppId(const QString &raw) const;
@@ -445,18 +449,16 @@ private:
     void saveQuickNote();
     void probeWindowsDualBoot();
     void pollMprisMedia();
+    void applyMediaState(const QString &service, const QVariantMap &properties);
     void pollBattery();
     void pollBacklight();
-    void scanDesktopDir(const QString &dirPath, bool recursive, bool isWineDir);
 
     WindowManager *m_winMgr;
     MenuRegistrar *m_menuReg;
     QTimer *m_clockTimer;
     QTimer *m_hwTimer;
-    QTimer *m_glassFlushTimer;
 
-    QHash<QString, QMap<QString, ShellGlassRect>> m_glassRegions;
-    QSet<QString> m_dirtyGlassTags;
+    QHash<QString, std::shared_ptr<ShellGlassFrame>> m_glassFrames;
     QMap<QString, int> m_appCycleIndex;
 
     QStringList m_pinnedApps;
@@ -476,6 +478,7 @@ private:
     QVariantList m_minimizedWindows;
     QVariantList m_mountedVolumes;
     QVariantList m_appCatalog;
+    bool m_appScanPending = false;
     QString m_systemTime;
     bool m_isDark = true;
     QString m_accentColor = "blue";
@@ -525,6 +528,7 @@ private:
     QString m_mediaTitle;
     QString m_mediaArtist;
     QString m_mprisService;
+    quint64 m_mediaPoll = 0;
     bool m_doNotDisturb = false;
     bool m_nearbyShareEnabled = true;
     bool m_stageManagerEnabled = false;
@@ -542,6 +546,7 @@ private:
     bool m_overviewActive = false;
 
     bool m_notificationCenterVisible = false;
+    quint64 m_historyRequest = 0;
     QVariantList m_activeBanners;
     QVariantList m_notificationHistory;
     bool m_reducedMotion = false;

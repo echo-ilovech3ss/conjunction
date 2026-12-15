@@ -13,6 +13,7 @@
 #include <QDBusMessage>
 #include <QDBusReply>
 #include <QDebug>
+#include <QTimer>
 
 QVariantMap NotificationItem::toMap() const {
     QVariantMap m;
@@ -170,7 +171,7 @@ uint NotificationManager::Notify(const QString &app_name, uint replaces_id,
     item.hints = hints;
     item.urgency = resolveUrgency(hints);
     item.timestamp = QDateTime::currentMSecsSinceEpoch();
-    item.timeoutMs = (expire_timeout > 0) ? expire_timeout : 5000;
+    item.timeoutMs = expire_timeout < 0 ? 5000 : expire_timeout;
     item.isRead = false;
 
     // Do Not Disturb evaluation:
@@ -183,6 +184,7 @@ uint NotificationManager::Notify(const QString &app_name, uint replaces_id,
     }
 
     m_active[id] = item;
+    resetExpiry(id, item.timeoutMs);
 
     // Update history (replace if replacement ID exists, otherwise prepend)
     bool foundInHistory = false;
@@ -218,12 +220,28 @@ uint NotificationManager::Notify(const QString &app_name, uint replaces_id,
     return id;
 }
 
-void NotificationManager::CloseNotification(uint id) {
-    if (m_active.contains(id)) {
-        m_active.remove(id);
-        emit NotificationClosed(id, 3); // Reason 3: closed by call to CloseNotification
-        emit NotificationRemoved(id);
+void NotificationManager::resetExpiry(uint id, int timeoutMs) {
+    if (auto *old = m_expiry.take(id)) {
+        old->stop();
+        old->deleteLater();
     }
+    if (timeoutMs == 0) return;
+    auto *timer = new QTimer(this);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, this, [this, id] { removeActive(id, 1); });
+    m_expiry.insert(id, timer);
+    timer->start(timeoutMs);
+}
+
+void NotificationManager::removeActive(uint id, uint reason) {
+    if (!m_active.remove(id)) return;
+    resetExpiry(id, 0);
+    emit NotificationClosed(id, reason);
+    emit NotificationRemoved(id);
+}
+
+void NotificationManager::CloseNotification(uint id) {
+    removeActive(id, 3);
 }
 
 QStringList NotificationManager::GetCapabilities() const {
@@ -260,11 +278,7 @@ QString NotificationManager::GetActiveBannersJson() const {
 }
 
 void NotificationManager::Dismiss(uint id) {
-    if (m_active.contains(id)) {
-        m_active.remove(id);
-        emit NotificationClosed(id, 2); // Reason 2: user dismissed
-        emit NotificationRemoved(id);
-    }
+    removeActive(id, 2);
     // Mark as read in history
     for (int i = 0; i < m_history.size(); ++i) {
         if (m_history[i].id == id) {
@@ -277,11 +291,7 @@ void NotificationManager::Dismiss(uint id) {
 }
 
 void NotificationManager::ClearAll() {
-    for (auto id : m_active.keys()) {
-        emit NotificationClosed(id, 2);
-        emit NotificationRemoved(id);
-    }
-    m_active.clear();
+    for (auto id : m_active.keys()) removeActive(id, 2);
     m_history.clear();
     saveHistory();
     emit HistoryChanged();

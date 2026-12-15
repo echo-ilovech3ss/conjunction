@@ -4,7 +4,7 @@ project(conj-shelld LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Qml DBus)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Qml DBus Concurrent)
 find_package(LayerShellQt QUIET)
 
 qt_standard_project_setup()
@@ -22,11 +22,20 @@ target_link_libraries(conj-shelld PRIVATE
     Qt6::Quick
     Qt6::Qml
     Qt6::DBus
+    Qt6::Concurrent
 )
 
 if(LayerShellQt_FOUND)
     target_link_libraries(conj-shelld PRIVATE LayerShellQt::Interface)
     target_compile_definitions(conj-shelld PRIVATE HAVE_LAYERSHELLQT=1)
+    find_package(KWayland QUIET)
+    find_package(Qt6WaylandClient QUIET)
+    if(TARGET Plasma::KWaylandClient AND TARGET Qt6::WaylandClient)
+        include(../kwin/protocols/GlassProtocol.cmake)
+        conjunction_glass_protocol(conj-shelld client)
+        target_link_libraries(conj-shelld PRIVATE Qt6::WaylandClient Plasma::KWaylandClient)
+        target_compile_definitions(conj-shelld PRIVATE HAVE_WAYLAND_GLASS=1)
+    endif()
 endif()
 
 target_include_directories(conj-shelld PRIVATE
@@ -36,3 +45,29 @@ target_include_directories(conj-shelld PRIVATE
 install(TARGETS conj-shelld DESTINATION bin)
 install(DIRECTORY qml/ DESTINATION share/conjunction/shell)
 install(FILES ../data/icons/conjunction-mark.svg DESTINATION share/conjunction/icons)
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6QuickTest QUIET)
+    if(TARGET Qt6::QuickTest)
+        add_executable(test-dock tests/dock_test.cpp)
+        target_link_libraries(test-dock PRIVATE Qt6::QuickTest Qt6::Quick)
+        target_compile_definitions(test-dock PRIVATE QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        add_test(NAME dock_interaction COMMAND test-dock -import "${CMAKE_CURRENT_SOURCE_DIR}/../conjunction-design/qml")
+        set_tests_properties(dock_interaction PROPERTIES TIMEOUT 20 ENVIRONMENT
+            "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1")
+    endif()
+    find_program(DBUS_RUN_SESSION dbus-run-session)
+    find_package(Qt6Test QUIET)
+    if(DBUS_RUN_SESSION AND TARGET Qt6::Test)
+        add_executable(test-panel-bus tests/test_panel_bus.cpp)
+        target_link_libraries(test-panel-bus PRIVATE Qt6::Core Qt6::DBus Qt6::Test)
+        add_dependencies(test-panel-bus conj-shelld)
+        add_test(NAME panel_bus COMMAND "${DBUS_RUN_SESSION}"
+            "--config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/session-bus.conf" --
+            "${CMAKE_COMMAND}" -E env "SHELL_DAEMON=$<TARGET_FILE:conj-shelld>"
+            "$<TARGET_FILE:test-panel-bus>")
+        set_tests_properties(panel_bus PROPERTIES TIMEOUT 18
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    endif()
+endif()

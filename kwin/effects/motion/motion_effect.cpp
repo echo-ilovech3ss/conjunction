@@ -16,6 +16,7 @@
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace Conjunction
 {
@@ -23,50 +24,10 @@ namespace Conjunction
 namespace
 {
 
-// Solve cubic-bezier(x1, y1, x2, y2) for y at parametric input x in [0, 1]
-double evalCubicBezier(double x, double x1, double y1, double x2, double y2)
+QRectF frameRect(KWin::EffectWindow *window)
 {
-    x = std::clamp(x, 0.0, 1.0);
-    auto sampleX = [&](double t) {
-        const double u = 1.0 - t;
-        return 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t;
-    };
-    auto sampleY = [&](double t) {
-        const double u = 1.0 - t;
-        return 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t;
-    };
-    double lo = 0.0;
-    double hi = 1.0;
-    double t = x;
-    for (int i = 0; i < 12; ++i) {
-        const double xEst = sampleX(t);
-        if (std::abs(xEst - x) < 1e-4) {
-            break;
-        }
-        if (xEst < x) {
-            lo = t;
-        } else {
-            hi = t;
-        }
-        t = 0.5 * (lo + hi);
-    }
-    return sampleY(t);
-}
-
-// SPEC §3.1 Underdamped spring response (mass=1, stiffness=380, damping=32) for Window Open
-double evalUnderdampedSpring(double elapsedSec, double stiffness, double damping)
-{
-    if (elapsedSec <= 0.0) {
-        return 0.0;
-    }
-    const double wn = std::sqrt(stiffness);
-    const double zeta = damping / (2.0 * wn);
-    if (zeta < 1.0) {
-        const double wd = wn * std::sqrt(1.0 - zeta * zeta);
-        const double decay = std::exp(-zeta * wn * elapsedSec);
-        return 1.0 - decay * (std::cos(wd * elapsedSec) + (zeta * wn / wd) * std::sin(wd * elapsedSec));
-    }
-    return 1.0 - std::exp(-wn * elapsedSec) * (1.0 + wn * elapsedSec);
+    const auto frame = window->frameGeometry();
+    return {frame.x(), frame.y(), frame.width(), frame.height()};
 }
 
 } // namespace
@@ -74,7 +35,7 @@ double evalUnderdampedSpring(double elapsedSec, double stiffness, double damping
 MotionEffect::MotionEffect()
 {
     m_frameTimer.start();
-    m_lastNs = m_frameTimer.nsecsElapsed();
+    setVertexSnappingMode(KWin::RenderGeometry::VertexSnappingMode::None);
 
     // SPEC §5.3 Default hot corner assignment: Bottom-Right = 14 (Quick Note)
     m_cornerActions[KWin::ElectricBottomRight] = 14;
@@ -105,6 +66,9 @@ MotionEffect::MotionEffect()
 
 MotionEffect::~MotionEffect()
 {
+    while (!m_anims.isEmpty()) {
+        finishAnim(m_anims.constBegin().key());
+    }
     QDBusConnection::sessionBus().unregisterObject(QStringLiteral("/org/conjunction/KWin/Motion"));
     for (int i = 0; i < KWin::ELECTRIC_COUNT; ++i) {
         if (m_cornerActions[i] > 1) {
@@ -115,11 +79,19 @@ MotionEffect::~MotionEffect()
 
 void MotionEffect::SetWindowDockRect(const QString &internalId, double x, double y, double w, double h)
 {
-    if (internalId.isEmpty() || w <= 2.0 || h <= 2.0) {
+    if (internalId.isEmpty() || !std::isfinite(x) || !std::isfinite(y)
+        || !std::isfinite(w) || !std::isfinite(h) || w <= 2.0 || h <= 2.0) {
         m_dockRects.remove(internalId);
         return;
     }
-    m_dockRects.insert(internalId, QRectF(x, y, w, h));
+    const QRectF target(x, y, w, h);
+    m_dockRects.insert(internalId, target);
+    for (auto it = m_anims.begin(); it != m_anims.end(); ++it) {
+        if (it->role == KWin::WindowMinimizedGrabRole && it.key()->internalId().toString() == internalId) {
+            it->retarget(target);
+            break;
+        }
+    }
 }
 
 bool MotionEffect::supported()
@@ -133,7 +105,7 @@ void MotionEffect::reconfigure(ReconfigureFlags flags)
     const QString iniPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
                             + QStringLiteral("/conjunction/settings.ini");
     QSettings qs(iniPath, QSettings::IniFormat);
-    m_reducedMotion = qs.value(QStringLiteral("Accessibility/reducedMotion"), false).toBool();
+    bool reducedMotion = qs.value(QStringLiteral("Accessibility/reducedMotion"), false).toBool();
     const QString minEffect = qs.value(QStringLiteral("Dock/minimizeEffect"), QStringLiteral("genie")).toString();
     m_useGenie = (minEffect.toLower() != QStringLiteral("scale"));
 
@@ -149,7 +121,7 @@ void MotionEffect::reconfigure(ReconfigureFlags flags)
     if (iface.isValid()) {
         QDBusReply<QDBusVariant> rm = iface.call(QStringLiteral("GetSetting"), QStringLiteral("accessibility.reducedMotion"));
         if (rm.isValid()) {
-            m_reducedMotion = rm.value().variant().toBool();
+            reducedMotion = rm.value().variant().toBool();
         }
         QDBusReply<QDBusVariant> me = iface.call(QStringLiteral("GetSetting"), QStringLiteral("dock.minimizeEffect"));
         if (me.isValid() && !me.value().variant().toString().isEmpty()) {
@@ -157,6 +129,7 @@ void MotionEffect::reconfigure(ReconfigureFlags flags)
         }
     }
 
+    setReducedMotion(reducedMotion);
     updateHotCorners();
 }
 
@@ -175,7 +148,7 @@ void MotionEffect::onSettingChanged(const QString &key, const QDBusVariant &dbus
 {
     const QVariant value = dbusValue.variant();
     if (key == QStringLiteral("accessibility.reducedMotion") || key == QStringLiteral("Accessibility/reducedMotion")) {
-        m_reducedMotion = value.toBool();
+        setReducedMotion(value.toBool());
     } else if (key == QStringLiteral("dock.minimizeEffect") || key == QStringLiteral("Dock/minimizeEffect")) {
         m_useGenie = (value.toString().toLower() != QStringLiteral("scale"));
     } else if (key.startsWith(QStringLiteral("hotCorners.")) || key.startsWith(QStringLiteral("HotCorners/"))) {
@@ -234,58 +207,137 @@ bool MotionEffect::shouldAnimateWindow(KWin::EffectWindow *w) const
 
 QRectF MotionEffect::resolveTargetIconRect(KWin::EffectWindow *w) const
 {
-    if (w) {
-        const QString id = w->internalId().toString();
-        if (m_dockRects.contains(id)) {
-            return m_dockRects.value(id);
-        }
+    const auto target = m_dockRects.constFind(w->internalId().toString());
+    if (target != m_dockRects.constEnd()) {
+        return *target;
     }
     const KWin::RectF iconG = w->iconGeometry();
     if (iconG.isValid() && iconG.width() > 2.0 && iconG.height() > 2.0) {
         return QRectF(iconG.x(), iconG.y(), iconG.width(), iconG.height());
     }
-    // Fallback target: bottom-center Dock slot on virtual/active output
-    const KWin::RectF area = KWin::effects->clientArea(KWin::ScreenArea, KWin::effects->activeScreen());
+    // Fallback target: bottom-center Dock slot on the window's output
+    const KWin::RectF area = KWin::effects->clientArea(KWin::ScreenArea, w);
     return QRectF(area.x() + area.width() * 0.5 - 32.0, area.y() + area.height() - 72.0, 64.0, 64.0);
 }
 
-void MotionEffect::startAnim(KWin::EffectWindow *w, AnimKind kind, bool keepDeleted, bool keepVisible)
+void MotionEffect::setReducedMotion(bool enabled)
 {
-    if (m_anims.isEmpty()) {
-        m_lastNs = m_frameTimer.nsecsElapsed();
+    m_reducedMotion = enabled;
+    if (enabled && !m_anims.isEmpty()) {
+        // Stop motion immediately, including any retained offscreen textures.
+        for (auto *w : m_anims.keys()) {
+            const auto anim = m_anims.constFind(w);
+            if (anim != m_anims.constEnd() && anim->kind != AnimKind::Fade) {
+                finishAnim(w);
+            }
+        }
+        KWin::effects->addRepaintFull();
     }
-    if (m_anims.contains(w)) {
-        const auto prev = m_anims.value(w);
-        if (prev.kind == AnimKind::MinimizeGenie || prev.kind == AnimKind::UnminimizeGenie) {
-            unredirect(w);
+}
+
+void MotionEffect::finishAnim(KWin::EffectWindow *w)
+{
+    if (!m_anims.contains(w)) {
+        return;
+    }
+    // Keep both references alive until after unredirect and grab release.
+    // The last deleted reference can synchronously emit windowDeleted.
+    const WindowAnim anim = m_anims.take(w);
+    if (anim.redirected()) {
+        unredirect(w);
+    }
+    if (w->data(anim.role).value<void *>() == this) {
+        w->setData(anim.role, QVariant());
+    }
+}
+
+void MotionEffect::startAnim(KWin::EffectWindow *w, int role)
+{
+    using namespace KWin;
+    const bool opening = role == WindowAddedGrabRole;
+    const bool closing = role == WindowClosedGrabRole;
+    const bool restoring = role == WindowUnminimizedGrabRole;
+    auto previous = m_anims.find(w);
+    if (previous != m_anims.end() && (previous->role == role || previous->role == WindowClosedGrabRole)) {
+        return;
+    }
+    const bool minimizing = previous != m_anims.end() && previous->role == WindowMinimizedGrabRole;
+    if (w->data(role).isValid() || effects->activeFullScreenEffect()
+        || (closing && ((w->isMinimized() && !minimizing) || w->skipsCloseAnimation() || w->isHiddenByShowDesktop()))) {
+        finishAnim(w);
+        return;
+    }
+
+    const auto grab = QVariant::fromValue(static_cast<void *>(this));
+    if (previous != m_anims.end() && !closing && !opening
+        && (previous->role == WindowMinimizedGrabRole || previous->role == WindowUnminimizedGrabRole)) {
+        // Reverse from the frame that was actually displayed. Keep the same
+        // target even if the Dock has rearranged its icons since then.
+        const int oldRole = previous->role;
+        previous->role = role;
+        previous->path.backwards = restoring;
+        if (restoring && previous->initial.sx != 1 && previous->interruptedAtMs == 0) {
+            // Resume the interrupted opening as the window returns.
+            previous->interruptedAtMs = previous->path.positionMs;
+        }
+        previous->lastNs = m_frameTimer.nsecsElapsed();
+        if (w->data(oldRole) == grab) {
+            w->setData(oldRole, QVariant());
+        }
+        w->setData(role, grab);
+        effects->addRepaintFull();
+        return;
+    }
+
+    WindowAnim anim{};
+    anim.role = role;
+    anim.startedRestoring = restoring || opening;
+    if (m_reducedMotion) {
+        anim.kind = AnimKind::Fade;
+        anim.path = {Motion::fadeMs};
+    } else if (opening || closing) {
+        anim.kind = opening ? AnimKind::Open : AnimKind::Close;
+        anim.path = {opening ? Motion::openMs : Motion::closeMs};
+    } else {
+        anim.kind = m_useGenie ? AnimKind::Genie : AnimKind::Scale;
+        anim.path = {m_useGenie ? Motion::genieMs : (restoring ? 200.0 : 203.0)};
+        anim.iconRect = resolveTargetIconRect(w);
+    }
+    if (restoring || (opening && m_reducedMotion)) {
+        anim.path.backwards = true;
+        anim.path.positionMs = anim.path.durationMs;
+    }
+    if (closing) {
+        anim.deletedRef = EffectWindowDeletedRef(w);
+        const int reasons = EffectWindow::PAINT_DISABLED | (minimizing ? EffectWindow::PAINT_DISABLED_BY_MINIMIZE : 0);
+        anim.visibleRef = EffectWindowVisibleRef(w, reasons);
+    } else if (!opening) {
+        anim.visibleRef = EffectWindowVisibleRef(w, EffectWindow::PAINT_DISABLED_BY_MINIMIZE);
+    }
+
+    if (previous != m_anims.end()) {
+        // A fade can reverse an interrupted opening without changing opacity.
+        if (previous->kind == AnimKind::Fade && anim.kind == AnimKind::Fade) {
+            anim.path = previous->path;
+            anim.path.backwards = restoring;
+            anim.startedRestoring = previous->startedRestoring;
+        } else {
+            anim.retainPose(*previous, frameRect(w));
+        }
+        const int oldRole = previous->role;
+        if (w->data(oldRole) == grab) {
+            w->setData(oldRole, QVariant());
         }
     }
-
-    WindowAnim a;
-    a.kind = kind;
-    a.elapsedMs = 0.0;
-    a.iconRect = resolveTargetIconRect(w);
-
-    switch (kind) {
-    case AnimKind::Open:           a.durationMs = 240.0; break;
-    case AnimKind::Close:          a.durationMs = 167.0; break;
-    case AnimKind::MinimizeGenie:  a.durationMs = 425.0; redirect(w); break;
-    case AnimKind::UnminimizeGenie:a.durationMs = 310.0; redirect(w); break;
-    case AnimKind::MinimizeScale:  a.durationMs = 203.0; break;
-    case AnimKind::UnminimizeScale:a.durationMs = 200.0; break;
-    case AnimKind::ReducedFadeIn:
-    case AnimKind::ReducedFadeOut: a.durationMs = 180.0; break;
+    if (anim.redirected()) {
+        redirect(w);
+    } else if (previous != m_anims.end() && previous->redirected()) {
+        unredirect(w);
     }
-
-    if (keepDeleted) {
-        a.deletedRef = KWin::EffectWindowDeletedRef(w);
-    }
-    if (keepVisible) {
-        a.visibleRef = KWin::EffectWindowVisibleRef(w, KWin::WindowMinimizedGrabRole);
-    }
-
-    m_anims.insert(w, a);
-    KWin::effects->addRepaintFull();
+    anim.lastNs = m_frameTimer.nsecsElapsed();
+    m_anims.insert(w, anim);
+    w->setData(role, grab);
+    effects->addRepaintFull();
 }
 
 void MotionEffect::slotWindowAdded(KWin::EffectWindow *w)
@@ -294,90 +346,60 @@ void MotionEffect::slotWindowAdded(KWin::EffectWindow *w)
         return;
     }
     connect(w, &KWin::EffectWindow::minimizedChanged, this, &MotionEffect::slotWindowMinimizedChanged);
-
-    if (!shouldAnimateWindow(w) || w->isMinimized()) {
-        return;
+    if (shouldAnimateWindow(w) && w->isVisible()) {
+        startAnim(w, KWin::WindowAddedGrabRole);
     }
-    if (w->data(KWin::WindowAddedGrabRole).isValid()) {
-        return;
-    }
-    w->setData(KWin::WindowAddedGrabRole, QVariant::fromValue(static_cast<void *>(this)));
-    startAnim(w, m_reducedMotion ? AnimKind::ReducedFadeIn : AnimKind::Open);
 }
 
 void MotionEffect::slotWindowClosed(KWin::EffectWindow *w)
 {
-    if (!shouldAnimateWindow(w)) {
-        return;
+    if (shouldAnimateWindow(w)) {
+        startAnim(w, KWin::WindowClosedGrabRole);
+    } else {
+        finishAnim(w);
     }
-    if (w->data(KWin::WindowClosedGrabRole).isValid()) {
-        return;
-    }
-    w->setData(KWin::WindowClosedGrabRole, QVariant::fromValue(static_cast<void *>(this)));
-    startAnim(w, m_reducedMotion ? AnimKind::ReducedFadeOut : AnimKind::Close, true, true);
 }
 
 void MotionEffect::slotWindowDeleted(KWin::EffectWindow *w)
 {
-    if (m_anims.contains(w)) {
-        unredirect(w);
-        m_anims.remove(w);
-    }
+    m_dockRects.remove(w->internalId().toString());
+    m_anims.remove(w); // OffscreenEffect also unredirects deleted windows.
 }
 
 void MotionEffect::slotWindowMinimizedChanged(KWin::EffectWindow *w)
 {
-    if (!shouldAnimateWindow(w)) {
-        return;
-    }
-    if (m_reducedMotion) {
-        startAnim(w, w->isMinimized() ? AnimKind::ReducedFadeOut : AnimKind::ReducedFadeIn, false, w->isMinimized());
-        return;
-    }
-    if (w->isMinimized()) {
-        startAnim(w, m_useGenie ? AnimKind::MinimizeGenie : AnimKind::MinimizeScale, false, true);
-    } else {
-        startAnim(w, m_useGenie ? AnimKind::UnminimizeGenie : AnimKind::UnminimizeScale, false, false);
+    if (shouldAnimateWindow(w) && !w->isDeleted()) {
+        startAnim(w, w->isMinimized() ? KWin::WindowMinimizedGrabRole : KWin::WindowUnminimizedGrabRole);
     }
 }
 
 void MotionEffect::prePaintScreen(KWin::ScreenPrePaintData &data)
 {
-    const qint64 nowNs = m_frameTimer.nsecsElapsed();
-    const double dtMs = std::max(0.1, std::min(100.0, (nowNs - m_lastNs) / 1e6));
-    m_lastNs = nowNs;
-
+    const qint64 now = m_frameTimer.nsecsElapsed();
     if (!m_anims.isEmpty()) {
         data.mask |= PAINT_SCREEN_WITH_TRANSFORMED_WINDOWS;
-        QList<KWin::EffectWindow *> finished;
-        for (auto it = m_anims.begin(); it != m_anims.end(); ++it) {
-            it->elapsedMs += dtMs;
-            if (it->elapsedMs >= it->durationMs) {
-                finished.append(it.key());
-            }
-        }
-        for (KWin::EffectWindow *w : finished) {
-            const auto anim = m_anims.take(w);
-            if (anim.kind == AnimKind::MinimizeGenie || anim.kind == AnimKind::UnminimizeGenie) {
-                unredirect(w);
-            }
-            if (w->data(KWin::WindowAddedGrabRole).value<void *>() == static_cast<void *>(this)) {
-                w->setData(KWin::WindowAddedGrabRole, QVariant());
-            }
-            if (w->data(KWin::WindowClosedGrabRole).value<void *>() == static_cast<void *>(this)) {
-                w->setData(KWin::WindowClosedGrabRole, QVariant());
-            }
-            m_needsFinalRepaint = true;
+        for (auto &anim : m_anims) {
+            anim.path.advance((now - anim.lastNs) / 1e6);
+            anim.lastNs = now;
         }
     }
-
     KWin::effects->prePaintScreen(data);
 }
 
 void MotionEffect::postPaintScreen()
 {
-    if (!m_anims.isEmpty() || m_needsFinalRepaint) {
-        m_needsFinalRepaint = false;
+    // KWin builds the stacking order before prePaintScreen. Releasing the
+    // visibility reference there can expose one untransformed final frame.
+    if (!m_anims.isEmpty()) {
+        QList<KWin::EffectWindow *> finished;
+        for (auto it = m_anims.constBegin(); it != m_anims.constEnd(); ++it) {
+            if (it->path.done()) {
+                finished.append(it.key());
+            }
+        }
+        for (auto *w : finished) {
+            finishAnim(w);
+        }
         KWin::effects->addRepaintFull();
     }
     KWin::effects->postPaintScreen();
@@ -392,152 +414,48 @@ void MotionEffect::prePaintWindow(KWin::RenderView *view, KWin::EffectWindow *w,
     KWin::OffscreenEffect::prePaintWindow(view, w, data);
 }
 
-void MotionEffect::apply(KWin::EffectWindow *window, int mask, KWin::WindowPaintData &data, KWin::WindowQuadList &quads)
+void MotionEffect::apply(KWin::EffectWindow *window, int, KWin::WindowPaintData &, KWin::WindowQuadList &quads)
 {
-    Q_UNUSED(mask)
-    if (!m_anims.contains(window)) {
+    const auto anim = m_anims.constFind(window);
+    if (anim == m_anims.constEnd() || !anim->warped()) {
         return;
     }
-    const WindowAnim &anim = m_anims.value(window);
-    if (anim.kind != AnimKind::MinimizeGenie && anim.kind != AnimKind::UnminimizeGenie) {
-        return;
-    }
-
-    const bool unmin = (anim.kind == AnimKind::UnminimizeGenie);
-    const double rawT = std::clamp(anim.elapsedMs / anim.durationMs, 0.0, 1.0);
-    // SPEC §3.1 Genie curve cubic-bezier(0.42, 0.0, 0.58, 1.0)
-    const double e = evalCubicBezier(rawT, 0.42, 0.0, 0.58, 1.0);
-    const double u = unmin ? (1.0 - e) : e; // 0 = full window, 1 = Dock tile
-
-    const KWin::RectF wf = window->frameGeometry();
-    const double winX = wf.x();
-    const double winY = wf.y();
-    const double winW = std::max(1.0, wf.width());
-    const double winH = std::max(1.0, wf.height());
-
-    const QRectF tile = anim.iconRect;
-    const double iconLeft = tile.left();
-    const double iconRight = tile.right();
-    const double iconBottom = tile.bottom();
-
-    // Subdivide window quad cleanly into 24 x 36 Genie warp grid
-    quads = quads.makeRegularGrid(24, 36);
-
-    // 2-phase Genie funnel (SPEC §3.1):
-    // Phase 1 (0..0.35): sides pinch into sinusoidal funnel toward Dock icon X bounds
-    // Phase 2 (0.35..1.0): slide down into Dock tile, bottom leading top edge
-    const double pinchT = std::clamp(u / 0.42, 0.0, 1.0);
-    const double slideT = std::clamp((u - 0.18) / 0.82, 0.0, 1.0);
-
-    for (KWin::WindowQuad &q : quads) {
-        for (int i = 0; i < 4; ++i) {
-            KWin::WindowVertex &v = q[i];
-            const double nx = std::clamp((v.x() - winX) / winW, 0.0, 1.0);
-            const double ny = std::clamp((v.y() - winY) / winH, 0.0, 1.0);
-
-            // Vertical progress: bottom pulls into dock faster than top
-            const double yTravel = std::clamp(slideT * (1.28 - 0.28 * ny) + 0.15 * u * ny, 0.0, 1.0);
-            const double targetY = tile.top() + ny * tile.height();
-            const double newY = winY + ny * winH + (targetY - (winY + ny * winH)) * evalCubicBezier(yTravel, 0.42, 0.0, 0.58, 1.0);
-
-            // Sinusoidal funnel horizontal bounds as function of vertical position relative to Dock
-            const double funnelFrac = std::clamp((newY - winY) / std::max(1.0, iconBottom - winY), 0.0, 1.0);
-            const double sCurve = 0.5 - 0.5 * std::cos(M_PI * funnelFrac);
-            const double edgeBlend = std::clamp(pinchT * sCurve + slideT * 0.85, 0.0, 1.0);
-
-            const double leftEdge = winX + (iconLeft - winX) * edgeBlend;
-            const double rightEdge = (winX + winW) + (iconRight - (winX + winW)) * edgeBlend;
-            const double newX = leftEdge + nx * (rightEdge - leftEdge);
-
-            v.setX(newX);
-            v.setY(newY);
+    const double ms = anim->kind == AnimKind::Genie ? anim->path.positionMs : anim->frozenGenieMs;
+    const Motion::Genie warp(frameRect(window), anim->dockRect(), ms);
+    KWin::WindowQuadList visible;
+    for (const auto &quad : std::as_const(quads)) {
+        const double limit = warp.clipY(quad.top(), quad.bottom());
+        const double top = warp.movesUp() ? std::max(quad.top(), limit) : quad.top();
+        const double bottom = warp.movesUp() ? quad.bottom() : std::min(quad.bottom(), limit);
+        if (top >= bottom || quad.left() >= quad.right()) {
+            continue;
         }
+        visible.append(quad.makeSubQuad(quad.left(), top, quad.right(), bottom));
     }
-
-    if (u > 0.88) {
-        data.multiplyOpacity(std::clamp((1.0 - u) / 0.12, 0.0, 1.0));
+    quads = visible.makeRegularGrid(12, 64);
+    for (auto &quad : quads) {
+        for (int i = 0; i < 4; ++i) {
+            auto &vertex = quad[i];
+            const auto point = warp.map(vertex.x(), vertex.y());
+            vertex.setX(point.x());
+            vertex.setY(point.y());
+        }
     }
 }
 
 bool MotionEffect::paintWindow(const KWin::RenderTarget &renderTarget, const KWin::RenderViewport &viewport, KWin::EffectWindow *w, int mask, const KWin::Region &deviceRegion, KWin::WindowPaintData &data)
 {
-    if (!m_anims.contains(w)) {
-        return KWin::OffscreenEffect::paintWindow(renderTarget, viewport, w, mask, deviceRegion, data);
-    }
-
-    const WindowAnim &anim = m_anims.value(w);
-    const double t = std::clamp(anim.elapsedMs / anim.durationMs, 0.0, 1.0);
-    const KWin::RectF geom = w->frameGeometry();
-    const double cx = geom.x() + geom.width() * 0.5;
-    const double cy = geom.y() + geom.height() * 0.5;
-
-    switch (anim.kind) {
-    case AnimKind::Open: {
-        // SPEC §3.1: 240 ms spring (mass=1, stiffness=380, damping=32), scale 0.88 -> 1.00, opacity 0->1 in first 120ms
-        const double sp = evalUnderdampedSpring(anim.elapsedMs / 1000.0, 380.0, 32.0);
-        const double sc = 0.88 + 0.12 * sp;
-        const double op = std::clamp(anim.elapsedMs / 120.0, 0.0, 1.0);
-        data *= QVector2D(sc, sc);
-        data += QPointF(cx * (1.0 - sc), cy * (1.0 - sc));
-        data.multiplyOpacity(op);
-        break;
-    }
-    case AnimKind::Close: {
-        // SPEC §3.1: 167 ms cubic-bezier(0.22, 0.61, 0.36, 1), scale 1.00 -> 0.90, opacity 1 -> 0
-        const double e = evalCubicBezier(t, 0.22, 0.61, 0.36, 1.0);
-        const double sc = 1.0 - 0.10 * e;
-        data *= QVector2D(sc, sc);
-        data += QPointF(cx * (1.0 - sc), cy * (1.0 - sc));
-        data.multiplyOpacity(std::clamp(1.0 - e, 0.0, 1.0));
-        break;
-    }
-    case AnimKind::MinimizeScale: {
-        // SPEC §3.1: 203 ms cubic-bezier(0.25, 0.1, 0.25, 1), opacity 1 -> 0.6 -> 0 in final 30 ms
-        const double e = evalCubicBezier(t, 0.25, 0.1, 0.25, 1.0);
-        const double sx = 1.0 + (anim.iconRect.width() / std::max(1.0, geom.width()) - 1.0) * e;
-        const double sy = 1.0 + (anim.iconRect.height() / std::max(1.0, geom.height()) - 1.0) * e;
-        const double tx = anim.iconRect.center().x() - cx;
-        const double ty = anim.iconRect.center().y() - cy;
-        data *= QVector2D(sx, sy);
-        data += QPointF(cx * (1.0 - sx) + tx * e, cy * (1.0 - sy) + ty * e);
-        const double remMs = anim.durationMs - anim.elapsedMs;
-        if (remMs <= 30.0) {
-            data.multiplyOpacity(std::clamp(remMs / 30.0 * 0.6, 0.0, 1.0));
-        } else {
-            data.multiplyOpacity(1.0 - 0.4 * e);
+    const auto anim = m_anims.constFind(w);
+    if (anim != m_anims.constEnd()) {
+        const auto pose = anim->transform(frameRect(w));
+        if (pose.opacity <= 0 || anim->frozenGenieMs >= Motion::genieMs
+            || (anim->kind == AnimKind::Genie && anim->path.progress() >= 1)) {
+            return true;
         }
-        break;
+        data *= QVector2D(pose.sx, pose.sy);
+        data += pose.offset;
+        data.multiplyOpacity(pose.opacity);
     }
-    case AnimKind::UnminimizeScale: {
-        // SPEC §3.1: 200 ms cubic-bezier(0.16, 1, 0.3, 1)
-        const double e = evalCubicBezier(t, 0.16, 1.0, 0.3, 1.0);
-        const double minSx = anim.iconRect.width() / std::max(1.0, geom.width());
-        const double minSy = anim.iconRect.height() / std::max(1.0, geom.height());
-        const double sx = minSx + (1.0 - minSx) * e;
-        const double sy = minSy + (1.0 - minSy) * e;
-        const double tx = (anim.iconRect.center().x() - cx) * (1.0 - e);
-        const double ty = (anim.iconRect.center().y() - cy) * (1.0 - e);
-        data *= QVector2D(sx, sy);
-        data += QPointF(cx * (1.0 - sx) + tx, cy * (1.0 - sy) + ty);
-        data.multiplyOpacity(std::clamp(0.4 + 0.6 * e, 0.0, 1.0));
-        break;
-    }
-    case AnimKind::MinimizeGenie:
-    case AnimKind::UnminimizeGenie:
-        // Deformed in OffscreenEffect::apply()
-        break;
-    case AnimKind::ReducedFadeIn: {
-        const double e = evalCubicBezier(t, 0.25, 0.1, 0.25, 1.0);
-        data.multiplyOpacity(e);
-        break;
-    }
-    case AnimKind::ReducedFadeOut: {
-        const double e = evalCubicBezier(t, 0.25, 0.1, 0.25, 1.0);
-        data.multiplyOpacity(1.0 - e);
-        break;
-    }
-    }
-
     return KWin::OffscreenEffect::paintWindow(renderTarget, viewport, w, mask, deviceRegion, data);
 }
 

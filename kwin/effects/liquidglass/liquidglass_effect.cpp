@@ -1,4 +1,6 @@
 #include "liquidglass_effect.h"
+#include "glass_protocol.h"
+#include <wayland/display.h>
 
 #include <core/rendertarget.h>
 #include <core/renderviewport.h>
@@ -30,13 +32,13 @@ namespace
 
 const QByteArray kCommonVertexShader = R"(
 uniform mat4 modelViewProjectionMatrix;
-in vec4 position;
-in vec2 texcoord;
+in vec4 vertex;
+in vec2 texCoord;
 out vec2 v_uv;
 
 void main() {
-    v_uv = texcoord;
-    gl_Position = modelViewProjectionMatrix * position;
+    v_uv = texCoord;
+    gl_Position = modelViewProjectionMatrix * vertex;
 }
 )";
 
@@ -206,18 +208,18 @@ void main() {
 }
 )";
 
-void drawQuad(KWin::GLVertexBuffer *vbo, float x, float y, float w, float h, bool flipV = false)
+void drawQuad(KWin::GLVertexBuffer *vbo, float x, float y, float w, float h,
+              float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1)
 {
-    const float v0 = flipV ? 1.0f : 0.0f;
-    const float v1 = flipV ? 0.0f : 1.0f;
     if (auto verts = vbo->map<KWin::GLVertex2D>(6)) {
-        (*verts)[0] = {{x, y}, {0.0f, v0}};
-        (*verts)[1] = {{x + w, y}, {1.0f, v0}};
-        (*verts)[2] = {{x + w, y + h}, {1.0f, v1}};
-        (*verts)[3] = {{x, y}, {0.0f, v0}};
-        (*verts)[4] = {{x + w, y + h}, {1.0f, v1}};
-        (*verts)[5] = {{x, y + h}, {0.0f, v1}};
+        (*verts)[0] = {{x, y}, {u0, v0}};
+        (*verts)[1] = {{x + w, y}, {u1, v0}};
+        (*verts)[2] = {{x + w, y + h}, {u1, v1}};
+        (*verts)[3] = {{x, y}, {u0, v0}};
+        (*verts)[4] = {{x + w, y + h}, {u1, v1}};
+        (*verts)[5] = {{x, y + h}, {u0, v1}};
         vbo->unmap();
+        vbo->setVertexCount(6);
         vbo->setAttribLayout(std::span(KWin::GLVertexBuffer::GLVertex2DLayout), sizeof(KWin::GLVertex2D));
         vbo->render(GL_TRIANGLES);
     }
@@ -228,6 +230,9 @@ void drawQuad(KWin::GLVertexBuffer *vbo, float x, float y, float w, float h, boo
 LiquidGlassEffect::LiquidGlassEffect()
 {
     reconfigure(ReconfigureAll);
+    if (auto *display = KWin::effects->waylandDisplay()) {
+        m_glassProtocol = std::make_unique<GlassProtocol>(*display);
+    }
     auto bus = QDBusConnection::sessionBus();
     bus.registerObject(
         QStringLiteral("/org/conjunction/KWin/LiquidGlass"),
@@ -245,6 +250,7 @@ LiquidGlassEffect::LiquidGlassEffect()
 LiquidGlassEffect::~LiquidGlassEffect()
 {
     QDBusConnection::sessionBus().unregisterObject(QStringLiteral("/org/conjunction/KWin/LiquidGlass"));
+    KWin::effects->makeOpenGLContextCurrent();
 }
 
 bool LiquidGlassEffect::supported()
@@ -271,6 +277,7 @@ void LiquidGlassEffect::SetRegions(const QString &windowTag, const QString &json
                                 o.value(QStringLiteral("y")).toDouble(),
                                 w, h);
         spec.cornerRadius = o.value(QStringLiteral("radius")).toDouble(16.0);
+        spec.opacity = qBound(0.0, o.value(QStringLiteral("opacity")).toDouble(1.0), 1.0);
         spec.isClear = o.value(QStringLiteral("clear")).toBool(false);
         spec.cornerMode = o.value(QStringLiteral("cornerMode")).toInt(0);
         const QString tintStr = o.value(QStringLiteral("tint")).toString();
@@ -346,12 +353,11 @@ bool LiquidGlassEffect::ensureShaders()
     return bool(m_blurShader) && bool(m_glassShader);
 }
 
-bool LiquidGlassEffect::ensureBuffers(const QSize &texSize)
+LiquidGlassEffect::Buffers *LiquidGlassEffect::buffersFor(const QSize &texSize)
 {
-    if (m_bufSize == texSize && m_capFbo && m_blurHFbo && m_blurVFbo) {
-        return true;
+    if (auto *cached = m_buffers.object(texSize)) {
+        return cached;
     }
-    m_bufSize = texSize;
 
     auto mkPair = [&](std::unique_ptr<KWin::GLTexture> &tex, std::unique_ptr<KWin::GLFramebuffer> &fbo) -> bool {
         tex = KWin::GLTexture::allocate(GL_RGBA8, texSize);
@@ -362,7 +368,19 @@ bool LiquidGlassEffect::ensureBuffers(const QSize &texSize)
         return fbo && fbo->valid();
     };
 
-    return mkPair(m_capTex, m_capFbo) && mkPair(m_blurHTex, m_blurHFbo) && mkPair(m_blurVTex, m_blurVFbo);
+    auto buffers = std::make_unique<Buffers>();
+    if (!mkPair(buffers->capture, buffers->captureFbo)
+        || !mkPair(buffers->horizontal, buffers->horizontalFbo)
+        || !mkPair(buffers->vertical, buffers->verticalFbo)) {
+        return nullptr;
+    }
+
+    // The Dock and menu bar alternate every frame. Cache at most six sets
+    // of three RGBA8 textures. A single oversized set evicts all the others.
+    const qsizetype bytes = qsizetype(texSize.width()) * texSize.height() * 3 * 4;
+    const auto cost = std::clamp(bytes, m_buffers.maxCost() / 6, m_buffers.maxCost());
+    auto *result = buffers.get();
+    return m_buffers.insert(texSize, buffers.release(), cost) ? result : nullptr;
 }
 
 QString LiquidGlassEffect::matchWindowTag(KWin::EffectWindow *w) const
@@ -378,25 +396,18 @@ QString LiquidGlassEffect::matchWindowTag(KWin::EffectWindow *w) const
     if (cap == QLatin1String("conjunction-overlay") || role == QLatin1String("conjunction-overlay") || cls.contains(QStringLiteral("conjunction-overlay"))) return QStringLiteral("overlay");
     if (cap == QLatin1String("conjunction-background") || role == QLatin1String("conjunction-background") || cls.contains(QStringLiteral("conjunction-background"))) return QStringLiteral("background");
 
-    if (cls.contains(QStringLiteral("conj-shelld")) || w->isDock()) {
+    if (cls.contains(QStringLiteral("conj-shelld"))) {
         const KWin::RectF g = w->frameGeometry();
         if (w->isDesktop()) {
             return QStringLiteral("background");
         }
-        // Wayland LayerShell topbar keeps isDock()==true even when expanded to Screen.height for open menus!
-        if (g.y() <= 2.0 && g.width() >= 400.0 && (g.height() <= 64.0 || (w->isDock() && m_registeredRegions.contains(QStringLiteral("topbar"))))) {
-            return QStringLiteral("topbar");
+        if (w->isDock()) {
+            // The menu bar stays anchored at the top even while its input
+            // window expands. Use the output origin on a stacked desktop.
+            const auto output = KWin::effects->clientArea(KWin::ScreenArea, w);
+            return std::abs(g.y() - output.y()) <= 2.0 ? QStringLiteral("topbar") : QStringLiteral("dock");
         }
-        if (g.y() > 200.0 && (w->isDock() || g.height() <= 380.0)) {
-            return QStringLiteral("dock");
-        }
-        if (g.height() >= 380.0 && g.width() >= 900.0) {
-            if (m_registeredRegions.value(QStringLiteral("topbar")).size() > 1
-                && m_registeredRegions.value(QStringLiteral("overlay")).isEmpty()) {
-                return QStringLiteral("topbar");
-            }
-            return QStringLiteral("overlay");
-        }
+        if (cap.isEmpty()) return QStringLiteral("overlay");
     }
     if (cls.contains(QStringLiteral("conjunction-files"))) return QStringLiteral("files");
     if (cls.contains(QStringLiteral("conjunction-settings"))) return QStringLiteral("settings");
@@ -417,10 +428,16 @@ bool LiquidGlassEffect::collectGlassRegions(KWin::EffectWindow *w, QList<GlassRe
 
     const KWin::RectF frame = w->frameGeometry();
 
-    // 1. Registered per-surface regions from conj-shelld / Conjunction apps
-    if (!tag.isEmpty() && m_registeredRegions.contains(tag)) {
-        const auto &regs = m_registeredRegions.value(tag);
-        for (const auto &r : regs) {
+    // Wayland geometry belongs to this buffer. Older clients publish by tag
+    // on D-Bus. An empty committed list must suppress any stale fallback.
+    const bool shell = tag == QLatin1String("overlay") || tag == QLatin1String("dock") || tag == QLatin1String("topbar");
+    const auto *regions = m_glassProtocol && shell ? m_glassProtocol->regions(w->surface()) : nullptr;
+    if (!regions) {
+        const auto legacy = m_registeredRegions.constFind(tag);
+        if (legacy != m_registeredRegions.cend()) regions = &legacy.value();
+    }
+    if (regions) {
+        for (const auto &r : *regions) {
             GlassRegionSpec world = r;
             world.localRect = QRectF(frame.x() + r.localRect.x(),
                                      frame.y() + r.localRect.y(),
@@ -428,9 +445,7 @@ bool LiquidGlassEffect::collectGlassRegions(KWin::EffectWindow *w, QList<GlassRe
                                      r.localRect.height());
             outRegions.append(world);
         }
-        if (!outRegions.isEmpty()) {
-            return true;
-        }
+        return !outRegions.isEmpty();
     }
 
     // 2. Menus and popups
@@ -499,6 +514,7 @@ void LiquidGlassEffect::prePaintWindow(KWin::RenderView *view, KWin::EffectWindo
 
 void LiquidGlassEffect::renderBackdropGlass(const KWin::RenderTarget &renderTarget,
                                             const KWin::RenderViewport &viewport,
+                                            const KWin::Region &deviceRegion,
                                             const KWin::RectF &glassRect,
                                             qreal cornerRadius,
                                             bool isClear,
@@ -506,7 +522,11 @@ void LiquidGlassEffect::renderBackdropGlass(const KWin::RenderTarget &renderTarg
                                             const QColor &tint,
                                             qreal opacity)
 {
-    if (!ensureShaders()) {
+    // A menu bar repaint can include the transparent overlay in the draw
+    // chain even though its contents are outside this frame's damage.
+    const auto devRect = viewport.mapToDeviceCoordinates(glassRect);
+    const auto damage = deviceRegion.intersected(devRect.toAlignedRect());
+    if (damage.isEmpty() || !ensureShaders()) {
         return;
     }
 
@@ -524,7 +544,8 @@ void LiquidGlassEffect::renderBackdropGlass(const KWin::RenderTarget &renderTarg
 
     const int texW = std::max(8, int(std::round(capRect.width() * 0.5)));
     const int texH = std::max(8, int(std::round(capRect.height() * 0.5)));
-    if (!ensureBuffers(QSize(texW, texH))) {
+    const auto *buffers = buffersFor(QSize(texW, texH));
+    if (!buffers) {
         return;
     }
 
@@ -532,8 +553,11 @@ void LiquidGlassEffect::renderBackdropGlass(const KWin::RenderTarget &renderTarg
     const GLboolean wasScissor = glIsEnabled(GL_SCISSOR_TEST);
     glDisable(GL_SCISSOR_TEST);
 
-    // 1. Blit in-bounds region behind glass surface from active renderTarget into m_capFbo
-    m_capFbo->blitFromRenderTarget(renderTarget, viewport, capRect.toRect(), KWin::Rect(0, 0, texW, texH));
+    // 1. Blit in-bounds region behind glass surface from active renderTarget into buffers->captureFbo
+    if (!buffers->captureFbo->blitFromRenderTarget(renderTarget, viewport, capRect.toRect(), KWin::Rect(0, 0, texW, texH))) {
+        if (wasScissor) glEnable(GL_SCISSOR_TEST);
+        return;
+    }
 
     // Determine exact SPEC §1.2 blur sigma_pt
     const qreal m = std::min(glassRect.width(), glassRect.height());
@@ -549,9 +573,9 @@ void LiquidGlassEffect::renderBackdropGlass(const KWin::RenderTarget &renderTarg
 
     glDisable(GL_BLEND);
 
-    // 2. Separable Gaussian H Pass -> m_blurHFbo
+    // 2. Separable Gaussian H Pass -> buffers->horizontalFbo
     {
-        KWin::GLFramebuffer::pushFramebuffer(m_blurHFbo.get());
+        KWin::GLFramebuffer::pushFramebuffer(buffers->horizontalFbo.get());
         KWin::ShaderBinder binder(m_blurShader.get());
         m_blurShader->setUniform(KWin::GLShader::Mat4Uniform::ModelViewProjectionMatrix, fboOrtho);
         m_blurShader->setUniform("u_tex", 0);
@@ -559,15 +583,15 @@ void LiquidGlassEffect::renderBackdropGlass(const KWin::RenderTarget &renderTarg
         m_blurShader->setUniform("u_sigmaPt", float(sigmaPt));
         m_blurShader->setUniform("u_stepPt", 2.0f);
         glActiveTexture(GL_TEXTURE0);
-        m_capTex->bind();
-        drawQuad(vbo, 0.0f, 0.0f, float(texW), float(texH), false);
-        m_capTex->unbind();
+        buffers->capture->bind();
+        drawQuad(vbo, 0.0f, 0.0f, float(texW), float(texH));
+        buffers->capture->unbind();
         KWin::GLFramebuffer::popFramebuffer();
     }
 
-    // 3. Separable Gaussian V Pass -> m_blurVFbo
+    // 3. Separable Gaussian V Pass -> buffers->verticalFbo
     {
-        KWin::GLFramebuffer::pushFramebuffer(m_blurVFbo.get());
+        KWin::GLFramebuffer::pushFramebuffer(buffers->verticalFbo.get());
         KWin::ShaderBinder binder(m_blurShader.get());
         m_blurShader->setUniform(KWin::GLShader::Mat4Uniform::ModelViewProjectionMatrix, fboOrtho);
         m_blurShader->setUniform("u_tex", 0);
@@ -575,9 +599,9 @@ void LiquidGlassEffect::renderBackdropGlass(const KWin::RenderTarget &renderTarg
         m_blurShader->setUniform("u_sigmaPt", float(sigmaPt));
         m_blurShader->setUniform("u_stepPt", 2.0f);
         glActiveTexture(GL_TEXTURE0);
-        m_blurHTex->bind();
-        drawQuad(vbo, 0.0f, 0.0f, float(texW), float(texH), false);
-        m_blurHTex->unbind();
+        buffers->horizontal->bind();
+        drawQuad(vbo, 0.0f, 0.0f, float(texW), float(texH));
+        buffers->horizontal->unbind();
         KWin::GLFramebuffer::popFramebuffer();
     }
 
@@ -590,7 +614,6 @@ void LiquidGlassEffect::renderBackdropGlass(const KWin::RenderTarget &renderTarg
 
     const QVector2D marginOffsetPt(float(glassRect.x() - capRect.x()),
                                    float(glassRect.y() - capRect.y()));
-    const KWin::RectF devRect = viewport.mapToDeviceCoordinates(glassRect);
     {
         KWin::ShaderBinder binder(m_glassShader.get());
         m_glassShader->setUniform(KWin::GLShader::Mat4Uniform::ModelViewProjectionMatrix, viewport.projectionMatrix());
@@ -608,9 +631,18 @@ void LiquidGlassEffect::renderBackdropGlass(const KWin::RenderTarget &renderTarg
         m_glassShader->setUniform("u_opacity", float(opacity));
 
         glActiveTexture(GL_TEXTURE0);
-        m_blurVTex->bind();
-        drawQuad(vbo, float(devRect.x()), float(devRect.y()), float(devRect.width()), float(devRect.height()), false);
-        m_blurVTex->unbind();
+        buffers->vertical->bind();
+        // Keep UVs relative to the entire lens, even on partial damage.
+        for (const auto &rect : damage.rects()) {
+            const auto part = devRect.intersected(KWin::RectF(rect));
+            if (part.isEmpty()) continue;
+            drawQuad(vbo, part.x(), part.y(), part.width(), part.height(),
+                     (part.left() - devRect.left()) / devRect.width(),
+                     (part.top() - devRect.top()) / devRect.height(),
+                     (part.right() - devRect.left()) / devRect.width(),
+                     (part.bottom() - devRect.top()) / devRect.height());
+        }
+        buffers->vertical->unbind();
     }
 
     if (!wasBlend) {
@@ -629,7 +661,8 @@ bool LiquidGlassEffect::drawWindow(const KWin::RenderTarget &renderTarget,
     if (collectGlassRegions(w, regs) && data.opacity() > 0.01) {
         for (const auto &r : regs) {
             const KWin::RectF kr(r.localRect.x(), r.localRect.y(), r.localRect.width(), r.localRect.height());
-            renderBackdropGlass(renderTarget, viewport, kr, r.cornerRadius, r.isClear, r.cornerMode, r.tint, data.opacity());
+            renderBackdropGlass(renderTarget, viewport, deviceRegion, kr, r.cornerRadius, r.isClear, r.cornerMode, r.tint,
+                                data.opacity() * r.opacity);
         }
     }
 

@@ -1,43 +1,251 @@
 import QtQuick
-import QtQuick.Layouts
 import Conjunction.Design
 
-// SPEC §4.2: Floating Clear Glass Dock with cosine-bell magnification (R = 3 * P0)
-// and 680 ms launch bounce keyframes.
 Item {
     id: root
     property Item backdropItem: null
+    readonly property bool layerDock: ShellState.layerShellMode && backdropItem === null
+    readonly property var pinnedItems: (ShellState.dockItems || []).filter(i => i.section !== "recent")
+    readonly property var recentItems: (ShellState.dockItems || []).filter(i => i.section === "recent")
 
-    readonly property int totalDockItems: 3
-        + (ShellState.dockItems ? ShellState.dockItems.length : 0)
-        + (ShellState.minimizedWindows ? ShellState.minimizedWindows.length : 0)
-        + (ShellState.mountedVolumes ? ShellState.mountedVolumes.length : 0)
-    readonly property real maxAvailableW: root.parent ? Math.max(360, root.parent.width - 24) : 1200
-    readonly property real baseTileSize: Math.min(ShellState.dockTileSize, Math.max(24, Math.floor((maxAvailableW - 44) / Math.max(1, totalDockItems * 1.14)))) // SPEC §4.2 nominal P0 = 54 pt (16-128)
-    readonly property real maxScale: ShellState.dockMagnification ? ShellState.dockScaleMax : 1.0
-    readonly property real capsuleHeight: baseTileSize + 20 // 74 pt at P0=54
-    readonly property real centerSpacing: 60.0 * (baseTileSize / 54.0)
-    readonly property real magRadius: 3.0 * baseTileSize // SPEC §4.2 cosine bell R = 3 * P0
+    // AX reports contiguous slots, with a separator taking 45% of one pitch.
+    readonly property real separatorPitch: 0.45
+    readonly property real pinnedEnd: 1 + pinnedItems.length
+    readonly property real recentStart: pinnedEnd + (recentItems.length ? separatorPitch : 0)
+    readonly property real minimizedStart: recentStart + recentItems.length + separatorPitch
+    readonly property real volumesStart: minimizedStart + (ShellState.minimizedWindows || []).length
+    readonly property real pitchCount: volumesStart + (ShellState.mountedVolumes || []).length + 1
 
-    implicitHeight: Math.max(108.5, Math.round(baseTileSize * 2.02))
+    // The layer window sizes itself to this item. Reserve the full excursion once
+    // so neither its origin nor the resting centers depend on the current hover.
+    readonly property real availableWidth: layerDock || !parent ? Screen.width : parent.width
+    readonly property real maxScale: ShellState.dockMagnification && !reduced ? Math.max(1, ShellState.dockScaleMax) : 1
+    // At three pitches each side has reached its maximum displacement.
+    readonly property real spread: 2 * Motion.dockEdgeOffset(3, 1, maxScale, 1)
+    readonly property real baseTileSize: Math.min(ShellState.dockTileSize,
+        Math.max(1, Math.floor((availableWidth - 48) / (pitchCount + spread))))
+    readonly property real maxTileSize: baseTileSize * maxScale
+    readonly property real capsuleHeight: baseTileSize + 20
+    readonly property real restingLeft: (width - pitchCount * baseTileSize) / 2
+    implicitHeight: Math.ceil(maxTileSize + 80)
     height: implicitHeight
-    width: Math.min(maxAvailableW + 24, Math.max(capsule.width + 80, 420))
+    width: Math.min(availableWidth, Math.max(420, 2 * Math.ceil((pitchCount + spread) * baseTileSize / 2 + 32)))
 
-    property bool pointerInside: dockMouse.containsMouse
-    property real pointerLocalX: -9999
-    property string hoveredTitle: ""
-    property real hoveredCenterX: 0
+    readonly property bool reduced: Appearance.reducedMotion
+    readonly property bool atEdge: hover.hovered && hover.point.position.y >= height - 4
+    readonly property bool pointerInside: hover.hovered && hover.point.position.y >= height - maxTileSize - 28
+        && hover.point.position.x >= restingLeft - 12 && hover.point.position.x < width - restingLeft + 12
+    property bool revealed: false
+    readonly property bool dockHidden: ShellState.dockAutoHide && !revealed && !contextMenuPresented && !dragging
+    property real exposure: 0
+    // The hidden slot starts 5 pt below the output.
+    readonly property real slide: (1 - exposure) * (baseTileSize + 26)
+    readonly property rect inputRect: contextMenuOpen && layerDock && parent
+        ? Qt.rect(-x, -y, parent.width, parent.height)
+        : exposure === 0 ? Qt.rect(0, height - 4, width, 4)
+        : Qt.rect(0, height - maxTileSize - 28, width, maxTileSize + 28)
+
+    // This handler stays on the fixed root. Child MouseAreas keep their clicks
+    // and grabs, including as an icon grows under a stationary pointer.
+    HoverHandler {
+        id: hover
+        blocking: false
+    }
+    Timer {
+        interval: Motion.dockRevealDelay
+        running: root.dockHidden && root.atEdge && root.exposure === 0
+        onTriggered: if (root.atEdge) root.revealed = true
+    }
+    function updateReveal() {
+        if (!ShellState.dockAutoHide || (!pointerInside && !atEdge)) revealed = false;
+        else if (exposure > 0) revealed = true;
+    }
+    onPointerInsideChanged: updateReveal()
+    onAtEdgeChanged: updateReveal()
+    Connections {
+        target: ShellState
+        function onDockAutoHideChanged() {
+            if (!ShellState.dockAutoHide) root.edgeReveal = false;
+            root.updateReveal();
+        }
+    }
+
+    function slideToTarget() {
+        slideAnimation.stop();
+        const target = dockHidden ? 0 : 1;
+        if (reduced || exposure === target) {
+            exposure = target;
+            return;
+        }
+        slideAnimation.to = target;
+        slideAnimation.duration = Math.round(Math.abs(target - exposure) * (dockHidden ? Motion.dockHide : Motion.dockShow));
+        slideAnimation.start();
+    }
+    NumberAnimation { id: slideAnimation; target: root; property: "exposure"; easing.type: Easing.InOutSine }
+    onDockHiddenChanged: if (ready) slideToTarget()
+    onExposureChanged: if (exposure === 0) edgeReveal = false
+    onRevealedChanged: if (revealed) edgeReveal = true
+    onReducedChanged: {
+        if (ready && reduced) {
+            slideToTarget();
+            bounceAnim.stop();
+            bouncingApp = "";
+            bounceProgress = 0;
+        }
+    }
+    property bool ready: false
+    Component.onCompleted: {
+        exposure = dockHidden ? 0 : 1;
+        ready = true;
+        scheduleRects();
+    }
+
+    // Hold the last position while leaving or using a menu. Shrink the same
+    // displaced edges with the slide instead of retargeting the exit.
+    property real pointerLocalX: width / 2
+    Binding on pointerLocalX {
+        when: (root.pointerInside || root.atEdge) && !root.contextMenuPresented && !root.dragging
+        value: hover.point.position.x
+        restoreMode: Binding.RestoreNone
+    }
+    Behavior on pointerLocalX {
+        enabled: root.magnification > 0 && !root.reduced
+        NumberAnimation { duration: Motion.dockTrack }
+    }
+    readonly property bool magnifying: !reduced && ShellState.dockMagnification && !dragging
+        && (pointerInside || atEdge || contextMenuPresented)
+    // Auto-hide uses the slide progress for both position and magnification.
+    property real hoverAmount: magnifying ? 1 : 0
+    Behavior on hoverAmount {
+        id: hoverAnimation
+        enabled: !root.reduced && !ShellState.dockAutoHide
+        NumberAnimation {
+            duration: hoverAnimation.targetValue ? Motion.dockMagnifyEnter : Motion.dockMagnifyExit
+            easing.type: Easing.InOutSine
+        }
+    }
+    property bool edgeReveal: false
+    readonly property real magnification: reduced || dragging || !ShellState.dockMagnification ? 0
+        : exposure * (edgeReveal ? 1 : hoverAmount)
+    function edge(pitch) {
+        const resting = restingLeft + (Appearance.isRTL ? pitchCount - pitch : pitch) * baseTileSize;
+        return resting + magnification * Motion.dockEdgeOffset(resting - pointerLocalX, baseTileSize, maxTileSize, baseTileSize);
+    }
+
+    property Item hoveredSlot: null
+    readonly property string hoveredTitle: hoveredSlot ? hoveredSlot.title : ""
+    readonly property real hoveredCenterX: hoveredSlot ? hoveredSlot.cx : pointerLocalX
+
+    component Slot: Item {
+        required property real startPitch
+        property real span: 1
+        property string title: ""
+        readonly property real leftEdge: root.edge(startPitch)
+        readonly property real rightEdge: root.edge(startPitch + span)
+        readonly property real cx: x + width / 2
+        readonly property real iconScale: width / root.baseTileSize
+        x: Math.min(leftEdge, rightEdge)
+        width: Math.abs(rightEdge - leftEdge)
+        height: (span === 1 ? width : root.baseTileSize) + 14
+        // In the trace the icon baseline is 21 pt above the screen edge.
+        y: root.capsuleHeight - height - 5
+        HoverHandler {
+            enabled: parent.title !== ""
+            blocking: false
+            onHoveredChanged: {
+                if (hovered) root.hoveredSlot = parent;
+                else if (root.hoveredSlot === parent) root.hoveredSlot = null;
+            }
+        }
+    }
+    component Divider: Slot {
+        span: root.separatorPitch
+        Rectangle {
+            anchors.centerIn: parent
+            width: 1
+            height: root.baseTileSize * 0.72
+            color: Theme.separatorColor
+        }
+    }
+
+    // Report icon bounds, excluding the indicator and hit area. LayerShell
+    // anchors bottom-center and does not supply global window coordinates.
+    readonly property point screenOrigin: Qt.point(Screen.virtualX + (Screen.width - width) / 2,
+                                                    Screen.virtualY + Screen.height - height)
+    property var reportedRects: ({})
+    function scheduleRects() {
+        if (layerDock && ready && !rectTimer.running) rectTimer.start();
+    }
+    onScreenOriginChanged: scheduleRects()
+    onLayerDockChanged: {
+        if (!layerDock) reportedRects = {};
+        else scheduleRects();
+    }
+    onBaseTileSizeChanged: scheduleRects()
+    onPitchCountChanged: scheduleRects()
+    onPinnedItemsChanged: scheduleRects()
+    onRecentItemsChanged: scheduleRects()
+    onVisibleChanged: if (visible) scheduleRects()
+    Timer { id: rectTimer; interval: 50; onTriggered: root.syncDockRects() }
+    // Send a new thumbnail as soon as the delegates have been laid out. The
+    // timer still coalesces position changes while the pointer is moving.
+    function syncThumbnailRects() {
+        if (!layerDock || !ready) return;
+        rectTimer.stop();
+        syncDockRects();
+    }
+    function syncDockRects() {
+        if (!layerDock) return;
+        const next = {};
+        // Minimized thumbnails take precedence over their owning app.
+        for (const repeater of [minRepeater, pinnedRepeater, recentRepeater]) {
+            for (let i = 0; i < repeater.count; ++i) {
+                const slot = repeater.itemAt(i);
+                if (!slot || !slot.windowIds.length) continue;
+                const icon = slot.iconItem;
+                const bounds = icon.mapToItem(root, 0, 0, icon.width, icon.height);
+                // Keep the destination on screen while the Dock is hidden.
+                const rect = Qt.rect(screenOrigin.x + bounds.x, screenOrigin.y + bounds.y - slide,
+                                     bounds.width, bounds.height);
+                for (const id of slot.windowIds) {
+                    if (!id || next[id]) continue;
+                    next[id] = rect;
+                    const old = reportedRects[id];
+                    if (old && Math.abs(old.x - rect.x) < 0.01 && Math.abs(old.y - rect.y) < 0.01
+                            && Math.abs(old.width - rect.width) < 0.01 && Math.abs(old.height - rect.height) < 0.01) {
+                        next[id] = old;
+                        continue;
+                    }
+                    ShellState.reportWindowDockRect(id, rect.x, rect.y, rect.width, rect.height);
+                }
+            }
+        }
+        // MotionEffect clears destinations with dimensions <= 2.
+        for (const id in reportedRects) {
+            if (!next[id]) ShellState.reportWindowDockRect(id, 0, 0, 1, 1);
+        }
+        reportedRects = next;
+    }
 
     // Right-click Dock context menu (macOS behavior: Open, Keep/Remove, Hide, Quit, Empty Trash)
     property bool contextMenuOpen: false
+    readonly property bool contextMenuPresented: contextMenuOpen || dockCtxMenu.opacity > 0
+    // Reserve the tallest icon before the pointer leaves its slot for the menu.
+    // The baseline is 21 points above the screen edge. Keep 10 points clear.
+    readonly property real contextMenuInset: Math.max(capsuleHeight + 8, maxTileSize + 21) + 10
+    readonly property int contextMenuExtent: Math.ceil(contextMenuInset + dockCtxMenu.height + 8)
+    onContextMenuPresentedChanged: {
+        if (!contextMenuPresented) {
+            contextMenuAppId = "";
+            contextMenuEntries = [];
+        }
+    }
     property real contextMenuX: 0
     property string contextMenuAppId: ""
     property var contextMenuEntries: []
 
     function closeContextMenu() {
         contextMenuOpen = false;
-        contextMenuAppId = "";
-        contextMenuEntries = [];
     }
 
     function openAppContextMenu(item, xCenter) {
@@ -70,27 +278,7 @@ Item {
         contextMenuOpen = true;
     }
 
-    // Cosine bell magnification factor w(d) = 0.5*(1 + cos(pi * d / R))
-    function computeMagScale(centerXInCapsule) {
-        if (!ShellState.dockMagnification || !root.pointerInside) return 1.0;
-        var ptrInCap = root.pointerLocalX - capsule.x;
-        var dist = Math.abs(ptrInCap - centerXInCapsule);
-        if (dist >= root.magRadius) return 1.0;
-        var w = 0.5 * (1.0 + Math.cos(Math.PI * dist / root.magRadius));
-        return 1.0 + (root.maxScale - 1.0) * w;
-    }
-
-    // Smooth auto-hide offset when dockAutoHide is enabled
-    readonly property bool dockHidden: ShellState.dockAutoHide && !pointerInside && !contextMenuOpen && !dragging
-    transform: Translate {
-        y: root.dockHidden ? (root.capsuleHeight + 12) : 0
-        Behavior on y { NumberAnimation { duration: Motion.duration(220); easing.type: Easing.OutCubic } }
-    }
-
-    readonly property var pinnedItems: (ShellState.dockItems || []).filter(function (i) { return i.section !== "recent"; })
-    readonly property var recentItems: (ShellState.dockItems || []).filter(function (i) { return i.section === "recent"; })
-
-    // ---- Drag & drop: reorder pinned apps, pin a recent app by dropping it among the
+    // Drag & drop: reorder pinned apps, pin a recent app by dropping it among the
     // pinned ones, remove by dragging it up out of the dock (macOS behaviour).
     property string dragAppId: ""
     property bool dragFromPinned: false
@@ -104,18 +292,17 @@ Item {
             var it = pinnedRepeater.itemAt(i);
             if (!it || it.appId === root.dragAppId) continue;
             var c = it.mapToItem(root, it.width * 0.5, 0).x;
-            if (c < xInRoot) ++idx;
+            if (Appearance.isRTL ? c > xInRoot : c < xInRoot) ++idx;
         }
         return idx;
     }
     function finishDrag() {
         var id = root.dragAppId;
         if (id === "") return;
-        var lastPinned = pinnedRepeater.count > 0 ? pinnedRepeater.itemAt(pinnedRepeater.count - 1) : null;
-        var pinnedEnd = lastPinned ? lastPinned.mapToItem(root, lastPinned.width, 0).x + 6 : capsule.x + 80;
+        const end = root.edge(root.pinnedEnd);
         if (root.dragOutside) {
             if (root.dragFromPinned) ShellState.unpinApp(id);
-        } else if (root.dragPos.x <= pinnedEnd) {
+        } else if (Appearance.isRTL ? root.dragPos.x >= end - 6 : root.dragPos.x <= end + 6) {
             ShellState.moveDockItem(id, root.pinnedDropIndex(root.dragPos.x));
         } else if (root.dragFromPinned) {
             ShellState.unpinApp(id);
@@ -123,62 +310,61 @@ Item {
         root.dragAppId = "";
     }
 
+    // ShellState replaces delegates when an app starts. Keep the launch
+    // animation on the Dock so it survives a model refresh.
+    property string bouncingApp: ""
+    property int remainingBounces: 0
+    property real bounceProgress: 0
+    readonly property real bounceY: {
+        if (!bouncingApp) return 0;
+        const index = pinnedItems.findIndex(item => item.id === bouncingApp);
+        const pitch = index >= 0 ? 1 + index : recentStart + recentItems.findIndex(item => item.id === bouncingApp);
+        return Motion.dockBounceOffset(bounceProgress, Math.abs(edge(pitch + 1) - edge(pitch)));
+    }
+    onBounceYChanged: scheduleRects()
+    NumberAnimation {
+        id: bounceAnim
+        target: root
+        property: "bounceProgress"
+        from: 0
+        to: 1
+        duration: Motion.dockBouncePeriod
+        onFinished: {
+            // Finish the current arc when the first window arrives. Bound
+            // launches that fail or never create a window to eight cycles.
+            const app = ShellState.dockItems.find(item => item.id === root.bouncingApp);
+            if (app && !app.running && !root.reduced && --root.remainingBounces > 0)
+                restart();
+            else
+                root.bouncingApp = "";
+        }
+    }
+
     Component {
         id: appDelegate
-        Item {
+        Slot {
             id: appSlot
+            required property var modelData
+            required property int index
+            startPitch: (modelData.section === "recent" ? root.recentStart : 1) + index
+            title: modelData.name || modelData.id
             readonly property string appId: modelData.id
-            readonly property real baseW: root.baseTileSize
-            readonly property real targetScale: root.dragging ? 1.0 : root.computeMagScale(x + baseW * 0.5 + 12)
-            // Smooth neighbor push during magnification (macOS Dock parabolic spread)
-            width: Math.round(baseW * (1.0 + (targetScale - 1.0) * 0.55))
-            Behavior on width { NumberAnimation { duration: Appearance.reducedMotion ? 70 : 110; easing.type: Easing.OutCubic } }
-            height: root.baseTileSize + 14
-            readonly property real cx: x + width * 0.5
-            property real bounceY: 0
+            readonly property var windowIds: modelData.windowIds || []
+            readonly property Item iconItem: appIcon
+            onXChanged: root.scheduleRects()
+            onWidthChanged: root.scheduleRects()
             opacity: root.dragAppId === appId ? 0.25 : 1.0
-            Behavior on opacity { NumberAnimation { duration: 120 } }
-
-            // Report exact screen-space dock icon rect to KWin MotionEffect for authentic Genie minimize
-            function syncDockRects() {
-                if (!ShellState.layerShellMode || !modelData.windowIds || modelData.windowIds.length === 0) return;
-                var pt = appSlot.mapToItem(null, 0, 0);
-                var winX = (Screen.width - Math.max(480, root.width)) * 0.5 + pt.x;
-                var winY = Screen.height - root.height + pt.y;
-                for (var i = 0; i < modelData.windowIds.length; ++i) {
-                    ShellState.reportWindowDockRect(modelData.windowIds[i], winX, winY, appSlot.width, appSlot.height);
-                }
-            }
-            onXChanged: syncDockRects()
-            Component.onCompleted: Qt.callLater(syncDockRects)
-            Connections {
-                target: ShellState
-                function onDockItemsChanged() { appSlot.syncDockRects(); }
-            }
-
-            // SPEC §4.2 Launch Bounce: 680 ms keyframes 0 -> -22 -> 0 -> -10 -> 0 -> -3 -> 0 pt
-            SequentialAnimation {
-                id: bounceAnim
-                running: false
-                NumberAnimation { target: appSlot; property: "bounceY"; to: -22; duration: 150; easing.type: Easing.OutQuad }
-                NumberAnimation { target: appSlot; property: "bounceY"; to: 0;   duration: 140; easing.type: Easing.InQuad }
-                NumberAnimation { target: appSlot; property: "bounceY"; to: -10; duration: 120; easing.type: Easing.OutQuad }
-                NumberAnimation { target: appSlot; property: "bounceY"; to: 0;   duration: 110; easing.type: Easing.InQuad }
-                NumberAnimation { target: appSlot; property: "bounceY"; to: -3;  duration: 80;  easing.type: Easing.OutQuad }
-                NumberAnimation { target: appSlot; property: "bounceY"; to: 0;   duration: 80;  easing.type: Easing.InQuad }
-            }
+            Behavior on opacity { NumberAnimation { duration: Motion.spatialDuration(120) } }
 
             AppIcon {
+                id: appIcon
                 width: root.baseTileSize
                 height: root.baseTileSize
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: 8 - appSlot.bounceY
-                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottomMargin: 8 - (root.bouncingApp === appSlot.appId ? root.bounceY : 0)
+                x: (parent.width - width) / 2
                 transformOrigin: Item.Bottom
-                scale: appSlot.targetScale
-                Behavior on scale {
-                    NumberAnimation { duration: Appearance.reducedMotion ? 80 : 120; easing.type: Easing.OutCubic }
-                }
+                scale: appSlot.iconScale
                 appId: modelData.id
                 iconName: modelData.icon || ""
             }
@@ -201,34 +387,36 @@ Item {
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 property point pressPos
                 property bool movedFar: false
-                onEntered: {
-                    root.hoveredTitle = modelData.name || modelData.id;
-                    root.hoveredCenterX = appSlot.cx + 12;
-                }
                 onPressed: (m) => {
-                    if (m.button === Qt.RightButton) return;
-                    pressPos = Qt.point(m.x, m.y);
                     movedFar = false;
+                    if (m.button === Qt.RightButton) return;
+                    pressPos = appSlot.mapToItem(root, m.x, m.y);
                 }
                 onPositionChanged: (m) => {
                     if (!pressed || (m.buttons & Qt.RightButton)) return;
-                    if (!movedFar && Math.abs(m.x - pressPos.x) + Math.abs(m.y - pressPos.y) > 10) {
+                    const pos = appSlot.mapToItem(root, m.x, m.y);
+                    if (!movedFar && Math.abs(pos.x - pressPos.x) + Math.abs(pos.y - pressPos.y) > 10) {
                         movedFar = true;
                         root.dragFromPinned = modelData.section !== "recent";
                         root.dragAppId = modelData.id;
                     }
-                    if (movedFar) root.dragPos = appSlot.mapToItem(root, m.x, m.y);
+                    if (movedFar) root.dragPos = pos;
                 }
                 onReleased: { if (movedFar) root.finishDrag(); }
-                onCanceled: root.dragAppId = ""
+                onCanceled: {
+                    movedFar = false;
+                    root.dragAppId = "";
+                }
                 onClicked: (m) => {
                     if (m.button === Qt.RightButton) {
-                        root.openAppContextMenu(modelData, capsule.x + appSlot.cx + 12);
+                        root.openAppContextMenu(modelData, appSlot.cx);
                         return;
                     }
                     if (movedFar) return;
                     root.closeContextMenu();
                     if (!modelData.running && !Appearance.reducedMotion) {
+                        root.bouncingApp = appSlot.appId;
+                        root.remainingBounces = 8;
                         bounceAnim.restart();
                     }
                     ShellState.focusApp(modelData.id);
@@ -247,7 +435,7 @@ Item {
         y: root.dragPos.y - height * 0.5
         opacity: root.dragOutside ? 0.45 : 0.95
         scale: root.dragOutside ? 0.85 : 1.05
-        Behavior on scale { NumberAnimation { duration: 120 } }
+        Behavior on scale { NumberAnimation { duration: Motion.spatialDuration(120) } }
         appId: root.dragAppId
         iconName: {
             var all = ShellState.dockItems || [];
@@ -259,16 +447,19 @@ Item {
     // Floating 26 pt Clear Glass tooltip 8 pt above magnified icon (SPEC §4.2)
     GlassSurface {
         id: tooltipPill
-        visible: !root.contextMenuOpen && ((root.pointerInside && root.hoveredTitle !== "" && !root.dragging) || (root.dragOutside && root.dragFromPinned))
-        x: Math.max(8, Math.min(root.width - width - 8, capsule.x + root.hoveredCenterX - width * 0.5))
-        y: capsule.y - (root.baseTileSize * (root.maxScale - 1.0)) - height - 8
+        // A rising slot can cross the pointer before its icon clears the edge.
+        visible: root.exposure === 1 && !root.dockHidden && !root.contextMenuPresented
+            && ((root.pointerInside && root.hoveredTitle !== "" && !root.dragging)
+                || (root.dragOutside && root.dragFromPinned))
+        x: Math.max(8, Math.min(root.width - width - 8, root.hoveredCenterX - width * 0.5))
+        y: capsule.y - (root.hoveredSlot ? root.hoveredSlot.width - root.baseTileSize : 0) - height - 8
         width: Math.min(tipText.implicitWidth + 24, root.width - 16)
         height: 26
         variant: "clear"
         cornerRadius: 13
         shadowPreset: "pill"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && visible
+        compositorGlass: root.layerDock
         compositorWindowTag: "dock"
         compositorRegionId: "dock-tooltip"
         z: 20
@@ -288,20 +479,27 @@ Item {
     // Floating Right-Click Context Menu above Dock icon
     GlassSurface {
         id: dockCtxMenu
-        visible: root.contextMenuOpen && root.contextMenuEntries.length > 0
+        visible: root.contextMenuPresented
+        enabled: root.contextMenuOpen
         width: 196
         height: ctxCol.implicitHeight + 12
         x: Math.max(8, Math.min(root.width - width - 8, root.contextMenuX - width * 0.5))
-        y: capsule.y - height - 10
+        y: Math.max(-root.y + 8, root.height - root.contextMenuInset - height)
         variant: "regular"
         cornerRadius: Geometry.radiusMenu
         shadowPreset: "popover"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && visible
+        compositorGlass: root.layerDock
         compositorWindowTag: "dock"
         compositorRegionId: "dock-ctxmenu"
-        opacity: visible ? 1.0 : 0.0
-        Behavior on opacity { NumberAnimation { duration: Motion.duration(70); easing.type: Easing.OutCubic } }
+        opacity: root.contextMenuOpen ? 1 : 0
+        Behavior on opacity {
+            id: menuFade
+            NumberAnimation {
+                duration: Motion.duration(menuFade.targetValue ? Motion.menuOpen : Motion.menuClose)
+                easing.type: Easing.InOutSine
+            }
+        }
         z: 50
 
         Column {
@@ -367,47 +565,42 @@ Item {
 
     GlassSurface {
         id: capsule
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 8
-        width: dockRow.implicitWidth + 24
+        x: Math.min(root.edge(0), root.edge(root.pitchCount)) - 12
+        y: root.height - height - 8 + root.slide
+        width: Math.abs(root.edge(root.pitchCount) - root.edge(0)) + 24
+        visible: root.exposure > 0
         height: root.capsuleHeight
         variant: "clear"
         cornerRadius: Math.min(height * 0.28, 24)
         shadowPreset: "popover"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && !root.dockHidden
+        compositorGlass: root.layerDock
         compositorWindowTag: "dock"
         compositorRegionId: "dock-capsule"
         z: 10
     }
 
-    Row {
+    Item {
         id: dockRow
-        anchors.verticalCenter: capsule.verticalCenter
-        anchors.horizontalCenter: capsule.horizontalCenter
-        spacing: Math.max(4, root.centerSpacing - root.baseTileSize)
+        y: capsule.y
+        width: root.width
+        height: capsule.height
+        visible: root.exposure > 0
         z: 15
 
-        // App Launcher Special Icon (leading utility)
-        Item {
+        Slot {
             id: launcherSlot
-            width: root.baseTileSize
-            height: root.baseTileSize + 14
-            readonly property real cx: x + width * 0.5
-            readonly property real targetScale: root.computeMagScale(cx + 12)
+            startPitch: 0
+            title: "App Launcher"
 
             Item {
                 width: root.baseTileSize
                 height: root.baseTileSize
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 8
-                anchors.horizontalCenter: parent.horizontalCenter
+                x: (parent.width - width) / 2
                 transformOrigin: Item.Bottom
-                scale: launcherSlot.targetScale
-                Behavior on scale {
-                    NumberAnimation { duration: Appearance.reducedMotion ? 80 : 120; easing.type: Easing.OutCubic }
-                }
+                scale: launcherSlot.iconScale
 
                 AppIcon {
                     anchors.fill: parent
@@ -430,7 +623,6 @@ Item {
             MouseArea {
                 anchors.fill: parent
                 hoverEnabled: true
-                onEntered: { root.hoveredTitle = "App Launcher"; root.hoveredCenterX = launcherSlot.cx + 12; }
                 onClicked: ShellState.toggleAppLauncher()
             }
         }
@@ -443,55 +635,39 @@ Item {
         }
 
         // Section 2: recent apps (running unpinned apps + the last few used).
-        Item {
-            visible: root.recentItems.length > 0
-            width: visible ? 9 : 0
-            height: root.baseTileSize
-            anchors.verticalCenter: parent.verticalCenter
-            Rectangle {
-                anchors.centerIn: parent
-                width: 1
-                height: root.baseTileSize * 0.72
-                color: Theme.separatorColor
-            }
-        }
+        Divider { visible: root.recentItems.length > 0; startPitch: root.pinnedEnd }
         Repeater {
             id: recentRepeater
             model: root.recentItems
             delegate: appDelegate
         }
 
-        // Hairline Divider separating Minimized Windows, Mounted Volumes & Trash
-        Item {
-            width: 9
-            height: root.baseTileSize
-            anchors.verticalCenter: parent.verticalCenter
-            Rectangle {
-                anchors.centerIn: parent
-                width: 1
-                height: root.baseTileSize * 0.72
-                color: Theme.separatorColor
-            }
-        }
+        Divider { startPitch: root.recentStart + root.recentItems.length }
 
-        // Minimized Windows Section
         Repeater {
+            id: minRepeater
+            onItemAdded: Qt.callLater(root.syncThumbnailRects)
+            onItemRemoved: Qt.callLater(root.syncThumbnailRects)
             model: ShellState.minimizedWindows
-            delegate: Item {
+            delegate: Slot {
                 id: minSlot
-                width: root.baseTileSize
-                height: root.baseTileSize + 14
-                readonly property real cx: x + width * 0.5
-
+                required property var modelData
+                required property int index
+                startPitch: root.minimizedStart + index
+                title: modelData.title || modelData.appName || "Minimized Window"
+                readonly property var windowIds: [modelData.internalId]
+                readonly property Item iconItem: thumbnail
+                onXChanged: root.scheduleRects()
+                onWidthChanged: root.scheduleRects()
                 Item {
+                    id: thumbnail
                     width: root.baseTileSize * 0.92
                     height: root.baseTileSize * 0.76
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 12
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    x: (parent.width - width) / 2
                     transformOrigin: Item.Bottom
-                    scale: root.computeMagScale(minSlot.cx + 12)
-                    Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                    scale: minSlot.iconScale
 
                     Rectangle {
                         anchors.fill: parent
@@ -513,10 +689,6 @@ Item {
                 MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
-                    onEntered: {
-                        root.hoveredTitle = modelData.title || modelData.appName || "Minimized Window";
-                        root.hoveredCenterX = minSlot.cx + 12;
-                    }
                     onClicked: ShellState.unminimizeWindow(modelData.internalId)
                 }
             }
@@ -525,20 +697,21 @@ Item {
         // Mounted Disk Images / Volumes
         Repeater {
             model: ShellState.mountedVolumes
-            delegate: Item {
+            delegate: Slot {
                 id: volSlot
-                width: root.baseTileSize
-                height: root.baseTileSize + 14
-                readonly property real cx: x + width * 0.5
+                required property var modelData
+                required property int index
+                startPitch: root.volumesStart + index
+                title: modelData.name || "Mounted Disk"
 
                 Item {
                     width: root.baseTileSize
                     height: root.baseTileSize
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 8
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    x: (parent.width - width) / 2
                     transformOrigin: Item.Bottom
-                    scale: root.computeMagScale(volSlot.cx + 12)
+                    scale: volSlot.iconScale
 
                     AppIcon {
                         anchors.fill: parent
@@ -553,21 +726,16 @@ Item {
                 MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
-                    onEntered: {
-                        root.hoveredTitle = modelData.name || "Mounted Disk";
-                        root.hoveredCenterX = volSlot.cx + 12;
-                    }
                     onClicked: ShellState.openPath(modelData.mountPoint)
                 }
             }
         }
 
-        // Trash <-> Eject Morph Tile (SPEC §4.2: Trash icon morphs to Eject on drag)
-        Item {
+        // The Trash tile switches to Eject during a volume drag.
+        Slot {
             id: trashSlot
-            width: root.baseTileSize
-            height: root.baseTileSize + 14
-            readonly property real cx: x + width * 0.5
+            startPitch: root.pitchCount - 1
+            title: showEject ? "Eject Volume" : (ShellState.trashFull ? "Trash (Items)" : "Trash")
             readonly property bool showEject: ShellState.isDraggingDockItem
 
             Item {
@@ -575,10 +743,9 @@ Item {
                 height: root.baseTileSize
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 8
-                anchors.horizontalCenter: parent.horizontalCenter
+                x: (parent.width - width) / 2
                 transformOrigin: Item.Bottom
-                scale: root.computeMagScale(trashSlot.cx + 12)
-                Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                scale: trashSlot.iconScale
 
                 AppIcon {
                     anchors.fill: parent
@@ -602,13 +769,9 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                onEntered: {
-                    root.hoveredTitle = trashSlot.showEject ? "Eject Volume" : (ShellState.trashFull ? "Trash (Items)" : "Trash");
-                    root.hoveredCenterX = trashSlot.cx + 12;
-                }
                 onClicked: (m) => {
                     if (m.button === Qt.RightButton) {
-                        root.openTrashContextMenu(capsule.x + trashSlot.cx + 12);
+                        root.openTrashContextMenu(trashSlot.cx);
                         return;
                     }
                     root.closeContextMenu();
@@ -620,21 +783,6 @@ Item {
                     }
                 }
             }
-        }
-    }
-
-    // Track pointer position across entire dock band for smooth magnification
-    MouseArea {
-        id: dockMouse
-        anchors.fill: capsule
-        hoverEnabled: true
-        acceptedButtons: Qt.NoButton
-        onPositionChanged: (mouse) => {
-            root.pointerLocalX = capsule.x + mouse.x;
-        }
-        onExited: {
-            root.pointerLocalX = -9999;
-            root.hoveredTitle = "";
         }
     }
 }
