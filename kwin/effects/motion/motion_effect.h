@@ -1,5 +1,7 @@
 #pragma once
 
+#include "motion_geometry.h"
+
 #include <effect/effectwindow.h>
 #include <effect/globals.h>
 #include <effect/offscreeneffect.h>
@@ -43,29 +45,19 @@ private Q_SLOTS:
     void onSettingChanged(const QString &key, const QDBusVariant &value);
 
 private:
-    enum class AnimKind {
-        Open,
-        Close,
-        MinimizeGenie,
-        UnminimizeGenie,
-        MinimizeScale,
-        UnminimizeScale,
-        ReducedFadeIn,
-        ReducedFadeOut
-    };
-
-    struct WindowAnim {
-        AnimKind kind;
-        double elapsedMs = 0.0;
-        double durationMs = 240.0;
-        QRectF iconRect;
+    using AnimKind = Motion::AnimKind;
+    struct WindowAnim : Motion::Animation {
+        int role;
+        qint64 lastNs = 0;
         KWin::EffectWindowDeletedRef deletedRef;
         KWin::EffectWindowVisibleRef visibleRef;
     };
 
     bool shouldAnimateWindow(KWin::EffectWindow *w) const;
     QRectF resolveTargetIconRect(KWin::EffectWindow *w) const;
-    void startAnim(KWin::EffectWindow *w, AnimKind kind, bool keepDeleted = false, bool keepVisible = false);
+    void startAnim(KWin::EffectWindow *w, int role);
+    void finishAnim(KWin::EffectWindow *w);
+    void setReducedMotion(bool enabled);
     void updateHotCorners();
 
     void apply(KWin::EffectWindow *window, int mask, KWin::WindowPaintData &data, KWin::WindowQuadList &quads) override;
@@ -73,8 +65,6 @@ private:
     QHash<KWin::EffectWindow *, WindowAnim> m_anims;
     QHash<QString, QRectF> m_dockRects;
     QElapsedTimer m_frameTimer;
-    qint64 m_lastNs = 0;
-    bool m_needsFinalRepaint = false;
 
     bool m_reducedMotion = false;
     bool m_useGenie = true;

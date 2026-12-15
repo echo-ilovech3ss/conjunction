@@ -225,7 +225,7 @@ $$R_{\text{inner}} = \max\!\bigl(R_{\min},\; R_{\text{outer}} - \text{padding}\b
 | Sheet / Modal Dialog | `16.0` (standard), `26.0` (large glass sheet) | Concentric with footer `14 pt` alert pills at `12 pt` bottom margin |
 | Popover / Floating Menu | `14.0` (popover), `12.0` (context/pull-down menu) | Menu hover highlight item inset `4 pt` -> `8 pt` inner radius |
 | Control Center Module Tile (`2x2` / `4x1` / `2x1` / `1x1`) | `h / 2` (`32.0` capsule for `64 pt` rows), `24.0` (`2x2` `140x140`) | `12 pt` inter-module gutter |
-| Dock Background Pill | `h / 2` (full capsule `~36.5–54 pt`) or `24.0` fixed cap | `5.5 pt` margin from bottom screen edge |
+| Dock background | Use 28% of the capsule height for the corner radius, capped at 24 points. | Leave 8 points below the capsule. |
 | Quick Search Capsule | `h / 2` (`32.75 pt` for `65.5 pt` bar) | Quick action circles `h / 2` (`32.0 pt`) |
 | Push Button (Regular `32 pt`, Pill `28 pt`) | `h / 2` (capsule) or `8.0` (classic) | Liquid Glass toolbar buttons are `h / 2 = 18.0 pt` circles/capsules |
 | Segmented Control (`Toolbar 25 pt` / `Regular 24 pt`) | `h / 2` (outer track), `(h - 4)/2` (active thumb) | `2 pt` internal inset |
@@ -391,56 +391,44 @@ Measured semantic token resolution across Normal & Accessibility High Contrast:
 
 ---
 
-## 3. Motion System
+## 3. Motion system
 
-All motion parameters were empirically captured on Retina `120 Hz` VFR screen recordings (`ffprobe` timestamps + frame RMSE curves). Where spring physics drive transitions, equivalent `stiffness / damping` (`mass = 1.0`) and `cubic-bezier` fallbacks are provided for KWin/QML implementations.
+See the [measurement notes](motion-measurements.md) for the capture procedure, fit errors and limits. Use elapsed time in milliseconds. The clock starts when the transition starts. Launch and scheduling delays are separate.
 
-### 3.1 Transition Timing & Spring Table
+### 3.1 Timing and movement
 
-| Transition | Measured Duration (`ms`) | Curve / Physics Model | Visual & Spatial Behavior |
-|---|---|---|---|
-| **Window Open** (`Cmd+N`) | `230–250` | Underdamped spring (`mass=1, stiffness=380, damping=32`) | Scale `0.88 -> 1.00`, opacity `0 -> 1` in first `~120 ms` |
-| **Window Close** (`Cmd+W`) | `167` | Ease-out (`cubic-bezier(0.22, 0.61, 0.36, 1)`) | Scale `1.00 -> 0.90`, opacity `1 -> 0` smoothly |
-| **Minimize (Genie)** | `400–450` (`308` active warp, `625` w/ Dock settle) | `cubic-bezier(0.42, 0.0, 0.58, 1.0)` mesh warp | 2-phase: top corners pinch inward while bottom edge pulls into Dock icon (`y` funnel curves `x(t)` sinusoidally between left/right window edges and target tile bounds) |
-| **Unminimize (Genie)** | `~310` active warp | Inverse funnel ease-out | Emerges from Dock tile center (`w_tile -> w_win`), top edge expands last |
-| **Minimize (Scale)** | `203` | `cubic-bezier(0.25, 0.1, 0.25, 1.0)` | Uniform scale down + linear translation toward Dock tile, opacity `1 -> 0.6 -> 0` in final `30 ms` |
-| **Unminimize (Scale)** | `200` (`125` expand) | `cubic-bezier(0.16, 1.0, 0.3, 1.0)` | Expands linearly from tile rect to window rect |
-| **Dock Autohide Slide-In** | `303` | Out-quad / spring (`stiffness=340, damping=34`) | Vertical Y slide from `bottomEdge + dockH + margin` to `bottomEdge - margin` (`5.5 pt`) |
-| **Dock Autohide Slide-Out** | `292` | `cubic-bezier(0.4, 0.0, 1.0, 1.0)` (ease-in-out) | Vertical Y slide off-screen after pointer leaves Dock trigger zone (`~100 ms` dwell optional) |
-| **Dock Magnification Enter** | `208` | Tight spring (`stiffness=420, damping=34`) | Smooth icon growth + neighbor horizontal push without overshoot |
-| **Dock Magnification Exit** | `183` | Fast ease-out | Smoothly collapses magnified pill width back to nominal pitch |
-| **Dock Launch Bounce** | `~680` period (`peak1 ~120ms`, `trough1 ~412ms`) | Vertical harmonic gravity bounce (`-sin` half-waves, `amplitude ~ 0.38 * tilesize` decaying gently) | Vertical `-Y` hop up to ~38% tile height, squash/zero bounce past bottom baseline; repeats until window maps (`<= 60s` timeout) |
-| **Menu Open** | `50–100` (`~65`) | Snappy ease-out / immediate snap | Opacity `0 -> 1` + optional `2 pt` drop along anchor edge |
-| **Menu Close** | `133` | Ease-out (`cubic-bezier(0.22, 1, 0.36, 1)`) | Fast fade out `1 -> 0` (menu highlight flashes `1x` crisp feedback on selected item if activated before fade) |
-| **Sheet Open** | `300–350` (`~183` primary slide) | Critically damped spring (`stiffness=280, damping=33`) | Slides downward out of host window titlebar underside while clipping to titlebar bottom line + scrim darken (`0 -> 0.28` alpha) |
-| **Sheet Close** | `333` (`44%@100ms, 86%@217ms, 100%@333ms`) | `cubic-bezier(0.25, 0.8, 0.25, 1.0)` | Retracts upward into titlebar clip seam while scrim fades |
-| **Popover Open** | `158` | Spring (`stiffness=450, damping=35`) | Scale `0.94 -> 1.00` from anchor arrow, opacity `0 -> 1` |
-| **Popover Close** | `150` (`4.3%` tiny spring settle `@92ms`) | Fast spring (`stiffness=480, damping=36`) | Scale `1.00 -> 0.94`, opacity `1 -> 0` |
-| **Control Center Open** | `145–150` (`99.2%` @ `142 ms`) | Fast spring (`stiffness=460, damping=36`) | Unfurls from top-right menu item (`scale 0.92 -> 1.0`, opacity `0 -> 1`) |
-| **Control Center Close** | `240–280` | Ease-out (`0.22, 1, 0.36, 1`) | Collapses scale slightly + opacity fade `1 -> 0` |
-| **Notification Center Open** | `~300` (`250–500` content dependent) | Spring slide from right (`stiffness=300, damping=33`) | Widget stack slides horizontally from `screenW` -> `screenW - cardW - 16pt` |
-| **Notification Center Close** | `242` | Ease-out (`cubic-bezier(0.4, 0, 0.2, 1)`) | Slides back right + opacity `1 -> 0` |
-| **Quick Search Open** | `~170` | Tight pop spring (`stiffness=440, damping=35`) | Centered bar expands (`0.96 -> 1.00`), opacity `0 -> 1` |
-| **Quick Search Close** | `~217` | Smooth ease-out | Opacity `1 -> 0` + slight vertical collapse |
-| **Mission Control Enter** | `525` | Crit-damped spring (`stiffness=220, damping=29`) | Windows declutter/scale to non-overlapping grid while top `Spaces Bar` (`~135 pt`) slides down from under Menu Bar and desktop dims (`~0.25` dim + blur) |
-| **Mission Control Exit** | `492` | Crit-damped spring (`stiffness=240, damping=31`) | Target space window scales up cleanly to full frame |
-| **Spaces Horizontal Swipe** | `~550` (`95%` settle) / `~1000` (asymptotic tail) | Tracked 1:1 on gesture drag; release snaps via overdamped scroll spring (`stiffness=180, damping=28`) | Outgoing workspace translates horizontally `-1.0 * screenW` adjacent to incoming workspace with `~32 pt` inter-space black gap (`gap = 0.018 * screenW`) |
-| **Button Hover / Press Feedback** | `<= 25` (`1–2` frames @120Hz) for state flip; `80` optional tint fade | Linear / instant state swap | Hover elevates luminance (`+4%` Dark / `-3%` Light on glass rim); active press dims (`-8%`) with subtle `0.985` micro-scale on pill actions |
+| Transition | Duration in ms | Behavior |
+| --- | --- | --- |
+| Document open | 110 | Start opaque at 98.5% and expand around the center. |
+| Document close | 120 | Approach 95.4% scale as opacity falls. |
+| Genie minimize and restore | 450 | Bend by destination row. Delay vertical travel by 87 to 122 ms according to geometry. Reverse on the same path and clip at the tile. |
+| Scale minimize and restore | 203 and 200 | Keep the existing scale timing. Use the current Dock rectangle and retain the window texture until the transition ends. |
+| Dock show and hide | 300 each | Wait 280 ms on the reveal edge. Use a half cosine slide. Reversing takes only the remaining fraction of the time. |
+| Dock magnification | 208 in, 183 out, 16 tracking | With auto hide, use slide progress for the amount of magnification. The independent entry and exit times remain provisional. |
+| Dock launch bounce | 700 per arc | Rise by 25 points per 105 points of slot width. Finish the current arc after the first window opens. Stop after eight arcs. |
+| Menu | 0 open, 120 close | Show immediately. Disable actions on dismissal and fade the old rows in place. |
+| Sheet | 200 open, 140 close | Slide 26 points relative to the resting position. |
+| Popover | 320 open, 80 close | Start at 60%, peak near 101.9% at 167 ms and settle around the anchor. |
+| Modal alert | 450 open, 0 close | Reach 120% after 300 ms, then settle for 150 ms. |
+| Control Center | 175 scale, 300 fade, 200 close | Expand from 98% around the menu bar anchor. |
+| Notification Center | 380 open, 230 close | Slide from the trailing edge. Use cubic control points [0.29, 0.89, 0.34, 0.99] on entry and [0.29, 0.16, 0.30, 0.84] on exit. Banners reuse these curves. |
+| Quick Search | 170 open, 80 close | Keep the provisional entry and use the measured dismissal. |
+| Applications | 300 open, 90 close | Start at 110%, pass slightly below the resting scale and settle. Fade in over the first 100 ms. |
+| Mission Control | 400 in the composite preview | Use cubic control points [0.27, 0.98, 0.26, 1]. The Wayland session uses KWin Overview and the desktop animation speed. |
+| Spaces swipe | 550 target | The compositor owns the live gesture. This timing still needs a capture. |
+| Button feedback | Up to 25 for state changes | Allow an 80 ms tint fade. |
 
-### 3.2 Spatial Dock Magnification Curve
+### 3.2 Dock magnification
 
-For pointer horizontal coordinate $x_p$ over Dock with unmagnified tile size $S_0$, slot pitch $P_0 \approx S_0 + 4\text{ pt}$, and maximum magnified icon size $S_{\max}$ (`largesize`, e.g., `128 pt`):
+Let $P$ be the resting slot width, $M$ the maximum width, $d$ the signed distance of each resting edge from the pointer and $a$ the current magnification fraction. Displace the edge by
 
-Empirically fitted against AX element bounds (cosine half-wave gives `RMSE = 0.0205`, outperforming Hann `cos^2` `0.0262` and Gaussian `0.0556`):
-$$S(x_i) = S_0 + (S_{\max} - S_0) \cdot \cos\!\left(\frac{\pi}{2}\,\frac{|x_i - x_p|}{R}\right), \qquad |x_i - x_p| \le R$$
-where neighborhood half-width $R = 3.0 \cdot P_0$ (~`3` icon slots on each side of the cursor). Total Dock pill width expands symmetrically around cursor center by the sum $\sum_i (S(x_i) - S_0)$ keeping adjacent margins invariant.
+$$\Delta(d) = a \frac{M-P}{2\sin(\pi/12)}\sin\left(\frac{\pi}{6}\operatorname{clamp}(d/P,-3,3)\right).$$
 
-### 3.3 Reduced Motion Mode (`reducedMotion`)
+Subtract the two displaced edge positions to get each width. Adjacent slots share their common edge. Beyond three pitches the displacement is constant, so distant icons retain their original size. Reserve the maximum width in the layer window before hover begins.
 
-Note: live crossfade frame timing was not captured via video recording while toggling System Settings Accessibility UI; the behavioral contract below defines the normative fallback specification:
-- Replace **all** spatial scaling, genie mesh warps, spring bounces, sheet drops, horizontal Space slides, and Mission Control zoom animations with **pure opacity cross-dissolves** (`150–200 ms`, `cubic-bezier(0.25, 0.1, 0.25, 1.0)`).
-- Suppress Dock Launch Bounce (use steady/pulsing active indicator dot fade only) and suppress Dock hover magnification expansion unless explicitly kept as static zoom.
-- Spaces switch performs a `180 ms` desktop crossfade without horizontal translation.
+### 3.3 Reduced motion
+
+Replace animated window transforms, Genie, panel travel and control scaling with opacity changes. The fallback fade is 180 ms. Instant state changes stay instant. Dock reveal and hide snap to their endpoints. Disable magnification and launch bounce. A panel releases input as soon as dismissal starts and keeps its contents until its final visible frame. KWin owns live workspace and overview transitions.
 
 ---
 
@@ -463,14 +451,9 @@ Measurements below derive from a `1800 x 1169 pt` Retina display (`notch` safe z
 
 ### 4.2 Dock
 
-- **Position & Margins:** Bottom-centered horizontal capsule (`bottomMargin = 5.5 pt` from bottom edge of display; vertical autohide hide offset places top edge just below screen bottom).
-- **Geometry (Default `tilesize = 105 pt` example; scales proportionally with `tilesize ∈ [16, 128]`):**
-  - Unmagnified icon bitmap: `tilesize x tilesize` (`105 x 105 pt`, squircle mask `22.37%` corner radius).
-  - Container pill height: `tilesize + 3.5..14 pt` (measured `108.5 pt` total capsule height at `tilesize = 105`; vertical top padding `6 pt`, bottom padding `7 pt` accommodating active indicator dot).
-  - Item slot pitch: `tilesize + 4 pt` (`109 pt` @ `105 pt` tile; `~52 pt` @ `48 pt` tile).
-  - **Divider:** `1 pt` centered vertical rule (`35%` label opacity, `0.62 * tilesize` tall) centered inside a `23–49 pt` spacer slot separating pinned/running Apps on left from Minimized Windows + **Trash** on right.
-  - **Active App Dot:** `4 x 4 pt` solid circular dot (`labelColor` @ `85%`) centered `3 pt` below app icon bottom edge (`y_dot = dockBottom - 4 pt`).
-  - **Hovered Label Tooltip:** Floating glass capsule centered above hovered icon (`gap = 12 pt` above magnified icon top edge, height `26 pt`, radius `13 pt`, `13 pt` Medium label + floating pill style).
+The visible capsule sits 8 points above the lower edge. Its height is the resting tile width plus 20 points. Allow 12 points of padding on each side. The resting pitch equals the tile width. Each separator occupies 45% of a pitch. Reserve a 4 point reveal edge while hidden and release the rest of the input area.
+
+The app icon baseline sits 21 points above the lower edge. Its 4 point running indicator stays below it. Show the 26 point tooltip above the displaced slot once the Dock is fully visible. Reserve 10 points above the tallest icon for the context menu and keep it mapped until the exit fade ends. Report the icon bounds to KWin in screen coordinates. A minimized thumbnail takes precedence over the owning app icon.
 
 ### 4.3 Control Center
 
@@ -572,13 +555,13 @@ Use `Meta` (`Super` / Command-mapped modifier) where `Cmd` denotes Conjunction P
 | **Quick Search** | `Cmd + Space` | Toggles Quick Search capsule; `Escape` closes (or clears non-empty input first) |
 | **App Switcher HUD** | `Cmd + Tab` / `Cmd + Shift + Tab` | Holds center glass row of running apps sorted by MRU; `Q` quits highlighted app, `H` hides |
 | **Cycle Windows of Same App** | `Cmd + Backtick` (``Cmd+` ``) | Cycles non-minimized windows on active Workspace |
-| **Close Window / Quit App** | `Cmd + W` / `Cmd + Q` | Closes active document window (`167 ms`); quits application completely |
+| **Close Window / Quit App** | `Cmd + W` / `Cmd + Q` | Closes the active document window in 120 ms or quits the application |
 | **Minimize Window** | `Cmd + M` | Triggers Genie/Scale minimize into Dock |
-| **New Window / Tab** | `Cmd + N` / `Cmd + T` | Launches new window (`230–250 ms`) or tab |
+| **New Window / Tab** | `Cmd + N` / `Cmd + T` | Opens a new window in 110 ms or creates a tab |
 | **Force Quit Picker** | `Cmd + Opt + Esc` | Opens compact modal process force-quit sheet |
 | **Spaces Switch Left / Right** | `Ctrl + Left` / `Ctrl + Right` | Horizontal Spring Slide between Virtual Desktops (`1..N`) |
 | **Jump to Space `N`** | `Ctrl + 1..9` | Direct switch to Workspace `N` |
-| **Mission Control / Overview** | `Ctrl + Up` (or `F3`) | Enters/exits overview (`525 ms`) showing Spaces Bar + non-overlapping window spread |
+| **Mission Control / Overview** | `Ctrl + Up` (or `F3`) | Toggle KWin Overview with the Spaces bar and window spread |
 | **Application Windows Expose** | `Ctrl + Down` | Exposes all windows of focused app |
 | **Files View Modes** | `Cmd + 1` / `2` / `3` / `4` | Icon / List / Column / Gallery view immediately |
 | **Files Path Bar / Status Bar** | `Cmd + Opt + P` / `Cmd + /` | Toggles `28 pt` bottom Path Bar / Status Bar |
@@ -593,7 +576,7 @@ Matches verified default multi-touch trackpad configuration:
 - **Tap to Click (`1`-finger):** Enabled by default; **Two-finger tap/click:** Secondary context menu.
 - **Natural Inertial Scroll:** Two-finger vertical/horizontal with elastic boundary overscroll rubber-banding.
 - **3- or 4-Finger Horizontal Swipe:** Continuous `1:1` finger-tracked Spaces / Fullscreen switch (`Ctrl+Left/Right` snap threshold > `30%` velocity or displacement).
-- **3- or 4-Finger Swipe Up:** Interactive Mission Control (`525 ms` full commit).
+- **3- or 4-Finger Swipe Up:** Interactive Mission Control with compositor gesture timing.
 - **3- or 4-Finger Swipe Down:** Active Application Windows Exposé.
 - **Thumb + 3-Finger Pinch-In:** Opens **App Launcher** grid.
 - **Thumb + 3-Finger Spread-Out:** Reveals Desktop (pushes all windows off-screen radially).
@@ -643,11 +626,11 @@ Supported corner actions assignable to `Top-Left`, `Top-Right`, `Bottom-Left`, `
 | **Liquid Glass Shader Engine** | Compositor SDF Backdrop + Refraction + Tone Matrix + Rim | C++ KWin plugin subclassing **`KWin::OffscreenEffect`** + **`KWin::GLShader`** (GLSL 330 core shader in Section 1.6), sampling KWin's background blur pass (`BlurEffect` / cached downsampled FBO) using `QRectF` fractional-DPI geometries (`EffectWindow` properties specify `variant`, `cornerRadius`, `tintColor`, `scrollPocket`, `morphSpacing`). |
 | **QML App Surfaces & Scroll Pockets** | Frosted Glass View & Scroll-Edge Pocket | Reusable QtQuick component `GlassSurface.qml` backed by `ShaderEffectSource` + `QtQuick.Effects.MultiEffect` (for QML-internal blur) + custom `ShaderEffect` implementing Section 1.1–1.3 (`ScrollPocket` applies linear alpha gradient mask at `y = 0..54 pt` switching between soft fade and `0.5 pt` hairline on `contentY > 0`). |
 | **Window Chrome, Traffic Lights & Shadows** | Unified Titlebar, Toolbar & Drop Shadows | **`KDecoration3::Decoration`** C++ plugin (native `QRectF` / `QMarginsF` HiDPI scaling) rendering `16 pt` continuous clip, `DecorationButton` custom 3-button cluster at `(26,26)` or `(20,19)` (`14 pt`, `23 pt` pitch, simultaneous group hover icons `× − ⤢`), `DecorationShadow` calibrated to Section 2.5 falloff (`74 pt` bottom padding), and integrated `KWindowEffects::enableBlurBehind` + custom X11/Wayland property for sidebar glass transparency. |
-| **Desktop Window Bridge & HUDs** | Window Server, Menu Bar, Dock & Overlays | Existing `data/conjunction-kwin-bridge.js` (`workspace.windowAdded/Removed/Activated` over D-Bus `org.conjunction.Shell`) paired with Plasma 6 Wayland layer-shell QML processes (`layer-shell-qt` for `Top` 39pt Menu Bar w/ global AppMenu D-Bus `com.canonical.AppMenu.Registrar`, `Bottom` floating Dock w/ `cos` bell magnification + `Minimize/Unminimize` KWin `MagicLamp`/`Scale` script, right-anchored `Control Center` & `Notification Center` via `conj-notificationd`, centered `Quick Search` / `App Launcher` overlay). |
+| Desktop window bridge and overlays | Window manager, menu bar, Dock and overlays | `data/conjunction-kwin-bridge.js` reports window changes to `org.conjunction.Shell` over D-Bus. LayerShellQt places the menu bar, Dock and overlays. Dock slots share sinusoidal edge offsets. The Conjunction Motion effect in KWin uses the Dock rectangles for Genie and Scale. The shell receives notifications through `conj-notificationd`. |
 | **Typography & Symbol Pipeline** | System UI / Mono / Symbol Fonts | `Inter` + `Inter Display` (`font.opticalSizing: Font.PreferOpticalSizing` / explicit cutoff at `20 pt`) + `JetBrains Mono` bundled via `/usr/share/fonts/conjunction/` and `fontconfig` aliases. `Material Symbols Rounded` variable TTF loaded via Qt `FontLoader` + QML helper binding `font.variableAxes: ({ "FILL": fill, "wght": weight, "GRAD": grade, "opsz": opsz })`, falling back to `Phosphor` SVGs for unmatched icons. |
 | **Controls & GTK Apps** | Native Control Sizing & Glass Bezels | Custom `QtQuick.Controls` (`Conjunction.Controls`) style implementing exact Section 2.3 sizing (`16/27/32/40 pt`), continuous squircle clipping, `3.5 pt` outer focus ring (`activeFocusReason === Qt.TabFocusReason \|\| Qt.BacktabFocusReason`), plus **`MacTahoe GTK`** theme CSS tokens mapped 1:1 to Section 2.8 (`gtk-3.0`/`gtk-4.0`) + `xdg-desktop-portal-kde` dark/light & high-contrast signals. |
 | **Bundles (`.app`) & Disk Images (`.cdmg`)** | Bundle Metadata & Loopback Disk Mount | `conjunction-core/src/bundle.rs` + `cdmg.rs` + `conj-appd` daemon: registers `.app`/`.AppDir` directory metadata cleanly (`inode`/manifest check avoids expanding `.app` as directory in `conjunction-files`), exposes `"Show Package Contents"` context action, and mounts `.cdmg`/`.dmg` read-only images via `UDisks2` loop device with real-time sidebar `⏏` eject & Trash-target eject morphing. |
-| **Accessibility State Sync** | Live Accessibility Theme & Motion Sync | D-Bus listener on `org.freedesktop.portal.Desktop` (`org.freedesktop.appearance`: `color-scheme`, `contrast`, `reduced-motion`) + KConfig `kwinrc` updates uniforms (`u_reduceTransparency`, `u_highContrast`) and toggles global `150–200 ms` crossfade animation curve immediately without restart. |
+| Accessibility preferences | Theme and motion | The shell updates `Appearance` when accessibility preferences change. The Conjunction Motion effect receives the reduced motion setting over D-Bus and stops active window transforms. See section 3.3 for the fade policy. |
 
 ---
 
@@ -667,8 +650,8 @@ Every shipping build MUST pass automated visual, compositor, motion, and clean-r
 | **Typography & Substitutes** | `Inter` (`<20 pt`), `Inter Display` (`>=20 pt`), `JetBrains Mono`, `Material Symbols Rounded` + `Phosphor` | Cap-height optical scale error `<= 1.5%`; tracking error `<= ±0.0005 em`; tabular digits enabled in status/date/clock |
 | **Focus Ring & Contrast** | Keyboard navigation reveals `3.5 pt` outer halo (`#0067F4`/`#1AA9FF` @ `50%`); pointer clicks on buttons do not | Halo thickness `3.5 ± 0.25 pt`; `Increased Contrast` switches dividers to `65%` and adds `1 pt` borders; `Reduce Transparency` sets `0` backdrop distortion |
 | **Shadows & Dark Clamping** | Multi-tier shadow matches active/inactive window curve | Active bottom contact alpha `0.34 ± 0.03`, tail reaches `0` cleanly by `30–74 pt` pad; inactive shadow `0.50–0.55x` active |
-| **Motion Durations & Curves** | All Table 3.1 animations hit target windows & curves | Open `230–250 ms`, Close `167 ± 20 ms`, Scale Min `203 ± 20 ms`, Genie Min `400–450 ms`, Dock Slide `290–305 ± 25 ms`, Dock Bounce `~680 ms` period, CC `145–155 ms` open, Popover `150–160 ms`, MC `490–525 ± 35 ms`, Reduce Motion uses crossfade only |
-| **Dock Magnification** | Cosine bell spread across `R = 3.0 * slotPitch` | Magnified center height `== largesize ± 1 pt`, neighbor curve `RMSE <= 0.03` vs cosine bell, enter `208 ± 25 ms` |
+| Motion durations and curves | Compare intermediate frames against section 3.1 | Use the [measurement checks](motion-measurements.md). Verify reversal, clipping at the thumbnail, input release and reduced motion. |
+| Dock magnification | Compare the displaced slot edges against section 3.2 | Center width equals the configured maximum within 1 point. Neighbors share edges, separators retain their fractional pitch and distant widths stay constant. |
 | **Shell Layouts** | Menu Bar `39/28 pt`, Control Center `64 pt` tiles (`12 pt` gap), Notification Center `344 pt` (`16 pt` gap), Quick Search `357+4x64 pt`, Files `216 pt` sidebar & `28 pt` Path/Status bars, Settings `740x625` (`232 pt` sidebar, `48 pt` cards) | Positional accuracy `<= ±1.5 pt` across all fixed shell chrome regions at `100%`, `150%`, and `200%` display scales |
 | **Interactions & Bundles** | Hotkeys, trackpad swipes, hot corners, drag-to-`/Applications`, `Show Package Contents`, `.dmg/.cdmg` mount & eject all functional | `.app` folders appear as single items and launch on double-click; `Show Package Contents` opens `Contents/`; mounted `.dmg/.cdmg` shows Sidebar `⏏` and unmounts cleanly on `Cmd+E` / `⏏` / Trash drag |
 | **Clean-Room Compliance** | Zero proprietary vendor binaries, fonts, artwork, paths, or trademarks | `grep` audit confirms zero occurrences of proprietary font names, system icon paths, extracted assets, or uncredited vendor logos; `ASSETS.md` open replacements used everywhere |

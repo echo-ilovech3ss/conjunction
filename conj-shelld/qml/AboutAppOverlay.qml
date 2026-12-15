@@ -4,21 +4,14 @@ import Conjunction.Design
 import Conjunction.Controls as C
 
 // macOS-style About <App> sheet triggered from the active Application Menu
-Item {
+OverlayPanel {
     id: root
-    property Item backdropItem: null
-
-    readonly property var info: ShellState.aboutAppInfo || ({})
-    width: Math.min(340, parent ? parent.width - 32 : 340)
-    height: 274
-    focus: visible
-    onVisibleChanged: if (visible) forceActiveFocus()
     Keys.onEscapePressed: ShellState.aboutAppVisible = false
 
-    opacity: visible ? 1.0 : 0.0
-    scale: visible ? 1.0 : 0.96
-    Behavior on opacity { NumberAnimation { duration: Motion.duration(130); easing.type: Easing.OutCubic } }
-    Behavior on scale { NumberAnimation { duration: Motion.duration(140); easing.type: Easing.OutCubic } }
+    sourceModel: ShellState.aboutAppInfo
+    readonly property var info: displayedModel || ({})
+    width: Math.min(340, parent ? parent.width - 32 : 340)
+    height: 274
 
     GlassSurface {
         anchors.fill: parent
@@ -26,7 +19,7 @@ Item {
         cornerRadius: 22
         shadowPreset: "window"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
         compositorWindowTag: "overlay"
         compositorRegionId: "about-app"
 

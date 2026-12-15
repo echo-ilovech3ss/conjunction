@@ -4,9 +4,10 @@ import Conjunction.Design
 import Conjunction.Controls as C
 
 // SPEC §5.3 Bottom-Right Hot Corner (14): Floating Clear Glass Quick Note sheet
-Item {
+OverlayPanel {
     id: root
-    property Item backdropItem: null
+    transformOrigin: Appearance.isRTL ? Item.BottomLeft : Item.BottomRight
+    Keys.onEscapePressed: ShellState.quickNoteVisible = false
 
     width: Math.min(340, parent ? parent.width - 32 : 340)
     height: Math.min(240, parent ? parent.height - 140 : 240)
@@ -17,7 +18,7 @@ Item {
         cornerRadius: 22
         shadowPreset: "window"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
         compositorWindowTag: "overlay"
         compositorRegionId: "quick-note"
 
@@ -54,9 +55,13 @@ Item {
             C.TextArea {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                text: ShellState.quickNoteText
+                Binding on text {
+                    value: ShellState.quickNoteText
+                    when: root.open || !root.presented
+                    restoreMode: Binding.RestoreNone
+                }
                 onTextChanged: {
-                    if (ShellState.quickNoteText !== text) {
+                    if (root.open && ShellState.quickNoteText !== text) {
                         ShellState.quickNoteText = text;
                     }
                 }

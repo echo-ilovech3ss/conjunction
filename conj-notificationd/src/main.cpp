@@ -1,10 +1,43 @@
 #include <QCoreApplication>
 #include <QCommandLineParser>
 #include <QDBusConnection>
+#include <QDBusAbstractAdaptor>
 #include <QDBusError>
 #include <iostream>
 
 #include "notification_manager.h"
+
+// Qt derives signal names from the sender's metaobject even if registerObject
+// overrides the interface name. Give the shell its own signal sender.
+class ShellNotifications final : public QDBusAbstractAdaptor {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.conjunction.Notifications")
+
+public:
+    explicit ShellNotifications(NotificationManager *manager)
+        : QDBusAbstractAdaptor(manager), m_manager(manager)
+    {
+        setAutoRelaySignals(true);
+    }
+
+public Q_SLOTS:
+    QString GetHistoryJson() const { return m_manager->GetHistoryJson(); }
+    QString GetActiveBannersJson() const { return m_manager->GetActiveBannersJson(); }
+    void Dismiss(uint id) { m_manager->Dismiss(id); }
+    void ClearAll() { m_manager->ClearAll(); }
+    void TriggerAction(uint id, const QString &key) { m_manager->TriggerAction(id, key); }
+    void SetDoNotDisturb(bool enabled) { m_manager->SetDoNotDisturb(enabled); }
+    bool IsDoNotDisturb() const { return m_manager->IsDoNotDisturb(); }
+
+Q_SIGNALS:
+    void NotificationAdded(uint id, const QString &json);
+    void NotificationUpdated(uint id, const QString &json);
+    void NotificationRemoved(uint id);
+    void HistoryChanged();
+
+private:
+    NotificationManager *m_manager;
+};
 
 // Forward declaration for self-tests
 int runSelfTests();
@@ -49,7 +82,9 @@ int main(int argc, char *argv[])
     }
 
     // Register Conjunction internal interface on /org/conjunction/Notifications
-    if (!sessionBus.registerObject(QStringLiteral("/org/conjunction/Notifications"), mgr, opts)) {
+    new ShellNotifications(mgr);
+    if (!sessionBus.registerObject(QStringLiteral("/org/conjunction/Notifications"), mgr,
+                                   QDBusConnection::ExportAdaptors)) {
         std::cerr << "conj-notificationd: Error registering D-Bus object /org/conjunction/Notifications: "
                   << sessionBus.lastError().message().toStdString() << std::endl;
         return 1;
@@ -73,3 +108,5 @@ int main(int argc, char *argv[])
 
     return app.exec();
 }
+
+#include "main.moc"

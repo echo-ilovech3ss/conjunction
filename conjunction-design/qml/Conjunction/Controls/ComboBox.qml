@@ -60,6 +60,7 @@ T.ComboBox {
     }
 
     popup: T.Popup {
+        id: choices
         readonly property real maxWinW: control.T.Overlay.overlay ? Math.max(180, control.T.Overlay.overlay.width - 16) : 420
         readonly property real maxWinH: control.T.Overlay.overlay ? Math.max(120, control.T.Overlay.overlay.height - 16) : 320
         y: control.height + Spacing.xs
@@ -68,11 +69,21 @@ T.ComboBox {
         margins: 8
         padding: Spacing.xs
 
+        readonly property MenuFade fade: MenuFade { popup: choices }
+        enter: Transition {
+            NumberAnimation {
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: Motion.duration(Motion.menuOpen)
+            }
+        }
+
         contentItem: ListView {
             id: comboList
             clip: true
             implicitHeight: contentHeight
-            model: control.popup.visible ? control.delegateModel : null
+            model: choices.visible || choices.fade.visible ? control.delegateModel : null
             currentIndex: control.highlightedIndex
             T.ScrollBar.vertical: ScrollBar {}
         }

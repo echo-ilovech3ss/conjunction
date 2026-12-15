@@ -9,6 +9,8 @@
 #include <QDBusVariant>
 #include <QDBusContext>
 
+class QTimer;
+
 struct NotificationItem {
     uint id = 0;
     QString appName;
@@ -73,6 +75,8 @@ Q_SIGNALS:
     Q_SCRIPTABLE void HistoryChanged();
 
 private:
+    void resetExpiry(uint id, int timeoutMs);
+    void removeActive(uint id, uint reason);
     void loadHistory();
     void saveHistory();
     QString historyFilePath() const;
@@ -82,6 +86,7 @@ private:
     uint m_nextId = 1;
     QList<NotificationItem> m_history;
     QMap<uint, NotificationItem> m_active;
+    QMap<uint, QTimer *> m_expiry;
     bool m_dndOverride = false;
     bool m_hasDndOverride = false;
 };

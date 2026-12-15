@@ -4,21 +4,14 @@ import Conjunction.Design
 import Conjunction.Controls as C
 
 // macOS-style Force Quit Applications modal (Cmd+Opt+Esc)
-Item {
+OverlayPanel {
     id: root
-    property Item backdropItem: null
+    sourceModel: ShellState.runningProcesses
+    Keys.onEscapePressed: ShellState.forceQuitVisible = false
     property int selectedIndex: 0
 
     width: Math.min(400, parent ? parent.width - 32 : 400)
     height: Math.min(360, parent ? parent.height - 120 : 360)
-    focus: visible
-    onVisibleChanged: if (visible) forceActiveFocus()
-    Keys.onEscapePressed: ShellState.forceQuitVisible = false
-
-    opacity: visible ? 1.0 : 0.0
-    scale: visible ? 1.0 : 0.96
-    Behavior on opacity { NumberAnimation { duration: Motion.duration(140); easing.type: Easing.OutCubic } }
-    Behavior on scale { NumberAnimation { duration: Motion.duration(150); easing.type: Easing.OutCubic } }
 
     GlassSurface {
         anchors.fill: parent
@@ -26,7 +19,7 @@ Item {
         cornerRadius: 22
         shadowPreset: "window"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
         compositorWindowTag: "overlay"
         compositorRegionId: "force-quit"
 
@@ -65,7 +58,7 @@ Item {
                 Layout.fillHeight: true
                 clip: true
                 spacing: 4
-                model: ShellState.runningProcesses
+                model: root.displayedModel
                 delegate: Item {
                     width: procList.width
                     height: 40
@@ -148,10 +141,10 @@ Item {
                 C.Button {
                     text: "Force Quit"
                     isDefault: true
-                    enabled: ShellState.runningProcesses.length > 0 && root.selectedIndex < ShellState.runningProcesses.length
+                    enabled: root.displayedModel.length > 0 && root.selectedIndex < root.displayedModel.length
                     sizeClass: "regular"
                     onClicked: {
-                        var item = ShellState.runningProcesses[root.selectedIndex];
+                        var item = root.displayedModel[root.selectedIndex];
                         if (item && item.pid) {
                             ShellState.forceQuitApp(item.pid);
                             if (root.selectedIndex >= ShellState.runningProcesses.length) {

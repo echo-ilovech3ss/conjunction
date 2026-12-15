@@ -3,19 +3,14 @@ import QtQuick.Layouts
 import Conjunction.Design
 
 // SPEC §4.5 App Switcher HUD (Cmd+Tab): 72 pt tiles, 10 pt selection highlight box, 11 pt active name
-Item {
+OverlayPanel {
     id: root
-    property Item backdropItem: null
+    sourceModel: ShellState.dockItems
+    Keys.onEscapePressed: ShellState.appSwitcherVisible = false
 
-    readonly property var items: ShellState.dockItems || []
     width: Math.min(parent ? parent.width - 32 : 1200, Math.max(220, switcherRow.implicitWidth + 44))
     height: Math.max(138, 108 + Math.ceil(Typography.subheadlineBold.pixelSize * 1.6))
     clip: true
-
-    opacity: visible ? 1.0 : 0.0
-    scale: visible ? 1.0 : 0.96
-    Behavior on opacity { NumberAnimation { duration: Motion.duration(120); easing.type: Easing.OutCubic } }
-    Behavior on scale { NumberAnimation { duration: Motion.duration(130); easing.type: Easing.OutCubic } }
 
     GlassSurface {
         anchors.fill: parent
@@ -23,7 +18,7 @@ Item {
         cornerRadius: 26
         shadowPreset: "window"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
         compositorWindowTag: "overlay"
         compositorRegionId: "app-switcher"
 
@@ -41,7 +36,7 @@ Item {
                 spacing: 12
 
             Repeater {
-                model: root.items
+                model: root.displayedModel
                 delegate: Column {
                     width: 86
                     spacing: 6

@@ -25,31 +25,65 @@ QtObject {
 
     Component.onCompleted: syncDesignTokens()
 
-    readonly property bool anyLayerOverlayActive: ShellState.controlCenterVisible
+    readonly property bool dismissiblePanelActive: ShellState.controlCenterVisible
         || ShellState.notificationCenterVisible
         || ShellState.spotlightVisible
         || ShellState.appLauncherVisible
         || ShellState.appSwitcherVisible
-        || ShellState.quickNoteVisible
         || ShellState.forceQuitVisible
         || ShellState.aboutAppVisible
         || ShellState.overviewActive
-        || ShellState.activeBanners.length > 0
+    readonly property bool anyLayerOverlayActive: dismissiblePanelActive || ShellState.quickNoteVisible
+
+    // The window must outlive the input grab. Do not depend on effective Item.visible
+    // here, since it can itself depend on the visibility of the window.
+    readonly property bool panelsPresented: {
+        const canvas = ShellState.layerShellMode ? overlayCanvas : desktopCanvas;
+        for (const item of canvas.children) {
+            if (item && item.presented === true) return true;
+        }
+        return false;
+    }
+    readonly property bool anyLayerOverlayPresented: anyLayerOverlayActive || panelsPresented
+        || lsBanner.hasBanners
 
     readonly property bool overlayNeedsExclusiveKeys: ShellState.spotlightVisible
         || ShellState.appSwitcherVisible
         || ShellState.forceQuitVisible
         || ShellState.appLauncherVisible
 
-    onAnyLayerOverlayActiveChanged: {
-        if (!anyLayerOverlayActive && ShellState.layerShellMode) {
-            ShellState.clearGlassRegions("overlay");
+    function syncOverlayKeyboard() {
+        if (lsOverlayWindow.layerBound) {
+            ShellState.setLayerKeyboardExclusive(lsOverlayWindow, overlayNeedsExclusiveKeys, anyLayerOverlayActive);
         }
     }
-    onOverlayNeedsExclusiveKeysChanged: {
-        if (ShellState.layerShellMode) {
-            ShellState.setLayerKeyboardExclusive(lsOverlayWindow, overlayNeedsExclusiveKeys);
+    onOverlayNeedsExclusiveKeysChanged: syncOverlayKeyboard()
+    onAnyLayerOverlayActiveChanged: syncOverlayKeyboard()
+    onAnyLayerOverlayPresentedChanged: {
+        if (!anyLayerOverlayPresented && ShellState.layerShellMode) ShellState.clearGlassRegions("overlay");
+    }
+
+    function dismissPanels() {
+        ShellState.controlCenterVisible = false;
+        ShellState.notificationCenterVisible = false;
+        ShellState.spotlightVisible = false;
+        ShellState.appLauncherVisible = false;
+        ShellState.appSwitcherVisible = false;
+        ShellState.forceQuitVisible = false;
+        ShellState.aboutAppVisible = false;
+    }
+
+    // Set each mask once LayerShellQt owns the window, before mapping it.
+    component LayerWindow: Window {
+        property bool layerBound: false
+        required property var inputRects
+        function syncInput() {
+            if (layerBound) ShellState.setLayerInputRects(this, inputRects)
         }
+        onInputRectsChanged: syncInput()
+        onLayerBoundChanged: syncInput()
+        onWidthChanged: syncInput()
+        onHeightChanged: syncInput()
     }
 
     property list<QtObject> shellObjects: [
@@ -85,6 +119,17 @@ QtObject {
             anchors.fill: parent
         }
 
+        MouseArea {
+            anchors.fill: parent
+            z: 49
+            enabled: topBar.menuOpen || dockBar.contextMenuOpen || rootContainer.dismissiblePanelActive
+            onClicked: {
+                topBar.closeMenus();
+                if (dockBar.contextMenuOpen) dockBar.closeContextMenu();
+                rootContainer.dismissPanels();
+            }
+        }
+
         TopBar {
             id: topBar
             anchors.top: parent.top
@@ -99,11 +144,11 @@ QtObject {
             anchors.bottom: parent.bottom
             anchors.horizontalCenter: parent.horizontalCenter
             backdropItem: wallpaperBackdrop
-            z: 45
+            z: dockBar.contextMenuPresented ? 51 : 45
         }
 
         ControlCenter {
-            visible: ShellState.controlCenterVisible
+            open: !ShellState.layerShellMode && ShellState.controlCenterVisible
             anchors.top: topBar.bottom
             anchors.topMargin: 6 - outerInset
             anchors.right: parent.right
@@ -113,7 +158,7 @@ QtObject {
         }
 
         NotificationCenter {
-            visible: ShellState.notificationCenterVisible
+            open: !ShellState.layerShellMode && ShellState.notificationCenterVisible
             anchors.top: topBar.bottom
             anchors.topMargin: 10
             anchors.right: parent.right
@@ -123,13 +168,9 @@ QtObject {
         }
 
         NotificationBanner {
-            visible: ShellState.activeBanners.length > 0
-                && !ShellState.notificationCenterVisible
-                && !ShellState.controlCenterVisible
-                && !ShellState.overviewActive
-                && !ShellState.quickNoteVisible
-                && !ShellState.appLauncherVisible
-                && !ShellState.spotlightVisible
+            banners: ShellState.layerShellMode ? [] : ShellState.activeBanners
+            visible: hasBanners && !rootContainer.panelsPresented
+            onDismissRequested: id => ShellState.dismissNotification(id)
             anchors.top: topBar.bottom
             anchors.topMargin: 12
             anchors.right: parent.right
@@ -140,7 +181,7 @@ QtObject {
 
         Spotlight {
             id: compSpotlight
-            visible: ShellState.spotlightVisible
+            open: !ShellState.layerShellMode && ShellState.spotlightVisible
             anchors.horizontalCenter: parent.horizontalCenter
             y: Math.min(165, Math.max(40, Math.round((parent.height - 96 - height) * 0.45)))
             backdropItem: wallpaperBackdrop
@@ -148,7 +189,7 @@ QtObject {
         }
 
         AppLauncher {
-            visible: ShellState.appLauncherVisible
+            open: !ShellState.layerShellMode && ShellState.appLauncherVisible
             anchors.centerIn: parent
             anchors.verticalCenterOffset: -24
             backdropItem: wallpaperBackdrop
@@ -156,14 +197,14 @@ QtObject {
         }
 
         AppSwitcherHUD {
-            visible: ShellState.appSwitcherVisible
+            open: !ShellState.layerShellMode && ShellState.appSwitcherVisible
             anchors.centerIn: parent
             backdropItem: wallpaperBackdrop
             z: 85
         }
 
         QuickNoteOverlay {
-            visible: ShellState.quickNoteVisible
+            open: !ShellState.layerShellMode && ShellState.quickNoteVisible
             anchors.right: parent.right
             anchors.rightMargin: 24
             anchors.bottom: parent.bottom
@@ -173,21 +214,21 @@ QtObject {
         }
 
         ForceQuitOverlay {
-            visible: ShellState.forceQuitVisible
+            open: !ShellState.layerShellMode && ShellState.forceQuitVisible
             anchors.centerIn: parent
             backdropItem: wallpaperBackdrop
             z: 86
         }
 
         AboutAppOverlay {
-            visible: ShellState.aboutAppVisible
+            open: !ShellState.layerShellMode && ShellState.aboutAppVisible
             anchors.centerIn: parent
             backdropItem: wallpaperBackdrop
             z: 87
         }
 
         OverviewOverlay {
-            visible: ShellState.overviewActive
+            open: !ShellState.layerShellMode && ShellState.overviewActive
             anchors.fill: parent
             backdropItem: wallpaperBackdrop
             z: 90
@@ -218,19 +259,19 @@ QtObject {
         }
     },
 
-    Window {
+    LayerWindow {
         id: lsTopBarWindow
         title: "conjunction-topbar"
         visible: false
         width: Screen.width
-        // Menus (system menu, app menu, File/Edit/View...) drop down below the bar, so the bar's
-        // surface grows to full height while one is open; otherwise they are clipped to
-        // the 28 pt strip and nothing appears. The exclusive zone stays at bar height.
-        height: lsTopBar.openMenuIndex >= -2 ? Screen.height : (ShellState.notchBar ? 39 : 28)
+        // Keep the full height through the fade. Only the strip takes clicks after dismissal.
+        height: lsTopBar.menuPresented ? Screen.height : lsTopBar.height
+        inputRects: [Qt.rect(0, 0, width, lsTopBar.menuOpen ? height : lsTopBar.height)]
         color: "transparent"
         flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
         Component.onCompleted: {
             if (ShellState.layerShellMode) ShellState.bindLayerShell(lsTopBarWindow, "topbar", ShellState.notchBar ? 39 : 28)
+            layerBound = ShellState.layerShellMode
             visible = Qt.binding(function() { return ShellState.layerShellMode && !ShellState.isFullscreen })
         }
 
@@ -243,7 +284,7 @@ QtObject {
             // Click anywhere outside an open menu closes it (macOS behaviour).
             MouseArea {
                 anchors.fill: parent
-                enabled: lsTopBar.openMenuIndex >= -2
+                enabled: lsTopBar.menuOpen
                 onClicked: lsTopBar.closeMenus()
             }
 
@@ -256,16 +297,19 @@ QtObject {
         }
     },
 
-    Window {
+    LayerWindow {
         id: lsDockWindow
         title: "conjunction-dock"
+        inputRects: [Qt.rect(lsDock.x + lsDock.inputRect.x, lsDock.y + lsDock.inputRect.y,
+                             lsDock.inputRect.width, lsDock.inputRect.height)]
         visible: false
         width: Math.max(480, lsDock.width)
-        height: lsDock.contextMenuOpen ? Math.max(lsDock.height, 320) : lsDock.height
+        height: lsDock.contextMenuPresented ? Math.max(lsDock.height, 320, lsDock.contextMenuExtent) : lsDock.height
         color: "transparent"
         flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
         Component.onCompleted: {
             if (ShellState.layerShellMode) ShellState.bindLayerShell(lsDockWindow, "dock", 0)
+            layerBound = ShellState.layerShellMode
             visible = Qt.binding(function() { return ShellState.layerShellMode && !ShellState.isFullscreen })
         }
 
@@ -289,9 +333,13 @@ QtObject {
         }
     },
 
-    Window {
+    LayerWindow {
         id: lsOverlayWindow
         title: "conjunction-overlay"
+        inputRects: rootContainer.dismissiblePanelActive
+            ? [Qt.rect(0, 0, width, height)]
+            : ShellState.quickNoteVisible ? [Qt.rect(lsQuickNote.x, lsQuickNote.y, lsQuickNote.width, lsQuickNote.height)]
+            : lsBanner.inputRects
         visible: false
         width: Screen.width
         height: Screen.height
@@ -299,7 +347,9 @@ QtObject {
         flags: Qt.FramelessWindowHint
         Component.onCompleted: {
             if (ShellState.layerShellMode) ShellState.bindLayerShell(lsOverlayWindow, "overlay", -1)
-            visible = Qt.binding(function() { return ShellState.layerShellMode && rootContainer.anyLayerOverlayActive })
+            layerBound = ShellState.layerShellMode
+            rootContainer.syncOverlayKeyboard()
+            visible = Qt.binding(function() { return ShellState.layerShellMode && rootContainer.anyLayerOverlayPresented })
         }
 
         Item {
@@ -311,18 +361,12 @@ QtObject {
 
             MouseArea {
                 anchors.fill: parent
-                onClicked: {
-                    ShellState.controlCenterVisible = false;
-                    ShellState.notificationCenterVisible = false;
-                    ShellState.spotlightVisible = false;
-                    ShellState.appLauncherVisible = false;
-                    ShellState.forceQuitVisible = false;
-                    ShellState.aboutAppVisible = false;
-                }
+                enabled: rootContainer.dismissiblePanelActive
+                onClicked: rootContainer.dismissPanels()
             }
 
             ControlCenter {
-                visible: ShellState.controlCenterVisible
+                open: ShellState.layerShellMode && ShellState.controlCenterVisible
                 anchors.top: parent.top
                 anchors.topMargin: (ShellState.notchBar ? 39 : 28) + 6 - outerInset
                 anchors.right: parent.right
@@ -330,7 +374,7 @@ QtObject {
             }
 
             NotificationCenter {
-                visible: ShellState.notificationCenterVisible
+                open: ShellState.layerShellMode && ShellState.notificationCenterVisible
                 anchors.top: parent.top
                 anchors.topMargin: (ShellState.notchBar ? 39 : 28) + 10
                 anchors.right: parent.right
@@ -338,15 +382,11 @@ QtObject {
             }
 
             NotificationBanner {
-                visible: ShellState.activeBanners.length > 0
-                    && !ShellState.notificationCenterVisible
-                    && !ShellState.controlCenterVisible
-                    && !ShellState.overviewActive
-                    && !ShellState.quickNoteVisible
-                    && !ShellState.appLauncherVisible
-                    && !ShellState.spotlightVisible
-                    && !ShellState.forceQuitVisible
-                    && !ShellState.aboutAppVisible
+                id: lsBanner
+                layerMode: true
+                banners: ShellState.layerShellMode ? ShellState.activeBanners : []
+                visible: hasBanners && !rootContainer.panelsPresented
+                onDismissRequested: id => ShellState.dismissNotification(id)
                 anchors.top: parent.top
                 anchors.topMargin: (ShellState.notchBar ? 39 : 28) + 12
                 anchors.right: parent.right
@@ -355,24 +395,25 @@ QtObject {
 
             Spotlight {
                 id: lsSpotlight
-                visible: ShellState.spotlightVisible
+                open: ShellState.layerShellMode && ShellState.spotlightVisible
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Math.min(165, Math.max(40, Math.round((parent.height - 96 - height) * 0.45)))
             }
 
             AppLauncher {
-                visible: ShellState.appLauncherVisible
+                open: ShellState.layerShellMode && ShellState.appLauncherVisible
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: -24
             }
 
             AppSwitcherHUD {
-                visible: ShellState.appSwitcherVisible
+                open: ShellState.layerShellMode && ShellState.appSwitcherVisible
                 anchors.centerIn: parent
             }
 
             QuickNoteOverlay {
-                visible: ShellState.quickNoteVisible
+                id: lsQuickNote
+                open: ShellState.layerShellMode && ShellState.quickNoteVisible
                 anchors.right: parent.right
                 anchors.rightMargin: 24
                 anchors.bottom: parent.bottom
@@ -380,17 +421,17 @@ QtObject {
             }
 
             ForceQuitOverlay {
-                visible: ShellState.forceQuitVisible
+                open: ShellState.layerShellMode && ShellState.forceQuitVisible
                 anchors.centerIn: parent
             }
 
             AboutAppOverlay {
-                visible: ShellState.aboutAppVisible
+                open: ShellState.layerShellMode && ShellState.aboutAppVisible
                 anchors.centerIn: parent
             }
 
             OverviewOverlay {
-                visible: ShellState.overviewActive
+                open: ShellState.layerShellMode && ShellState.overviewActive
                 anchors.fill: parent
             }
         }

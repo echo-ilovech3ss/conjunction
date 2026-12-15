@@ -4,9 +4,26 @@ import Conjunction.Design
 
 // SPEC §4.3 Control Center: independent floating Clear Glass capsules on U=64 / gutter=12 pt grid.
 // Clean-room implementation with "Nearby Share" (no proprietary terms).
-Item {
+OverlayPanel {
     id: root
-    property Item backdropItem: null
+    openDuration: Motion.controlCenterOpen
+    closeDuration: Motion.controlCenterClose
+    openEasing: Easing.InOutSine
+    closeEasing: Easing.OutQuad
+    closedScale: 0.98
+    property real expansion: open ? 1 : 0
+    scale: Appearance.reducedMotion ? 1 : closedScale + (1 - closedScale) * expansion
+    Behavior on expansion {
+        id: expand
+        enabled: !Appearance.reducedMotion
+        NumberAnimation {
+            duration: expand.targetValue ? Motion.controlCenterScale : Motion.controlCenterClose
+            easing.type: Easing.OutCubic
+        }
+    }
+    inputInset: outerInset
+    transformOrigin: Appearance.isRTL ? Item.TopLeft : Item.TopRight
+    Keys.onEscapePressed: ShellState.controlCenterVisible = false
 
     // Room around the 292 pt tile grid for the capsules' soft shadows; clipping them
     // (as this used to) cut each shadow into a hard grey slab.
@@ -21,12 +38,6 @@ Item {
     width: Math.min(292 + 2 * shadowPad, parent ? parent.width - 8 : 292 + 2 * shadowPad)
     height: Math.min(ccColumn.implicitHeight + 2 * shadowPad, parent ? parent.height - 124 : ccColumn.implicitHeight + 2 * shadowPad)
 
-    transformOrigin: Item.TopRight
-    opacity: visible ? 1.0 : 0.0
-    scale: visible ? 1.0 : 0.94
-    Behavior on opacity { NumberAnimation { duration: Motion.duration(140); easing.type: Easing.OutCubic } }
-    Behavior on scale { NumberAnimation { duration: Motion.duration(160); easing.type: Easing.OutBack; easing.overshoot: 0.7 } }
-
     GlassSurface {
         id: ccPanel
         anchors.fill: parent
@@ -35,7 +46,7 @@ Item {
         cornerRadius: 30
         shadowPreset: "popover"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
         compositorWindowTag: "overlay"
         compositorRegionId: "control-center"
     }

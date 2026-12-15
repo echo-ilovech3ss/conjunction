@@ -12,10 +12,16 @@ Item {
     property var activeMenuChildren: []
     property real activeMenuX: 16
 
+    readonly property bool menuOpen: openMenuIndex >= -2 && activeMenuChildren.length > 0
+    readonly property bool menuPresented: menuOpen || menuPopup.opacity > 0
+
     function closeMenus() {
+        menuHideDelay.stop();
         openMenuIndex = -3;
-        activeMenuChildren = [];
     }
+
+    onMenuPresentedChanged: if (!menuPresented) activeMenuChildren = []
+    onMenuOpenChanged: if (menuOpen) menuHideDelay.stop()
 
     Timer {
         id: menuHideDelay
@@ -32,7 +38,7 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         acceptedButtons: Qt.NoButton
-        onExited: menuHideDelay.restart()
+        onExited: if (root.menuOpen) menuHideDelay.restart()
     }
 
     // SPEC §4.1 Liquid Glass Menu Bar backdrop
@@ -421,6 +427,7 @@ Item {
     function hoverOpenedRecently() { return Date.now() - lastHoverOpen < 350; }
 
     function openGlobalMenu(idx, xPos, children) {
+        if (!children.length) { closeMenus(); return; }
         if (root.openMenuIndex !== idx) root.lastHoverOpen = Date.now();
         root.openMenuIndex = idx;
         root.activeMenuX = xPos;
@@ -429,7 +436,8 @@ Item {
 
     GlassSurface {
         id: menuPopup
-        visible: root.openMenuIndex >= -2 && root.activeMenuChildren.length > 0
+        visible: root.menuPresented
+        enabled: root.menuOpen
         x: Math.max(8, Math.min(root.activeMenuX, root.width - width - 8))
         y: root.height + 2
         width: Math.min(340, Math.max(236, root.width - 16))
@@ -438,9 +446,17 @@ Item {
         cornerRadius: Geometry.radiusMenu
         shadowPreset: "popover"
         backdropItem: root.backdropItem
-        compositorGlass: false
-        opacity: visible ? 0.96 : 0.0
-        Behavior on opacity { NumberAnimation { duration: Motion.duration(65); easing.type: Easing.OutCubic } }
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
+        compositorWindowTag: "topbar"
+        compositorRegionId: "topbar-menu"
+        opacity: root.menuOpen ? 1 : 0
+        Behavior on opacity {
+            id: menuFade
+            NumberAnimation {
+                duration: Motion.duration(menuFade.targetValue ? Motion.menuOpen : Motion.menuClose)
+                easing.type: Appearance.reducedMotion ? Motion.easingReduced : Easing.InOutSine
+            }
+        }
         z: 999
 
         MouseArea {
@@ -448,7 +464,7 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             acceptedButtons: Qt.NoButton
-            onExited: menuHideDelay.restart()
+            onExited: if (root.menuOpen) menuHideDelay.restart()
         }
 
         Flickable {
@@ -518,9 +534,7 @@ Item {
                             if (modelData.enabled === false) return;
                             var act = modelData.action || "";
                             var id = modelData.id;
-                            // Act first, close last: closing destroys this delegate, and any
-                            // code after that runs without a context (ReferenceError:
-                            // ShellState is not defined), so no menu entry ever fired.
+                            // Dispatch before dismissal, which may destroy this delegate immediately.
                             if (act === "settings") ShellState.OpenSetting("");
                             else if (act === "launcher") ShellState.toggleAppLauncher();
                             else if (act === "appstore") ShellState.focusApp("org.kde.discover");
