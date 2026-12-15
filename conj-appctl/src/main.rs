@@ -29,7 +29,10 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     #[command(about = "List installed Conjunction applications")]
-    List,
+    List {
+        #[arg(long, help = "Print active applications as a JSON array")]
+        json: bool,
+    },
 
     #[command(about = "Inspect an installed application by ID")]
     Inspect {
@@ -101,7 +104,7 @@ fn main() -> ExitCode {
     }
 
     let req = match &cli.command {
-        Commands::List => AppdRequest::List,
+        Commands::List { .. } => AppdRequest::List,
         Commands::Inspect { id } => AppdRequest::Inspect { id: id.clone() },
         Commands::Install { path } => AppdRequest::Install { path: path.clone() },
         Commands::Uninstall { id, yes, with_data } => AppdRequest::Uninstall {
@@ -139,12 +142,12 @@ fn main() -> ExitCode {
     }
 
     match cli.command {
-        Commands::List => {
-            if let Some(data) = resp.data {
-                let items: Vec<RegistryItem> = serde_json::from_value(data).unwrap_or_default();
-                print_registry_items(&items);
-            }
-            ExitCode::SUCCESS
+        Commands::List { json } => {
+            let items: Vec<RegistryItem> = resp
+                .data
+                .map(|data| serde_json::from_value(data).unwrap_or_default())
+                .unwrap_or_default();
+            print_list(&items, json)
         }
 
         Commands::Inspect { .. } => {
@@ -221,6 +224,31 @@ fn main() -> ExitCode {
         Commands::Ping => {
             println!("pong");
             ExitCode::SUCCESS
+        }
+    }
+}
+
+fn print_list(items: &[RegistryItem], json: bool) -> ExitCode {
+    if !json {
+        print_registry_items(items);
+        return ExitCode::SUCCESS;
+    }
+    // Conflicts have no single bundle to launch, so only active apps are listed.
+    let apps: Vec<&InstalledApp> = items
+        .iter()
+        .filter_map(|item| match item {
+            RegistryItem::Active(app) => Some(app),
+            RegistryItem::Conflict(_) => None,
+        })
+        .collect();
+    match serde_json::to_string(&apps) {
+        Ok(text) => {
+            println!("{}", text);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: failed to encode applications: {}", e);
+            ExitCode::FAILURE
         }
     }
 }
@@ -316,13 +344,12 @@ fn print_leftovers(records: &[LeftoverRecord]) {
 fn run_standalone(cmd: Commands) -> ExitCode {
     let mut registry = AppRegistry::default_for_user();
     match cmd {
-        Commands::List => {
+        Commands::List { json } => {
             if let Err(e) = registry.scan_readonly() {
                 eprintln!("error: {}", e);
                 return ExitCode::FAILURE;
             }
-            print_registry_items(&registry.list());
-            ExitCode::SUCCESS
+            print_list(&registry.list(), json)
         }
         Commands::Inspect { id } => {
             let _ = registry.scan_readonly();

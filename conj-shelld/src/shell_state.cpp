@@ -1134,24 +1134,27 @@ AppCatalog::AppCatalog()
     scanDesktopDir(QStringLiteral("/var/lib/flatpak/exports/share/applications"), false, false);
     scanDesktopDir(QStringLiteral("/usr/share/applications"), false, false);
 
-    // Merge registered bundles from conj-appctl list --json if daemon/registry exists
+    // Merge registered bundles from conj-appctl list --json if daemon/registry exists.
+    // This runs on a worker thread, so a slow registry only delays the refresh.
     QProcess proc;
     proc.start("conj-appctl", QStringList() << "list" << "--json");
-    if (proc.waitForFinished(450) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
+    if (proc.waitForFinished(5000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
         const QByteArray raw = proc.readAllStandardOutput();
         QJsonDocument jdoc = QJsonDocument::fromJson(raw);
         if (jdoc.isArray()) {
             for (const auto &v : jdoc.array()) {
                 const QJsonObject o = v.toObject();
                 const QString id = o.value("id").toString();
-                if (id.isEmpty()) continue;
+                const QString bundlePath = o.value("bundle_path").toString();
+                // Desktop entries are already scanned above; hidden apps stay out of the catalog.
+                if (id.isEmpty() || o.value("no_display").toBool()
+                    || !bundlePath.endsWith(QLatin1String(".app"))) continue;
                 RegisteredAppInfo app = apps.value(id);
                 app.id = id;
                 if (!o.value("name").toString().isEmpty()) app.name = o.value("name").toString();
-                if (!o.value("bundle_path").toString().isEmpty()) {
-                    app.bundlePath = o.value("bundle_path").toString();
-                    app.isBundle = true;
-                }
+                if (app.name.isEmpty()) app.name = id;
+                app.bundlePath = bundlePath;
+                app.isBundle = true;
                 if (app.icon.isEmpty()) app.icon = QStringLiteral("applications");
                 if (app.category.isEmpty()) app.category = QStringLiteral("Utilities");
                 apps.insert(id, app);

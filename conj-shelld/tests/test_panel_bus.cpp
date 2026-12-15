@@ -192,13 +192,15 @@ private Q_SLOTS:
         QFile helper(home.filePath("conj-appctl"));
         QVERIFY(helper.open(QIODevice::WriteOnly));
         helper.write(R"(#!/bin/sh
+test "$1" = list && test "$2" = --json && test -z "${3+x}" || exit 2
+: > "$HOME/scanning"
 count=0
 while [ ! -f "$HOME/ready" ] && [ "$count" -lt 100 ]; do
     /bin/sleep 0.02
     count=$((count+1))
 done
 test -f "$HOME/ready" || exit 1
-printf '%s' '[{"id":"org.example.Refresh","name":"Refresh test","bundle_path":"/example.app"}]'
+printf '%s' '[{"id":"org.example.Refresh","name":"Refresh test","bundle_path":"/example.app"},{"id":"org.example.Hidden","bundle_path":"/hidden.app","no_display":true},{"id":"org.example.Desktop","bundle_path":"/example.desktop"}]'
 )");
         helper.close();
         QVERIFY(helper.setPermissions(QFile::ReadOwner | QFile::ExeOwner | QFile::WriteOwner));
@@ -208,16 +210,25 @@ printf '%s' '[{"id":"org.example.Refresh","name":"Refresh test","bundle_path":"/
         auto open = request("toggleAppLauncher");
         QTRY_VERIFY_WITH_TIMEOUT(open.isFinished(), 1000);
         QVERIFY(open.isValid());
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(home.filePath("scanning")), 1000);
         QCOMPARE(read("appLauncherVisible"), QVariant(true));
         QCOMPARE(rows("appCatalog", "id"), initial);
         auto close = request("toggleAppLauncher");
         QTRY_VERIFY_WITH_TIMEOUT(close.isFinished(), 1000);
         QVERIFY(close.isValid());
         QCOMPARE(read("appLauncherVisible"), QVariant(false));
+        // The old synchronous scan discarded a valid reply after 450 ms.
+        QTest::qWait(500);
+        QCOMPARE(rows("appCatalog", "id"), initial);
         QFile release(home.filePath("ready"));
         QVERIFY(release.open(QIODevice::WriteOnly));
         release.close();
         QTRY_VERIFY_WITH_TIMEOUT(rows("appCatalog", "id").contains("org.example.Refresh"), 2000);
+        const auto updated = rows("appCatalog", "id");
+        QVERIFY(!updated.contains("org.example.Hidden"));
+        QVERIFY(!updated.contains("org.example.Desktop"));
+        QCOMPARE(rows("appCatalog", "bundlePath").at(updated.indexOf("org.example.Refresh")),
+                 QStringLiteral("/example.app"));
         QCOMPARE(read("appLauncherVisible"), QVariant(false));
     }
 
