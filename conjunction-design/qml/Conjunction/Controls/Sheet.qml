@@ -29,55 +29,82 @@ T.Popup {
 
     dim: true
     T.Overlay.modal: Rectangle {
-        color: Qt.rgba(0, 0, 0, 0.28) // SPEC §3.1 scrim 0 -> 0.28
+        color: Qt.rgba(0, 0, 0, 0.28)
+        Behavior on opacity {
+            id: scrimFade
+            NumberAnimation {
+                duration: Motion.duration(scrimFade.targetValue === 0 ? Motion.sheetClose : Motion.sheetOpen)
+            }
+        }
     }
 
-    // SPEC §3.1 Sheet Open 335 ms slide / Reduced Motion 180 ms fade; Close 333 ms
+    // The popup's margins clamp y. Translate the body and its input
+    // together, keeping the resting position independent of its height.
+    readonly property Translate slide: Translate {
+        y: Appearance.reducedMotion ? 0 : control.offset
+    }
+    property real offset: -26
+    property bool closing: false
+    enabled: !closing
+
+    // Qt restores pre-exit opacity after closed. Only reset on a fresh
+    // open so an interrupted transition continues from its current frame.
+    onAboutToShow: {
+        if (!closing) {
+            opacity = 0
+            offset = -26
+        }
+        closing = false
+    }
+    onAboutToHide: closing = true
+
     enter: Transition {
-        ParallelAnimation {
-            NumberAnimation {
-                property: "opacity"
-                from: 0.0
-                to: 1.0
-                duration: Motion.duration(Motion.sheetOpen)
-                easing.type: Easing.OutCubic
-            }
-            NumberAnimation {
-                property: "y"
-                from: Appearance.reducedMotion ? 0 : -control.height * 0.35
-                to: 0
-                duration: Motion.spatialDuration(Motion.sheetOpen)
-                easing.type: Motion.easingDecelerate
-            }
+        NumberAnimation {
+            property: "opacity"
+            to: 1
+            duration: Motion.duration(Math.round(Motion.sheetOpen / 3))
+        }
+        NumberAnimation {
+            target: control
+            property: "offset"
+            to: 0
+            duration: Motion.spatialDuration(Motion.sheetOpen)
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: [0.16, 0, 0.55, 1, 1, 1]
         }
     }
 
     exit: Transition {
-        ParallelAnimation {
-            NumberAnimation {
-                property: "opacity"
-                from: 1.0
-                to: 0.0
-                duration: Motion.duration(Motion.sheetClose)
-                easing.type: Easing.OutCubic
-            }
-            NumberAnimation {
-                property: "y"
-                from: 0
-                to: Appearance.reducedMotion ? 0 : -control.height * 0.35
-                duration: Motion.spatialDuration(Motion.sheetClose)
-                easing.type: Motion.easingAccelerate
-            }
+        NumberAnimation {
+            property: "opacity"
+            to: 0
+            duration: Motion.duration(Motion.sheetClose)
+        }
+        NumberAnimation {
+            target: control
+            property: "offset"
+            to: Math.min(control.offset, -20)
+            duration: Motion.spatialDuration(Motion.sheetClose)
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: [0.37, 0.11, 1, 0.89, 1, 1]
         }
     }
 
     background: Surface {
+        transform: control.slide
         elevation: "dialog"
         radius: Geometry.radiusSheet // 16 pt
     }
 
     contentItem: ColumnLayout {
         id: sheetLayout
+        transform: control.slide
+        Keys.onEscapePressed: function(event) {
+            control.cancelTriggered();
+            control.close();
+            event.accepted = true;
+        }
+
         anchors.fill: parent
         anchors.margins: Spacing.lg
         anchors.bottomMargin: Spacing.md // 12 pt bottom margin concentric w/ cr=14 pills (SPEC §2.1)
@@ -148,14 +175,9 @@ T.Popup {
         }
     }
 
-    Keys.onEscapePressed: function(event) {
-        control.cancelTriggered();
-        control.close();
-        event.accepted = true;
-    }
-
     onOpened: sheetDefBtn.forceActiveFocus()
     onClosed: {
+        closing = false
         if (invokerItem) invokerItem.forceActiveFocus();
     }
 }

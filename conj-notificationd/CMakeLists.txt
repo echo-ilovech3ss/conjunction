@@ -52,3 +52,20 @@ target_include_directories(test-conj-notificationd PRIVATE
 )
 
 install(TARGETS conj-notificationd DESTINATION bin)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_test(NAME notification_manager COMMAND test-conj-notificationd)
+    set_tests_properties(notification_manager PROPERTIES TIMEOUT 10)
+    find_program(DBUS_RUN_SESSION dbus-run-session)
+    if(DBUS_RUN_SESSION)
+        find_package(Qt6 REQUIRED COMPONENTS Test)
+        add_executable(test-notification-bus tests/test_notification_bus.cpp)
+        target_link_libraries(test-notification-bus PRIVATE Qt6::Core Qt6::DBus Qt6::Test)
+        add_dependencies(test-notification-bus conj-notificationd)
+        add_test(NAME notification_bus COMMAND "${DBUS_RUN_SESSION}" --
+                 "${CMAKE_COMMAND}" -E env "NOTIFICATION_DAEMON=$<TARGET_FILE:conj-notificationd>"
+                 "$<TARGET_FILE:test-notification-bus>")
+        set_tests_properties(notification_bus PROPERTIES TIMEOUT 18)
+    endif()
+endif()

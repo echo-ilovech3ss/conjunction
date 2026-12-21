@@ -28,7 +28,7 @@ RUN set -euo pipefail; \
       kf6-networkmanager-qt-devel libkscreen-devel \
       kf6-kparts-devel kf6-kxmlgui-devel kf6-kcoreaddons-devel \
       kf6-ki18n-devel kf6-kwindowsystem-devel \
-      kdecoration-devel kwin-devel libdrm-devel layer-shell-qt-devel libepoxy-devel \
+      kdecoration-devel kwin-devel libdrm-devel layer-shell-qt-devel kwayland-devel wayland-devel libepoxy-devel \
       sassc glib2-devel gtk-murrine-engine \
       git unzip curl binutils xz zstd; \
     dnf5 clean all
