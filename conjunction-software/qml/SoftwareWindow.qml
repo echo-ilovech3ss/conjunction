@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Conjunction.Design
 
 ApplicationWindow {
     id: win
@@ -10,20 +11,21 @@ ApplicationWindow {
     minimumWidth: 820
     minimumHeight: 500
     title: "Software"
-    color: SoftwareBackend.isDark ? "#12151C" : "#F3F5F9"
+    color: "transparent"
 
     property var selectedProduct: null
     property var pendingRemoval: null
 
-    readonly property color sidebarBg: SoftwareBackend.isDark ? "#181C25" : "#E9ECF2"
-    readonly property color cardBg: SoftwareBackend.isDark ? "#1E232E" : "#FFFFFF"
-    readonly property color cardHover: SoftwareBackend.isDark ? "#252B38" : "#F7F9FC"
-    readonly property color borderCol: SoftwareBackend.isDark ? "#2E3545" : "#D6DCE6"
-    readonly property color textPrimary: SoftwareBackend.isDark ? "#F3F5FA" : "#1A202B"
-    readonly property color textMuted: SoftwareBackend.isDark ? "#9CA5B7" : "#5D6677"
-    readonly property color accent: "#007AFF"
+    readonly property bool dark: SoftwareBackend.isDark
+    readonly property color bgBase: dark ? "#0D1322" : "#E8EEF7"
+    readonly property color cardBg: dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(1, 1, 1, 0.68)
+    readonly property color cardHover: dark ? Qt.rgba(1, 1, 1, 0.11) : Qt.rgba(1, 1, 1, 0.85)
+    readonly property color rimCol: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.09)
+    readonly property color rimBright: dark ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.9)
+    readonly property color textPrimary: dark ? "#F5F7FC" : "#141924"
+    readonly property color textMuted: dark ? "#9AA6BC" : "#535F73"
+    readonly property color accent: "#0A84FF"
     readonly property color okCol: "#30D158"
-    readonly property color warnCol: "#FF9F0A"
     readonly property color errCol: "#FF453A"
 
     function routeLabel(route) {
@@ -36,6 +38,23 @@ ApplicationWindow {
         case "paired_mac_vm": return "Mac VM"
         default: return "Unavailable"
         }
+    }
+
+    function iconCandidatesFor(name, productId, provider) {
+        var n = (name || "").toLowerCase()
+        var p = (productId || "").toLowerCase()
+        if (n.indexOf("firefox") !== -1 || p.indexOf("firefox") !== -1) return "firefox,org.mozilla.firefox,internet-web-browser"
+        if (n.indexOf("gimp") !== -1 || p.indexOf("gimp") !== -1) return "gimp,org.gimp.GIMP,applications-graphics"
+        if (n.indexOf("vlc") !== -1 || p.indexOf("vlc") !== -1) return "vlc,org.videolan.VLC,multimedia-video-player"
+        if (n.indexOf("steam") !== -1 || p.indexOf("steam") !== -1) return "steam,com.valvesoftware.Steam,applications-games"
+        if (n.indexOf("lutris") !== -1 || p.indexOf("lutris") !== -1) return "lutris,net.lutris.Lutris,applications-games"
+        if (n.indexOf("notepad") !== -1) return "accessories-text-editor,wine,application-x-ms-dos-executable"
+        if (n.indexOf("newpipe") !== -1 || provider === "fdroid") return "multimedia-video-player,android,smartphone"
+        if (n.indexOf("xcode") !== -1 || provider === "mac_paired") return "applications-development,developer-tool,xcode"
+        if (provider === "homebrew") return "utilities-terminal,org.conjunction.terminal,console"
+        if (provider === "fedora_base") return "package-x-generic,system-software-install,applications-system"
+        if (provider === "windows") return "wine,application-x-ms-dos-executable"
+        return "system-software-install,package-x-generic"
     }
 
     function fmtBytes(n) {
@@ -60,35 +79,90 @@ ApplicationWindow {
         }
     }
 
+    // Cosmic translucent backdrop so Liquid Glass refraction/sheen always reads cleanly
+    Item {
+        id: bgLayer
+        anchors.fill: parent
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                orientation: Gradient.Vertical
+                GradientStop { position: 0.0; color: win.dark ? "#0B1630" : "#EDF3FB" }
+                GradientStop { position: 0.55; color: win.dark ? "#111B33" : "#E1EAF6" }
+                GradientStop { position: 1.0; color: win.dark ? "#0D111F" : "#D8E4F3" }
+            }
+        }
+        // Ambient glass backlight blooms
+        Rectangle {
+            width: 440; height: 440; radius: 220
+            x: -110; y: -80
+            opacity: win.dark ? 0.30 : 0.32
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#00B4FF" }
+                GradientStop { position: 1.0; color: "transparent" }
+            }
+        }
+        Rectangle {
+            width: 400; height: 400; radius: 200
+            x: parent.width - 260; y: parent.height - 260
+            opacity: win.dark ? 0.25 : 0.24
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#9B5CFF" }
+                GradientStop { position: 1.0; color: "transparent" }
+            }
+        }
+    }
+
     RowLayout {
         anchors.fill: parent
         spacing: 0
 
-        // macOS-style sidebar
-        Rectangle {
-            Layout.preferredWidth: 224
+        // Floating Liquid Glass Sidebar
+        Item {
+            Layout.preferredWidth: 232
             Layout.fillHeight: true
-            color: win.sidebarBg
+            Layout.margins: 12
+            Layout.rightMargin: 0
+
+            GlassSurface {
+                anchors.fill: parent
+                cornerRadius: 16
+                variant: "regular"
+                darkMode: win.dark
+                backdropItem: bgLayer
+                shadowPreset: "pill"
+            }
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 16
+                anchors.margins: 14
                 spacing: 6
 
-                Label {
-                    text: "Software"
-                    font.pixelSize: 21
-                    font.bold: true
-                    color: win.textPrimary
+                RowLayout {
+                    spacing: 10
                     Layout.bottomMargin: 10
+                    Layout.leftMargin: 4
+                    Image {
+                        width: 28; height: 28
+                        source: "image://icon/system-software-install,applications-software"
+                        sourceSize: Qt.size(56, 56)
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                    }
+                    Label {
+                        text: "Software"
+                        font.pixelSize: 20
+                        font.bold: true
+                        color: win.textPrimary
+                    }
                 }
 
                 Repeater {
                     model: [
-                        { id: "explore", label: "Explore" },
-                        { id: "installed", label: "Installed" },
-                        { id: "updates", label: "Activity & Jobs" },
-                        { id: "sources", label: "Sources & Compat" }
+                        { id: "explore", label: "Explore", glyph: "compass" },
+                        { id: "installed", label: "Installed", glyph: "grid" },
+                        { id: "updates", label: "Activity & Jobs", glyph: "download" },
+                        { id: "sources", label: "Sources & Compat", glyph: "layers" }
                     ]
                     Button {
                         Layout.fillWidth: true
@@ -96,16 +170,29 @@ ApplicationWindow {
                         text: modelData.label
                         onClicked: SoftwareBackend.activeTab = modelData.id
                         background: Rectangle {
-                            radius: 8
-                            color: SoftwareBackend.activeTab === modelData.id ? win.accent : (parent.hovered ? win.cardHover : "transparent")
+                            radius: 9
+                            color: SoftwareBackend.activeTab === modelData.id
+                                   ? win.accent
+                                   : (parent.hovered ? win.cardHover : "transparent")
+                            border.color: SoftwareBackend.activeTab === modelData.id
+                                          ? Qt.rgba(1, 1, 1, 0.25) : "transparent"
                         }
-                        contentItem: Label {
-                            leftPadding: 10
-                            text: parent.text
-                            color: SoftwareBackend.activeTab === modelData.id ? "#FFFFFF" : win.textPrimary
-                            font.pixelSize: 13
-                            font.weight: SoftwareBackend.activeTab === modelData.id ? Font.DemiBold : Font.Normal
-                            verticalAlignment: Text.AlignVCenter
+                        contentItem: RowLayout {
+                            spacing: 9
+                            Item { width: 4 }
+                            Icon {
+                                name: modelData.glyph
+                                size: 15
+                                color: SoftwareBackend.activeTab === modelData.id ? "#FFFFFF" : win.textMuted
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: parent.parent.text
+                                color: SoftwareBackend.activeTab === modelData.id ? "#FFFFFF" : win.textPrimary
+                                font.pixelSize: 13
+                                font.weight: SoftwareBackend.activeTab === modelData.id ? Font.DemiBold : Font.Normal
+                                verticalAlignment: Text.AlignVCenter
+                            }
                         }
                     }
                 }
@@ -114,29 +201,36 @@ ApplicationWindow {
 
                 Button {
                     Layout.fillWidth: true
+                    height: 34
                     text: SoftwareBackend.busy ? "Refreshing..." : "Refresh Catalog"
                     enabled: !SoftwareBackend.busy
                     onClicked: SoftwareBackend.rebuildLocalCatalog()
                     background: Rectangle {
-                        radius: 8
-                        color: win.cardBg
-                        border.color: win.borderCol
+                        radius: 9
+                        color: parent.hovered ? win.cardHover : win.cardBg
+                        border.color: win.rimCol
                     }
-                    contentItem: Label {
-                        text: parent.text
-                        color: win.textPrimary
-                        font.pixelSize: 12
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                    contentItem: RowLayout {
+                        spacing: 6
+                        Item { Layout.fillWidth: true }
+                        Icon { name: "refresh"; size: 13; color: win.textPrimary }
+                        Label {
+                            text: parent.parent.text
+                            color: win.textPrimary
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Item { Layout.fillWidth: true }
                     }
                 }
 
                 Label {
-                    text: SoftwareBackend.totalResults + " verified products\nExits cleanly on close."
-                    font.pixelSize: 11
+                    text: SoftwareBackend.totalResults + " verified products · exits on close"
+                    font.pixelSize: 10
                     color: win.textMuted
                     wrapMode: Text.WordWrap
-                    Layout.topMargin: 6
+                    Layout.leftMargin: 4
+                    Layout.topMargin: 4
                 }
             }
         }
@@ -149,32 +243,50 @@ ApplicationWindow {
 
             RowLayout {
                 Layout.fillWidth: true
-                Layout.margins: 18
+                Layout.margins: 16
                 Layout.bottomMargin: 0
                 spacing: 10
 
-                TextField {
-                    id: searchInput
+                Item {
                     Layout.fillWidth: true
-                    height: 36
-                    placeholderText: "Search apps, games, CLI tools (Ctrl+F)..."
+                    height: 38
                     visible: SoftwareBackend.activeTab === "explore"
-                    text: SoftwareBackend.searchQuery
-                    onTextChanged: SoftwareBackend.searchQuery = text
-                    color: win.textPrimary
-                    placeholderTextColor: win.textMuted
-                    leftPadding: 12
-                    background: Rectangle {
-                        radius: 9
-                        color: win.cardBg
-                        border.color: searchInput.activeFocus ? win.accent : win.borderCol
-                        border.width: searchInput.activeFocus ? 2 : 1
+
+                    GlassSurface {
+                        anchors.fill: parent
+                        cornerRadius: 10
+                        variant: "clear"
+                        darkMode: win.dark
+                        backdropItem: bgLayer
+                        shadowPreset: "none"
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 8
+
+                        Icon { name: "search"; size: 15; color: win.textMuted }
+
+                        TextField {
+                            id: searchInput
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            placeholderText: "Search apps, games, CLI tools (Ctrl+F)..."
+                            text: SoftwareBackend.searchQuery
+                            onTextChanged: SoftwareBackend.searchQuery = text
+                            color: win.textPrimary
+                            placeholderTextColor: win.textMuted
+                            background: Item {}
+                            font.pixelSize: 13
+                        }
                     }
                 }
 
                 Row {
                     visible: SoftwareBackend.activeTab === "explore"
-                    spacing: 4
+                    spacing: 5
                     Repeater {
                         model: [
                             { id: "all", label: "All" },
@@ -184,19 +296,20 @@ ApplicationWindow {
                         ]
                         Button {
                             text: modelData.label
-                            height: 34
+                            height: 36
                             onClicked: SoftwareBackend.activeCategory = modelData.id
                             background: Rectangle {
-                                radius: 8
+                                radius: 9
                                 color: SoftwareBackend.activeCategory === modelData.id ? win.accent : win.cardBg
-                                border.color: win.borderCol
+                                border.color: SoftwareBackend.activeCategory === modelData.id ? win.rimBright : win.rimCol
                             }
                             contentItem: Label {
-                                leftPadding: 10
-                                rightPadding: 10
+                                leftPadding: 11
+                                rightPadding: 11
                                 text: parent.text
                                 color: SoftwareBackend.activeCategory === modelData.id ? "#FFFFFF" : win.textPrimary
                                 font.pixelSize: 12
+                                font.weight: Font.Medium
                                 verticalAlignment: Text.AlignVCenter
                             }
                         }
@@ -206,11 +319,11 @@ ApplicationWindow {
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.leftMargin: 18
-                Layout.rightMargin: 18
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
                 visible: SoftwareBackend.lastError.length > 0 || SoftwareBackend.lastMessage.length > 0
                 implicitHeight: statusLbl.implicitHeight + 14
-                radius: 8
+                radius: 10
                 color: SoftwareBackend.lastError.length > 0 ? "#28FF453A" : "#2230D158"
                 border.color: SoftwareBackend.lastError.length > 0 ? win.errCol : win.okCol
                 Label {
@@ -224,7 +337,7 @@ ApplicationWindow {
                 }
             }
 
-            // Explore view
+            // Explore view with real MacTahoe / squircle icons + Liquid Glass cards
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -232,20 +345,28 @@ ApplicationWindow {
 
                 ListView {
                     anchors.fill: parent
-                    anchors.leftMargin: 18
-                    anchors.rightMargin: 18
-                    anchors.bottomMargin: 18
-                    spacing: 8
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    anchors.bottomMargin: 16
+                    spacing: 9
                     clip: true
                     visible: count > 0
                     model: SoftwareBackend.searchResults
 
-                    delegate: Rectangle {
+                    delegate: Item {
                         width: ListView.view.width
-                        height: 86
-                        radius: 11
-                        color: cardMouse.containsMouse ? win.cardHover : win.cardBg
-                        border.color: win.borderCol
+                        height: 82
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 13
+                            color: cardMouse.containsMouse ? win.cardHover : win.cardBg
+                            border.color: cardMouse.containsMouse ? win.rimBright : win.rimCol
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: cardMouse.containsMouse ? Qt.rgba(1, 1, 1, win.dark ? 0.14 : 0.88) : Qt.rgba(1, 1, 1, win.dark ? 0.09 : 0.72) }
+                                GradientStop { position: 1.0; color: cardMouse.containsMouse ? Qt.rgba(1, 1, 1, win.dark ? 0.08 : 0.76) : Qt.rgba(1, 1, 1, win.dark ? 0.04 : 0.58) }
+                            }
+                        }
 
                         MouseArea {
                             id: cardMouse
@@ -256,8 +377,27 @@ ApplicationWindow {
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.margins: 14
-                            spacing: 12
+                            anchors.margins: 13
+                            spacing: 14
+
+                            // App icon (MacTahoe theme icon or gradient squircle fallback)
+                            Image {
+                                width: 48
+                                height: 48
+                                Layout.preferredWidth: 48
+                                Layout.preferredHeight: 48
+                                source: "image://icon/" + encodeURIComponent(
+                                    win.iconCandidatesFor(
+                                        modelData.display_name,
+                                        modelData.product_id,
+                                        modelData.primary_offer.key.provider
+                                    )
+                                )
+                                sourceSize: Qt.size(96, 96)
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
+                                mipmap: true
+                            }
 
                             ColumnLayout {
                                 Layout.fillWidth: true
@@ -272,7 +412,8 @@ ApplicationWindow {
                                     }
                                     Rectangle {
                                         radius: 6
-                                        color: "#22007AFF"
+                                        color: Qt.rgba(0.04, 0.52, 1.0, 0.22)
+                                        border.color: Qt.rgba(0.04, 0.52, 1.0, 0.35)
                                         implicitWidth: badgeLbl.implicitWidth + 12
                                         implicitHeight: 20
                                         Label {
@@ -281,7 +422,7 @@ ApplicationWindow {
                                             text: win.routeLabel(modelData.primary_offer.route)
                                             font.pixelSize: 10
                                             font.bold: true
-                                            color: win.accent
+                                            color: "#69B6FF"
                                         }
                                     }
                                 }
@@ -301,10 +442,22 @@ ApplicationWindow {
 
                             Button {
                                 text: "Sources"
+                                height: 32
                                 onClicked: win.selectedProduct = modelData
+                                background: Rectangle {
+                                    radius: 8
+                                    color: parent.hovered ? win.cardHover : win.cardBg
+                                    border.color: win.rimCol
+                                }
+                                contentItem: Label {
+                                    leftPadding: 10; rightPadding: 10
+                                    text: parent.text; color: win.textPrimary; font.pixelSize: 12
+                                    verticalAlignment: Text.AlignVCenter
+                                }
                             }
 
                             Button {
+                                height: 32
                                 enabled: modelData.primary_offer.key.provider !== "fedora_base"
                                 text: modelData.primary_offer.key.provider === "homebrew" ? "Copy CLI"
                                       : (modelData.primary_offer.key.provider === "mac_paired" ? "Pair Mac"
@@ -316,6 +469,19 @@ ApplicationWindow {
                                     } else {
                                         SoftwareBackend.installOffer(off.key.provider, off.key.upstream_id, modelData.display_name)
                                     }
+                                }
+                                background: Rectangle {
+                                    radius: 8
+                                    color: parent.enabled ? win.accent : win.cardBg
+                                    border.color: parent.enabled ? win.rimBright : win.rimCol
+                                }
+                                contentItem: Label {
+                                    leftPadding: 12; rightPadding: 12
+                                    text: parent.text
+                                    color: parent.enabled ? "#FFFFFF" : win.textMuted
+                                    font.pixelSize: 12
+                                    font.bold: parent.enabled
+                                    verticalAlignment: Text.AlignVCenter
                                 }
                             }
                         }
@@ -337,7 +503,7 @@ ApplicationWindow {
             ListView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.margins: 18
+                Layout.margins: 16
                 visible: SoftwareBackend.activeTab === "installed"
                 spacing: 8
                 clip: true
@@ -346,27 +512,29 @@ ApplicationWindow {
                 delegate: Rectangle {
                     width: ListView.view.width
                     height: 70
-                    radius: 10
+                    radius: 12
                     color: win.cardBg
-                    border.color: win.borderCol
+                    border.color: win.rimCol
                     property var appObj: modelData.Active || modelData
 
                     RowLayout {
                         anchors.fill: parent
                         anchors.margins: 12
+                        spacing: 12
+                        Image {
+                            width: 40; height: 40
+                            source: "image://icon/" + encodeURIComponent(appObj.icon || win.iconCandidatesFor(appObj.name, appObj.id, appObj.backend))
+                            sourceSize: Qt.size(80, 80)
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                        }
                         ColumnLayout {
                             Layout.fillWidth: true
                             Label { text: appObj.name || appObj.id || "App"; font.bold: true; color: win.textPrimary }
                             Label { text: (appObj.id || "") + "  ·  " + (appObj.backend || ""); font.pixelSize: 11; color: win.textMuted }
                         }
-                        Button {
-                            text: "Open"
-                            onClicked: SoftwareBackend.launchApp(appObj.id || "")
-                        }
-                        Button {
-                            text: "Remove..."
-                            onClicked: win.pendingRemoval = appObj
-                        }
+                        Button { text: "Open"; onClicked: SoftwareBackend.launchApp(appObj.id || "") }
+                        Button { text: "Remove..."; onClicked: win.pendingRemoval = appObj }
                     }
                 }
             }
@@ -375,7 +543,7 @@ ApplicationWindow {
             ListView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.margins: 18
+                Layout.margins: 16
                 visible: SoftwareBackend.activeTab === "updates"
                 spacing: 8
                 clip: true
@@ -384,9 +552,9 @@ ApplicationWindow {
                 delegate: Rectangle {
                     width: ListView.view.width
                     height: 72
-                    radius: 10
+                    radius: 12
                     color: win.cardBg
-                    border.color: win.borderCol
+                    border.color: win.rimCol
                     RowLayout {
                         anchors.fill: parent
                         anchors.margins: 12
@@ -418,7 +586,7 @@ ApplicationWindow {
             ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.margins: 18
+                Layout.margins: 16
                 visible: SoftwareBackend.activeTab === "sources"
                 clip: true
 
@@ -431,9 +599,9 @@ ApplicationWindow {
                         Rectangle {
                             Layout.fillWidth: true
                             height: 68
-                            radius: 10
+                            radius: 12
                             color: win.cardBg
-                            border.color: win.borderCol
+                            border.color: win.rimCol
                             ColumnLayout {
                                 anchors.fill: parent
                                 anchors.margins: 12
@@ -447,9 +615,9 @@ ApplicationWindow {
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: compatText.implicitHeight + 24
-                        radius: 10
+                        radius: 12
                         color: win.cardBg
-                        border.color: win.borderCol
+                        border.color: win.rimCol
                         Label {
                             id: compatText
                             anchors.fill: parent
@@ -481,13 +649,11 @@ ApplicationWindow {
         visible: win.selectedProduct !== null
         MouseArea { anchors.fill: parent; onClicked: win.selectedProduct = null }
 
-        Rectangle {
+        Item {
             anchors.centerIn: parent
             width: Math.min(win.width - 80, 620)
             height: Math.min(win.height - 80, 440)
-            radius: 14
-            color: win.cardBg
-            border.color: win.borderCol
+            GlassSurface { anchors.fill: parent; cornerRadius: 16; variant: "regular"; darkMode: win.dark; backdropItem: bgLayer; shadowPreset: "popover" }
             MouseArea { anchors.fill: parent }
 
             ColumnLayout {
@@ -516,9 +682,9 @@ ApplicationWindow {
                     delegate: Rectangle {
                         width: ListView.view.width
                         height: 68
-                        radius: 9
-                        color: win.sidebarBg
-                        border.color: win.borderCol
+                        radius: 10
+                        color: win.cardBg
+                        border.color: win.rimCol
                         RowLayout {
                             anchors.fill: parent
                             anchors.margins: 12
@@ -536,7 +702,8 @@ ApplicationWindow {
                                 }
                             }
                             Button {
-                                text: "Install"
+                                enabled: modelData.offer.key.provider !== "fedora_base"
+                                text: modelData.offer.key.provider === "fedora_base" ? "Installed" : "Install"
                                 onClicked: {
                                     SoftwareBackend.installOffer(modelData.offer.key.provider, modelData.offer.key.upstream_id, modelData.offer.display_name)
                                     win.selectedProduct = null
@@ -549,20 +716,18 @@ ApplicationWindow {
         }
     }
 
-    // Separate Unlink vs Uninstall vs Erase confirmation modal (I02)
+    // Explicit removal confirmation modal (I02)
     Rectangle {
         anchors.fill: parent
         color: "#80000000"
         visible: win.pendingRemoval !== null
         MouseArea { anchors.fill: parent; onClicked: win.pendingRemoval = null }
 
-        Rectangle {
+        Item {
             anchors.centerIn: parent
             width: 480
-            implicitHeight: remCol.implicitHeight + 40
-            radius: 14
-            color: win.cardBg
-            border.color: win.borderCol
+            height: remCol.implicitHeight + 40
+            GlassSurface { anchors.fill: parent; cornerRadius: 16; variant: "regular"; darkMode: win.dark; backdropItem: bgLayer; shadowPreset: "popover" }
             MouseArea { anchors.fill: parent }
 
             ColumnLayout {
