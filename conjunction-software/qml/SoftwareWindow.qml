@@ -40,21 +40,43 @@ ApplicationWindow {
         }
     }
 
-    function iconCandidatesFor(name, productId, provider) {
+    function iconCandidatesFor(iconRef, upstreamId, name, productId, provider) {
+        var list = []
+        function add(v) {
+            if (!v) return
+            var parts = String(v).split(",")
+            for (var i = 0; i < parts.length; ++i) {
+                var s = parts[i].trim()
+                if (s && list.indexOf(s) === -1) list.push(s)
+            }
+        }
+        add(iconRef)
+        add(upstreamId)
         var n = (name || "").toLowerCase()
         var p = (productId || "").toLowerCase()
-        if (n.indexOf("firefox") !== -1 || p.indexOf("firefox") !== -1) return "firefox,org.mozilla.firefox,internet-web-browser"
-        if (n.indexOf("gimp") !== -1 || p.indexOf("gimp") !== -1) return "gimp,org.gimp.GIMP,applications-graphics"
-        if (n.indexOf("vlc") !== -1 || p.indexOf("vlc") !== -1) return "vlc,org.videolan.VLC,multimedia-video-player"
-        if (n.indexOf("steam") !== -1 || p.indexOf("steam") !== -1) return "steam,com.valvesoftware.Steam,applications-games"
-        if (n.indexOf("lutris") !== -1 || p.indexOf("lutris") !== -1) return "lutris,net.lutris.Lutris,applications-games"
-        if (n.indexOf("notepad") !== -1) return "accessories-text-editor,wine,application-x-ms-dos-executable"
-        if (n.indexOf("newpipe") !== -1 || provider === "fdroid") return "multimedia-video-player,android,smartphone"
-        if (n.indexOf("xcode") !== -1 || provider === "mac_paired") return "applications-development,developer-tool,xcode"
-        if (provider === "homebrew") return "utilities-terminal,org.conjunction.terminal,console"
-        if (provider === "fedora_base") return "package-x-generic,system-software-install,applications-system"
-        if (provider === "windows") return "wine,application-x-ms-dos-executable"
-        return "system-software-install,package-x-generic"
+        if (n) {
+            add(n)
+            // Try base package name without -libs/-devel/-common/-glib suffixes
+            var stripped = n.replace(/-(libs|devel|common|glib|data|langpacks|core|utils)$/, "")
+            if (stripped !== n) add(stripped)
+        }
+        if (n.indexOf("firefox") !== -1 || p.indexOf("firefox") !== -1) add("firefox,org.mozilla.firefox,internet-web-browser")
+        else if (n.indexOf("gimp") !== -1 || p.indexOf("gimp") !== -1) add("gimp,org.gimp.GIMP,applications-graphics")
+        else if (n.indexOf("vlc") !== -1 || p.indexOf("vlc") !== -1) add("vlc,org.videolan.VLC,multimedia-video-player")
+        else if (n.indexOf("steam") !== -1 || p.indexOf("steam") !== -1) add("steam,com.valvesoftware.Steam,applications-games")
+        else if (n.indexOf("lutris") !== -1 || p.indexOf("lutris") !== -1) add("lutris,net.lutris.Lutris,applications-games")
+        else if (n.indexOf("notepad") !== -1) add("accessories-text-editor,text-editor")
+        else if (n.indexOf("newpipe") !== -1) add("org.schabi.newpipe,multimedia-video-player")
+        else if (n.indexOf("xcode") !== -1 || provider === "mac_paired") add("applications-development,xcode")
+        else if (provider === "homebrew") add("utilities-terminal")
+        else if (provider === "windows") add("wine,application-x-ms-dos-executable")
+        return list.join(",")
+    }
+
+    function iconUrlFor(iconRef, upstreamId, name, productId, provider) {
+        var cands = iconCandidatesFor(iconRef, upstreamId, name, productId, provider)
+        var lbl = name || upstreamId || productId || "App"
+        return "image://icon/" + encodeURIComponent(cands) + "?label=" + encodeURIComponent(lbl)
     }
 
     function fmtBytes(n) {
@@ -92,24 +114,26 @@ ApplicationWindow {
                 GradientStop { position: 1.0; color: win.dark ? "#0D111F" : "#D8E4F3" }
             }
         }
-        // Ambient glass backlight blooms
-        Rectangle {
-            width: 440; height: 440; radius: 220
-            x: -110; y: -80
-            opacity: win.dark ? 0.30 : 0.32
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: "#00B4FF" }
-                GradientStop { position: 1.0; color: "transparent" }
+        // Soft radial ambient blooms (zero hard circle edges)
+        Canvas {
+            anchors.fill: parent
+            onPaint: {
+                var ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                var g1 = ctx.createRadialGradient(width * 0.10, height * 0.12, 0, width * 0.10, height * 0.12, width * 0.36)
+                g1.addColorStop(0.0, win.dark ? "rgba(0, 180, 255, 0.28)" : "rgba(0, 180, 255, 0.24)")
+                g1.addColorStop(1.0, "rgba(0, 180, 255, 0.0)")
+                ctx.fillStyle = g1
+                ctx.fillRect(0, 0, width, height)
+
+                var g2 = ctx.createRadialGradient(width * 0.86, height * 0.82, 0, width * 0.86, height * 0.82, width * 0.34)
+                g2.addColorStop(0.0, win.dark ? "rgba(155, 92, 255, 0.24)" : "rgba(155, 92, 255, 0.20)")
+                g2.addColorStop(1.0, "rgba(155, 92, 255, 0.0)")
+                ctx.fillStyle = g2
+                ctx.fillRect(0, 0, width, height)
             }
-        }
-        Rectangle {
-            width: 400; height: 400; radius: 200
-            x: parent.width - 260; y: parent.height - 260
-            opacity: win.dark ? 0.25 : 0.24
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: "#9B5CFF" }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
         }
     }
 
@@ -380,18 +404,18 @@ ApplicationWindow {
                             anchors.margins: 13
                             spacing: 14
 
-                            // App icon (MacTahoe theme icon or gradient squircle fallback)
+                            // Real app icon (.desktop / AppStream / MacTahoe / .app bundle) or distinct per-app squircle monogram
                             Image {
                                 width: 48
                                 height: 48
                                 Layout.preferredWidth: 48
                                 Layout.preferredHeight: 48
-                                source: "image://icon/" + encodeURIComponent(
-                                    win.iconCandidatesFor(
-                                        modelData.display_name,
-                                        modelData.product_id,
-                                        modelData.primary_offer.key.provider
-                                    )
+                                source: win.iconUrlFor(
+                                    modelData.icon_ref || "",
+                                    modelData.primary_offer.key.upstream_id || "",
+                                    modelData.display_name || "",
+                                    modelData.product_id || "",
+                                    modelData.primary_offer.key.provider || ""
                                 )
                                 sourceSize: Qt.size(96, 96)
                                 fillMode: Image.PreserveAspectFit
@@ -523,7 +547,13 @@ ApplicationWindow {
                         spacing: 12
                         Image {
                             width: 40; height: 40
-                            source: "image://icon/" + encodeURIComponent(appObj.icon || win.iconCandidatesFor(appObj.name, appObj.id, appObj.backend))
+                            source: win.iconUrlFor(
+                                appObj.icon || "",
+                                appObj.flatpak_id || appObj.id || "",
+                                appObj.name || appObj.id || "",
+                                appObj.id || "",
+                                appObj.backend || ""
+                            )
                             sourceSize: Qt.size(80, 80)
                             fillMode: Image.PreserveAspectFit
                             smooth: true

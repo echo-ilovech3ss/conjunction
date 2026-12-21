@@ -49,6 +49,8 @@ pub struct CatalogItem {
     pub category: CatalogCategory,
     pub summary: String,
     #[serde(default)]
+    pub icon_ref: Option<String>,
+    #[serde(default)]
     pub installed: bool,
     #[serde(default)]
     pub user_preferred: bool,
@@ -62,6 +64,8 @@ pub struct VerifiedProductGroup {
     pub display_name: String,
     pub publisher_id: String,
     pub category: CatalogCategory,
+    #[serde(default)]
+    pub icon_ref: Option<String>,
     pub primary_offer: OfferRecord,
     pub all_offers: Vec<CatalogItem>,
 }
@@ -219,6 +223,10 @@ impl CatalogIndex {
             .filter_map(|((product_id, publisher_id), mut offers)| {
                 offers.sort_by_key(|it| std::cmp::Reverse(offer_rank_score(it)));
                 let primary = offers.iter().find(|it| !is_unavailable(it))?.clone();
+                let icon_ref = offers
+                    .iter()
+                    .find_map(|it| it.icon_ref.clone())
+                    .or_else(|| primary.icon_ref.clone());
                 let score = offer_rank_score(&primary);
                 Some((
                     score,
@@ -227,6 +235,7 @@ impl CatalogIndex {
                         display_name: primary.offer.display_name.clone(),
                         publisher_id,
                         category: primary.category,
+                        icon_ref,
                         primary_offer: primary.offer,
                         all_offers: offers,
                     },
@@ -270,14 +279,19 @@ fn is_unavailable(item: &CatalogItem) -> bool {
         .is_some_and(|e| e.status == SupportStatus::Unavailable || e.kernel_level_blocker)
 }
 
-/// Ranking per S5: installed > user preferred > native trusted > tested compat > unknown.
+/// Ranking per S5: user-installed > user preferred > native trusted > tested compat > unknown.
+/// OS-managed base RPMs (`fedora_base`) remain searchable but rank behind installable apps on Explore.
 fn offer_rank_score(item: &CatalogItem) -> i32 {
     let mut score = 0;
-    if item.installed {
+    let is_base_rpm = item.offer.key.provider == CatalogProvider::FedoraBase.as_str();
+    if item.installed && !is_base_rpm {
         score += 10_000;
     }
     if item.user_preferred {
         score += 5_000;
+    }
+    if is_base_rpm {
+        score -= 2_000;
     }
     if item.offer.publisher_verified {
         score += 500;
@@ -319,6 +333,7 @@ pub fn built_in_seed_catalog(now_epoch_s: u64) -> CatalogGeneration {
               cat: CatalogCategory,
               summary: &str,
               license: &str,
+              icon: &str,
               dl: u64,
               disk: u64| CatalogItem {
         offer: OfferRecord {
@@ -344,6 +359,7 @@ pub fn built_in_seed_catalog(now_epoch_s: u64) -> CatalogGeneration {
         },
         category: cat,
         summary: summary.to_string(),
+        icon_ref: Some(icon.to_string()),
         installed: false,
         user_preferred: false,
         mac_only_cask: false,
@@ -356,16 +372,16 @@ pub fn built_in_seed_catalog(now_epoch_s: u64) -> CatalogGeneration {
         source_sha256: String::new(),
         disabled_sources: BTreeSet::new(),
         items: vec![
-            mk("org.mozilla.firefox", "Firefox", "mozilla", CatalogProvider::Flatpak, "org.mozilla.firefox", ExecutionRoute::NativeLinux, CatalogCategory::Apps, "Fast private web browser", "MPL-2.0", 92_000_000, 260_000_000),
-            mk("org.videolan.VLC", "VLC Media Player", "videolan", CatalogProvider::Flatpak, "org.videolan.VLC", ExecutionRoute::NativeLinux, CatalogCategory::Apps, "Play any video or audio format", "GPL-2.0", 54_000_000, 145_000_000),
-            mk("org.gimp.GIMP", "GIMP", "gimp", CatalogProvider::Flatpak, "org.gimp.GIMP", ExecutionRoute::NativeLinux, CatalogCategory::Apps, "Image editing and retouching", "GPL-3.0", 115_000_000, 340_000_000),
-            mk("com.valvesoftware.Steam", "Steam", "valve", CatalogProvider::SteamProton, "com.valvesoftware.Steam", ExecutionRoute::NativeLinux, CatalogCategory::Games, "PC gaming and Proton compatibility", "Proprietary", 180_000_000, 520_000_000),
-            mk("net.lutris.Lutris", "Lutris", "lutris", CatalogProvider::Flatpak, "net.lutris.Lutris", ExecutionRoute::WindowsWine, CatalogCategory::Games, "Open gaming platform for Wine and emulators", "GPL-3.0", 48_000_000, 140_000_000),
-            mk("org.brew.ripgrep", "ripgrep", "homebrew", CatalogProvider::Homebrew, "ripgrep", ExecutionRoute::NativeLinux, CatalogCategory::Cli, "Recursively search directories for regex", "MIT", 3_200_000, 9_500_000),
-            mk("org.brew.jq", "jq", "homebrew", CatalogProvider::Homebrew, "jq", ExecutionRoute::NativeLinux, CatalogCategory::Cli, "Lightweight command-line JSON processor", "MIT", 1_400_000, 4_000_000),
-            mk("org.fdroid.NewPipe", "NewPipe", "fdroid", CatalogProvider::AndroidFDroid, "org.schabi.newpipe", ExecutionRoute::AndroidContainer, CatalogCategory::Apps, "Lightweight Android video client via Waydroid", "GPL-3.0", 14_000_000, 42_000_000),
-            mk("org.win.notepadpp", "Notepad++", "notepad-plus-plus", CatalogProvider::WindowsReviewed, "notepad-plus-plus", ExecutionRoute::WindowsWine, CatalogCategory::Apps, "Win32 source code editor via Wine", "GPL-3.0", 4_800_000, 16_000_000),
-            mk("com.apple.xcode", "Xcode", "apple", CatalogProvider::MacPaired, "com.apple.dt.Xcode", ExecutionRoute::PairedMac, CatalogCategory::Apps, "Runs on your paired Mac or Mac VM", "Apple-SLA", 0, 0),
+            mk("org.mozilla.firefox", "Firefox", "mozilla", CatalogProvider::Flatpak, "org.mozilla.firefox", ExecutionRoute::NativeLinux, CatalogCategory::Apps, "Fast private web browser", "MPL-2.0", "firefox,org.mozilla.firefox", 92_000_000, 260_000_000),
+            mk("org.videolan.VLC", "VLC Media Player", "videolan", CatalogProvider::Flatpak, "org.videolan.VLC", ExecutionRoute::NativeLinux, CatalogCategory::Apps, "Play any video or audio format", "GPL-2.0", "vlc,org.videolan.VLC", 54_000_000, 145_000_000),
+            mk("org.gimp.GIMP", "GIMP", "gimp", CatalogProvider::Flatpak, "org.gimp.GIMP", ExecutionRoute::NativeLinux, CatalogCategory::Apps, "Image editing and retouching", "GPL-3.0", "gimp,org.gimp.GIMP", 115_000_000, 340_000_000),
+            mk("com.valvesoftware.Steam", "Steam", "valve", CatalogProvider::SteamProton, "com.valvesoftware.Steam", ExecutionRoute::NativeLinux, CatalogCategory::Games, "PC gaming and Proton compatibility", "Proprietary", "steam,com.valvesoftware.Steam", 180_000_000, 520_000_000),
+            mk("net.lutris.Lutris", "Lutris", "lutris", CatalogProvider::Flatpak, "net.lutris.Lutris", ExecutionRoute::WindowsWine, CatalogCategory::Games, "Open gaming platform for Wine and emulators", "GPL-3.0", "lutris,net.lutris.Lutris", 48_000_000, 140_000_000),
+            mk("org.brew.ripgrep", "ripgrep", "homebrew", CatalogProvider::Homebrew, "ripgrep", ExecutionRoute::NativeLinux, CatalogCategory::Cli, "Recursively search directories for regex", "MIT", "utilities-terminal", 3_200_000, 9_500_000),
+            mk("org.brew.jq", "jq", "homebrew", CatalogProvider::Homebrew, "jq", ExecutionRoute::NativeLinux, CatalogCategory::Cli, "Lightweight command-line JSON processor", "MIT", "utilities-terminal", 1_400_000, 4_000_000),
+            mk("org.fdroid.NewPipe", "NewPipe", "fdroid", CatalogProvider::AndroidFDroid, "org.schabi.newpipe", ExecutionRoute::AndroidContainer, CatalogCategory::Apps, "Lightweight Android video client via Waydroid", "GPL-3.0", "org.schabi.newpipe,multimedia-video-player", 14_000_000, 42_000_000),
+            mk("org.win.notepadpp", "Notepad++", "notepad-plus-plus", CatalogProvider::WindowsReviewed, "notepad-plus-plus", ExecutionRoute::WindowsWine, CatalogCategory::Apps, "Win32 source code editor via Wine", "GPL-3.0", "notepad-plus-plus,accessories-text-editor", 4_800_000, 16_000_000),
+            mk("com.apple.xcode", "Xcode", "apple", CatalogProvider::MacPaired, "com.apple.dt.Xcode", ExecutionRoute::PairedMac, CatalogCategory::Apps, "Runs on your paired Mac or Mac VM", "Apple-SLA", "xcode,applications-development", 0, 0),
         ],
     }
 }
@@ -424,6 +440,7 @@ pub fn parse_flatpak_remote_ls(output: &str, origin: &str, scope: &str) -> Vec<C
             },
             category,
             summary: summary.to_string(),
+            icon_ref: Some(app_id.to_string()),
             installed: false,
             user_preferred: false,
             mac_only_cask: false,
@@ -473,6 +490,7 @@ pub fn parse_rpm_qa(output: &str) -> Vec<CatalogItem> {
             },
             category: CatalogCategory::Cli,
             summary: summary.to_string(),
+            icon_ref: Some(name.to_ascii_lowercase()),
             installed: true,
             user_preferred: false,
             mac_only_cask: false,
@@ -557,6 +575,7 @@ pub fn parse_fdroid_index_v1(raw_json: &str) -> Result<Vec<CatalogItem>, String>
             },
             category: CatalogCategory::Apps,
             summary: summary.to_string(),
+            icon_ref: Some(pkg.to_string()),
             installed: false,
             user_preferred: false,
             mac_only_cask: false,
@@ -608,6 +627,7 @@ pub fn parse_homebrew_info_json(raw_json: &str) -> Result<Vec<CatalogItem>, Stri
                 },
                 category: CatalogCategory::Cli,
                 summary: desc.to_string(),
+                icon_ref: Some(format!("{},utilities-terminal", name)),
                 installed: false,
                 user_preferred: false,
                 mac_only_cask: false,
@@ -651,6 +671,7 @@ pub fn parse_homebrew_info_json(raw_json: &str) -> Result<Vec<CatalogItem>, Stri
                 },
                 category: CatalogCategory::Apps,
                 summary: desc.to_string(),
+                icon_ref: Some(token.to_string()),
                 installed: false,
                 user_preferred: false,
                 mac_only_cask: true,
@@ -658,6 +679,110 @@ pub fn parse_homebrew_info_json(raw_json: &str) -> Result<Vec<CatalogItem>, Stri
         }
     }
     Ok(out)
+}
+
+/// Scans `.desktop` directories, Flatpak AppStream icon caches, and `.app` bundles to build
+/// a fast lowercase lookup map from app/desktop/package ID -> real icon name or file path.
+pub fn collect_local_icon_index(desktop_dirs: &[&Path], appstream_dirs: &[&Path], bundle_dirs: &[&Path]) -> HashMap<String, String> {
+    let mut map: HashMap<String, String> = HashMap::new();
+
+    for dir in desktop_dirs {
+        let Ok(rd) = fs::read_dir(dir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&p) else { continue };
+            let mut in_entry = false;
+            let mut icon = None;
+            let mut name = None;
+            for line in text.lines() {
+                let t = line.trim();
+                if t.starts_with('[') {
+                    in_entry = t == "[Desktop Entry]";
+                    continue;
+                }
+                if !in_entry {
+                    continue;
+                }
+                if let Some(v) = t.strip_prefix("Icon=") {
+                    if !v.trim().is_empty() {
+                        icon = Some(v.trim().to_string());
+                    }
+                } else if let Some(v) = t.strip_prefix("Name=") {
+                    if !v.trim().is_empty() {
+                        name = Some(v.trim().to_string());
+                    }
+                }
+            }
+            if let Some(ic) = icon {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    map.entry(stem.to_ascii_lowercase()).or_insert_with(|| ic.clone());
+                }
+                if let Some(n) = name {
+                    map.entry(n.to_ascii_lowercase()).or_insert_with(|| ic.clone());
+                }
+            }
+        }
+    }
+
+    for dir in appstream_dirs {
+        for size in ["128x128", "64x64"] {
+            let sized = dir.join(size);
+            let Ok(rd) = fs::read_dir(&sized) else { continue };
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if matches!(p.extension().and_then(|e| e.to_str()), Some("png") | Some("svg")) {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                        map.entry(stem.to_ascii_lowercase())
+                            .or_insert_with(|| p.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    for dir in bundle_dirs {
+        let Ok(rd) = fs::read_dir(dir) else { continue };
+        for entry in rd.flatten() {
+            let app = entry.path();
+            if app.extension().and_then(|e| e.to_str()) != Some("app") || !app.is_dir() {
+                continue;
+            }
+            let res = app.join("Contents/Resources");
+            if let Ok(r_rd) = fs::read_dir(&res) {
+                if let Some(ic) = r_rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .find(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("png") | Some("svg")))
+                {
+                    if let Some(stem) = app.file_stem().and_then(|s| s.to_str()) {
+                        map.entry(stem.to_ascii_lowercase())
+                            .or_insert_with(|| ic.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    map
+}
+
+fn enrich_icons_from_local_index(items: &mut [CatalogItem], icon_index: &HashMap<String, String>) {
+    for item in items {
+        let candidates = [
+            item.offer.key.upstream_id.to_ascii_lowercase(),
+            item.offer.product_id.to_ascii_lowercase(),
+            item.offer.display_name.to_ascii_lowercase(),
+        ];
+        if let Some(resolved) = candidates.iter().find_map(|k| icon_index.get(k)) {
+            item.icon_ref = Some(match &item.icon_ref {
+                Some(prev) if !prev.is_empty() && prev != resolved => format!("{},{}", resolved, prev),
+                _ => resolved.clone(),
+            });
+        }
+    }
 }
 
 /// Refreshes the local catalog from live installed/configured sources (`flatpak remote-ls`,
@@ -702,6 +827,37 @@ pub fn refresh_local_catalog(prev_gen: u64, now_epoch_s: u64) -> CatalogGenerati
         }
     }
 
+    // Resolve real installed/cached icons from .desktop entries, Flatpak AppStream, and .app bundles
+    let home = crate::get_user_home();
+    let user_apps = home.join(".local/share/applications");
+    let user_fp_apps = home.join(".local/share/flatpak/exports/share/applications");
+    let user_bundles = crate::registry::user_applications_dir();
+    let sys_bundles = crate::registry::system_applications_dir();
+    let sys_apps = Path::new("/usr/share/applications");
+    let sys_fp_apps = Path::new("/var/lib/flatpak/exports/share/applications");
+    let user_fp_appstream_root = home.join(".local/share/flatpak/appstream");
+    let mut appstream_dirs: Vec<std::path::PathBuf> = Vec::new();
+    for root in [
+        Path::new("/var/lib/flatpak/appstream"),
+        user_fp_appstream_root.as_path(),
+    ] {
+        if let Ok(remotes) = fs::read_dir(root) {
+            for r in remotes.flatten() {
+                let icons = r.path().join(crate::bundle::host_arch()).join("active/icons");
+                if icons.is_dir() {
+                    appstream_dirs.push(icons);
+                }
+            }
+        }
+    }
+    let appstream_refs: Vec<&Path> = appstream_dirs.iter().map(|p| p.as_path()).collect();
+    let icon_index = collect_local_icon_index(
+        &[user_apps.as_path(), user_fp_apps.as_path(), sys_apps, sys_fp_apps],
+        &appstream_refs,
+        &[user_bundles.as_path(), sys_bundles.as_path()],
+    );
+    enrich_icons_from_local_index(&mut gen.items, &icon_index);
+
     gen
 }
 
@@ -735,6 +891,7 @@ mod tests {
             },
             category: CatalogCategory::Apps,
             summary: "drawing app".into(),
+            icon_ref: None,
             installed: false,
             user_preferred: false,
             mac_only_cask: false,
@@ -849,5 +1006,51 @@ mod tests {
             "100k catalog search took {} ms (budget <100 ms)",
             elapsed_ms
         );
+    }
+
+    #[test]
+    fn test_curated_apps_outrank_fedora_base_rpms_and_resolve_real_icons() {
+        let mut gen = built_in_seed_catalog(100);
+        gen.items.extend(parse_rpm_qa(
+            "7zip\t24.09-1\tArchive tool\tLGPL-2.1\nImageMagick-libs\t7.1-1\tImage library\tImageMagick\n",
+        ));
+        let idx = CatalogIndex::build(gen);
+        let (_, hits) = idx.search("", None, 0, 12);
+        assert_ne!(
+            hits[0].primary_offer.key.provider, "fedora_base",
+            "OS-managed RPMs must not bury installable GUI apps on Explore"
+        );
+        assert!(hits[0].icon_ref.is_some(), "featured apps must carry icon_ref");
+
+        // Verify local icon index resolves .desktop, AppStream, and .app bundle icons
+        let dir = std::env::temp_dir().join(format!(
+            "conj_icon_idx_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let desktop_dir = dir.join("applications");
+        let appstream_dir = dir.join("appstream");
+        let bundle_dir = dir.join("Bundles");
+        fs::create_dir_all(&desktop_dir).unwrap();
+        fs::create_dir_all(appstream_dir.join("128x128")).unwrap();
+        fs::create_dir_all(bundle_dir.join("Sketch.app/Contents/Resources")).unwrap();
+        fs::write(
+            desktop_dir.join("org.example.Wave.desktop"),
+            "[Desktop Entry]\nName=Wave\nIcon=wave-app\n",
+        )
+        .unwrap();
+        fs::write(appstream_dir.join("128x128/org.blender.Blender.png"), b"png").unwrap();
+        fs::write(bundle_dir.join("Sketch.app/Contents/Resources/icon.png"), b"png").unwrap();
+
+        let map = collect_local_icon_index(&[&desktop_dir], &[&appstream_dir], &[&bundle_dir]);
+        assert_eq!(map.get("org.example.wave").map(String::as_str), Some("wave-app"));
+        assert_eq!(map.get("wave").map(String::as_str), Some("wave-app"));
+        assert!(map
+            .get("org.blender.blender")
+            .is_some_and(|p| p.ends_with("org.blender.Blender.png")));
+        assert!(map.get("sketch").is_some_and(|p| p.ends_with("icon.png")));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

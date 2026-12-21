@@ -10,6 +10,58 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickImageProvider>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QUrlQuery>
+
+static QPixmap tryLoadDirectIconPath(const QString &raw, int w, int h)
+{
+    QString path = raw;
+    if (path.startsWith(QLatin1String("file://"))) {
+        path = QUrl(path).toLocalFile();
+    }
+    if (!path.startsWith(QLatin1Char('/')) || !QFile::exists(path)) {
+        return {};
+    }
+    QPixmap pix(path);
+    if (pix.isNull()) {
+        QIcon ic(path);
+        if (!ic.isNull()) pix = ic.pixmap(w, h);
+    }
+    if (!pix.isNull()) {
+        return pix.scaled(w, h, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    return {};
+}
+
+static QPixmap tryLoadFromIconDirs(const QString &name, int w, int h)
+{
+    if (name.isEmpty() || name.contains(QLatin1Char('/')) || name.contains(QLatin1String(".."))) {
+        return {};
+    }
+    const QString home = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
+    const QStringList roots = {
+        QStringLiteral("/usr/share/pixmaps"),
+        QStringLiteral("/usr/share/icons/hicolor/128x128/apps"),
+        QStringLiteral("/usr/share/icons/hicolor/scalable/apps"),
+        QStringLiteral("/usr/share/icons/hicolor/64x64/apps"),
+        QStringLiteral("/var/lib/flatpak/exports/share/icons/hicolor/128x128/apps"),
+        QStringLiteral("/var/lib/flatpak/exports/share/icons/hicolor/scalable/apps"),
+        home + QStringLiteral("/.local/share/flatpak/exports/share/icons/hicolor/128x128/apps"),
+        home + QStringLiteral("/.local/share/flatpak/exports/share/icons/hicolor/scalable/apps"),
+        home + QStringLiteral("/.local/share/icons/hicolor/128x128/apps"),
+    };
+    for (const QString &root : roots) {
+        for (const QString &ext : {QStringLiteral(".png"), QStringLiteral(".svg"), QStringLiteral(".xpm")}) {
+            const QString p = root + QLatin1Char('/') + name + ext;
+            if (QFile::exists(p)) {
+                QPixmap pix = tryLoadDirectIconPath(p, w, h);
+                if (!pix.isNull()) return pix;
+            }
+        }
+    }
+    return {};
+}
 
 class ThemeIconProvider : public QQuickImageProvider {
 public:
@@ -20,46 +72,83 @@ public:
         const int h = requestedSize.height() > 0 ? requestedSize.height() : 64;
         if (size) *size = QSize(w, h);
 
-        // Try multiple MacTahoe / Freedesktop icon names (comma-separated candidates)
-        const QStringList candidates = id.split(QLatin1Char(','), Qt::SkipEmptyParts);
-        for (const QString &cand : candidates) {
-            QIcon icon = QIcon::fromTheme(cand.trimmed());
+        // Parse optional ?label=DisplayName so fallbacks show a distinct per-app monogram
+        QString rawNames = id;
+        QString displayLabel;
+        const int qIdx = id.indexOf(QLatin1Char('?'));
+        if (qIdx >= 0) {
+            rawNames = id.left(qIdx);
+            QUrlQuery q(id.mid(qIdx + 1));
+            displayLabel = q.queryItemValue(QStringLiteral("label"), QUrl::FullyDecoded).trimmed();
+        }
+        const bool isAppRow = !displayLabel.isEmpty();
+
+        // Try direct file paths, Freedesktop/MacTahoe theme icons, and pixmap/Flatpak dirs
+        const QStringList candidates = rawNames.split(QLatin1Char(','), Qt::SkipEmptyParts);
+        for (const QString &rawCand : candidates) {
+            const QString cand = rawCand.trimmed();
+            if (cand.isEmpty()) continue;
+            // Never mask an individual app row with the generic App Store icon
+            if (isAppRow && (cand == QLatin1String("system-software-install")
+                             || cand == QLatin1String("applications-software")
+                             || cand == QLatin1String("package-x-generic"))) {
+                continue;
+            }
+            if (QPixmap direct = tryLoadDirectIconPath(cand, w, h); !direct.isNull()) {
+                return direct;
+            }
+            QIcon icon = QIcon::fromTheme(cand);
             if (!icon.isNull()) {
                 QPixmap pix = icon.pixmap(w, h);
                 if (!pix.isNull()) return pix;
             }
+            if (QPixmap found = tryLoadFromIconDirs(cand, w, h); !found.isNull()) {
+                return found;
+            }
         }
 
-        // Crisp macOS squircle fallback badge when a third-party app has no installed theme icon
+        // Distinct deterministic macOS squircle monogram per app
         QPixmap pix(w, h);
         pix.fill(Qt::transparent);
         QPainter p(&pix);
         p.setRenderHint(QPainter::Antialiasing);
-        const QString key = id.toLower();
-        QColor c1(0, 122, 255), c2(88, 86, 214);
-        if (key.contains("game") || key.contains("steam") || key.contains("lutris")) {
-            c1 = QColor(255, 55, 95); c2 = QColor(191, 90, 242);
-        } else if (key.contains("wine") || key.contains("notepad") || key.contains("win")) {
-            c1 = QColor(10, 132, 255); c2 = QColor(48, 209, 88);
-        } else if (key.contains("android") || key.contains("newpipe") || key.contains("fdroid")) {
-            c1 = QColor(48, 209, 88); c2 = QColor(0, 199, 190);
-        } else if (key.contains("terminal") || key.contains("brew") || key.contains("ripgrep") || key.contains("jq")) {
-            c1 = QColor(58, 58, 60); c2 = QColor(28, 28, 30);
-        } else if (key.contains("mac") || key.contains("xcode")) {
-            c1 = QColor(0, 122, 255); c2 = QColor(100, 210, 255);
+        const QString seedStr = !displayLabel.isEmpty() ? displayLabel : rawNames;
+        uint hash = 2166136261u;
+        for (QChar ch : seedStr.toLower()) {
+            hash ^= ch.unicode();
+            hash *= 16777619u;
         }
+        const int hue = static_cast<int>(hash % 360u);
+        QColor c1 = QColor::fromHsv(hue, 185, 232);
+        QColor c2 = QColor::fromHsv((hue + 38) % 360, 210, 155);
         QLinearGradient grad(0, 0, w, h);
         grad.setColorAt(0.0, c1);
         grad.setColorAt(1.0, c2);
         p.setBrush(grad);
-        p.setPen(QPen(QColor(255, 255, 255, 55), 1.0));
+        p.setPen(QPen(QColor(255, 255, 255, 68), qMax(1.0, w * 0.02)));
         p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), w * 0.24, h * 0.24);
+        // Subtle upper Liquid Glass sheen
+        QLinearGradient sheen(0, 1, 0, h * 0.52);
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 92));
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 0));
+        p.setBrush(sheen);
+        p.setPen(Qt::NoPen);
+        p.drawRoundedRect(QRectF(2, 2, w - 4, h * 0.48), w * 0.22, h * 0.22);
+
         p.setPen(Qt::white);
         QFont f = p.font();
         f.setBold(true);
         f.setPixelSize(qMax(10, static_cast<int>(h * 0.38)));
         p.setFont(f);
-        const QString label = candidates.isEmpty() ? QStringLiteral("A") : candidates.first().left(2).toUpper();
+        QString label;
+        const QString src = !displayLabel.isEmpty() ? displayLabel
+                            : (candidates.isEmpty() ? QStringLiteral("A") : candidates.first());
+        const QStringList words = src.split(QRegularExpression(QStringLiteral("[\\s._-]+")), Qt::SkipEmptyParts);
+        if (words.size() >= 2) {
+            label = (words[0].left(1) + words[1].left(1)).toUpper();
+        } else {
+            label = src.left(2).toUpper();
+        }
         p.drawText(QRect(0, 0, w, h), Qt::AlignCenter, label);
         return pix;
     }
