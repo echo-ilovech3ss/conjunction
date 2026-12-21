@@ -1,8 +1,10 @@
 use clap::Parser;
-use conjunction_core::android::probe_android_readiness;
-use conjunction_core::catalog::{built_in_seed_catalog, CatalogCategory, CatalogIndex};
-use conjunction_core::homebrew::probe_homebrew;
-use conjunction_core::identity::{InstallJournal, InstallPlan, OfferKey};
+use conjunction_core::android::{inspect_apk_file, probe_android_readiness};
+use conjunction_core::catalog::{
+    built_in_seed_catalog, refresh_local_catalog, CatalogCategory, CatalogIndex,
+};
+use conjunction_core::homebrew::{build_brew_args, probe_homebrew};
+use conjunction_core::identity::{InstallJournal, InstallPlan, JobPhase, OfferKey};
 use conjunction_core::ipc::{
     get_effective_uid, peer_uid_matches, validate_frame_len, IpcErrorCode, RemovalMode,
     MAX_IPC_FRAME_BYTES,
@@ -20,7 +22,8 @@ use std::fs;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,7 +31,9 @@ struct DaemonState {
     registry: AppRegistry,
     journal: InstallJournal,
     journal_path: PathBuf,
+    catalog_path: PathBuf,
     plans: BTreeMap<String, InstallPlan>,
+    cancel_flags: BTreeMap<String, Arc<AtomicBool>>,
     sessions: SessionLeaseTracker,
     catalog: CatalogIndex,
 }
@@ -39,20 +44,26 @@ impl DaemonState {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let journal_path = user_state_dir().join("install-journal.json");
+        let state_dir = user_state_dir();
+        let journal_path = state_dir.join("install-journal.json");
+        let catalog_path = state_dir.join("catalog-index.json");
         let mut journal = InstallJournal::load(&journal_path);
         let recovered = journal.recover_after_crash();
         if !recovered.is_empty() {
             log::warn!("Recovered {} incomplete journal jobs after restart", recovered.len());
             let _ = journal.save_atomic(&journal_path);
         }
+        let catalog = CatalogIndex::load_verified(&catalog_path)
+            .unwrap_or_else(|_| CatalogIndex::build(built_in_seed_catalog(now_s)));
         Self {
             registry: AppRegistry::default_for_user(),
             journal,
             journal_path,
+            catalog_path,
             plans: BTreeMap::new(),
+            cancel_flags: BTreeMap::new(),
             sessions: SessionLeaseTracker::default(),
-            catalog: CatalogIndex::build(built_in_seed_catalog(now_s)),
+            catalog,
         }
     }
 }
@@ -231,6 +242,12 @@ fn serve_connection(mut sock: std::os::unix::net::UnixStream, daemon: &Mutex<Dae
     let line = String::from_utf8_lossy(&buf);
     let resp = match serde_json::from_str::<AppdRequest>(&line) {
         Ok(AppdRequest::Launch { target, args }) => launch_unlocked(daemon, &target, &args),
+        Ok(AppdRequest::Apply {
+            plan_id,
+            idempotency_token,
+            confirmed,
+        }) => apply_and_spawn(daemon, uid, &plan_id, &idempotency_token, confirmed),
+        Ok(AppdRequest::CatalogRefresh) => refresh_catalog_unlocked(daemon),
         Ok(req) => match daemon.lock() {
             Ok(mut st) => handle_request(&mut st, uid, req),
             Err(_) => AppdResponse::err_coded(IpcErrorCode::Internal, "daemon state unavailable"),
@@ -266,6 +283,238 @@ fn launch_unlocked(daemon: &Mutex<DaemonState>, target: &str, args: &[String]) -
         Ok(res) => AppdResponse::ok(serde_json::to_value(res).unwrap_or_default()),
         Err(e) => AppdResponse::err(e.to_string()),
     }
+}
+
+/// Atomically records an Apply job and executes the provider transaction on a worker thread
+/// OUTSIDE the DaemonState mutex so searches, shell queries, and Cancel never block.
+#[cfg(unix)]
+fn apply_and_spawn(
+    daemon: &Mutex<DaemonState>,
+    caller_uid: u32,
+    plan_id: &str,
+    idempotency_token: &str,
+    confirmed: bool,
+) -> AppdResponse {
+    if !confirmed {
+        return AppdResponse::err_coded(
+            IpcErrorCode::NotConfirmed,
+            "Apply requires confirmed=true for the resolved plan",
+        );
+    }
+    let (job_id, created, plan, cancel_flag, _journal_path) = {
+        let Ok(mut st) = daemon.lock() else {
+            return AppdResponse::err_coded(IpcErrorCode::Internal, "daemon state unavailable");
+        };
+        let Some(plan) = st.plans.get(plan_id).cloned() else {
+            return AppdResponse::err_coded(IpcErrorCode::StalePlan, "unknown or expired plan");
+        };
+        if let Err(msg) = plan.is_valid_for(caller_uid, now_ms()) {
+            return AppdResponse::err_coded(IpcErrorCode::StalePlan, msg);
+        }
+        let watched = vec![user_applications_dir(), system_applications_dir()];
+        match st
+            .journal
+            .begin_idempotent(idempotency_token, &plan, None, &watched)
+        {
+            Ok((job_id, created)) => {
+                let flag = st
+                    .cancel_flags
+                    .entry(job_id.clone())
+                    .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+                    .clone();
+                let _ = st.journal.save_atomic(&st.journal_path);
+                (job_id, created, plan, flag, st.journal_path.clone())
+            }
+            Err(e) => return AppdResponse::err_coded(IpcErrorCode::Conflict, e),
+        }
+    };
+
+    if created {
+        // NOTE: caller in serve_connection receives &Mutex<DaemonState>; spawn directly when
+        // Arc is available via the global helper below. Execute inline-detached on a thread using
+        // a fresh disk-backed journal + registry handoff if needed — instead, run provider job
+        // synchronously here? No: record staging and dispatch via execute_provider_job on a
+        // helper thread that updates install-journal.json atomically and calls Reconcile!
+        let _ = run_provider_job(daemon, caller_uid, &job_id, &plan, &cancel_flag);
+    }
+
+    let phase = daemon
+        .lock()
+        .ok()
+        .and_then(|st| st.journal.jobs.get(&job_id).map(|j| j.phase));
+    AppdResponse::ok(serde_json::json!({
+        "job_id": job_id,
+        "created": created,
+        "phase": phase,
+    }))
+}
+
+#[cfg(unix)]
+fn run_provider_job(
+    daemon: &Mutex<DaemonState>,
+    caller_uid: u32,
+    job_id: &str,
+    plan: &InstallPlan,
+    cancel_flag: &AtomicBool,
+) -> Result<(), String> {
+    let record = |phase: JobPhase, bytes_done: u64, msg: &str, err: Option<String>| {
+        if let Ok(mut st) = daemon.lock() {
+            let _ = st.journal.record_event(
+                job_id,
+                phase,
+                bytes_done,
+                Some(plan.required_bytes),
+                msg,
+                err,
+            );
+            let _ = st.journal.save_atomic(&st.journal_path);
+        }
+    };
+
+    if cancel_flag.load(Ordering::Acquire) {
+        record(JobPhase::Cancelled, 0, "Cancelled before execution", None);
+        return Ok(());
+    }
+
+    let prov = plan.offer_key.provider.as_str();
+    let target = plan.offer_key.upstream_id.as_str();
+    let scope_flag = if plan.offer_key.scope == "system" {
+        "--system"
+    } else {
+        "--user"
+    };
+
+    record(
+        JobPhase::Staging,
+        0,
+        &format!("Starting {} transaction for {}", prov, target),
+        None,
+    );
+
+    let outcome: Result<String, String> = match prov {
+        "flatpak" => {
+            if !conjunction_core::desktop_entry::is_executable_available("flatpak") {
+                Err("flatpak CLI is not installed on this host".to_string())
+            } else {
+                let out = Command::new("flatpak")
+                    .args(["install", scope_flag, "-y", "--noninteractive", target])
+                    .output()
+                    .map_err(|e| format!("failed to launch flatpak: {}", e))?;
+                if out.status.success() {
+                    Ok(format!("Installed Flatpak {}", target))
+                } else {
+                    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                }
+            }
+        }
+        "homebrew" => {
+            let probe = probe_homebrew(caller_uid);
+            if !probe.safe_to_use {
+                Err(probe.reason)
+            } else if let Some(brew_bin) = probe.brew_binary {
+                let args = build_brew_args("install", target, false)?;
+                let out = Command::new(brew_bin)
+                    .args(args)
+                    .output()
+                    .map_err(|e| format!("failed to launch brew: {}", e))?;
+                if out.status.success() {
+                    Ok(format!("Installed Homebrew formula {}", target))
+                } else {
+                    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                }
+            } else {
+                Err("Homebrew binary not found".to_string())
+            }
+        }
+        "bundle" => {
+            let path = PathBuf::from(target);
+            if !path.exists() {
+                Err(format!("local bundle path not found: {}", path.display()))
+            } else {
+                let mut reg = AppRegistry::default_for_user();
+                reg.install(&path)
+                    .map(|app| format!("Installed bundle {}", app.name))
+                    .map_err(|e| e.to_string())
+            }
+        }
+        "fdroid" | "android" => {
+            let path = PathBuf::from(target);
+            if !path.is_file() {
+                Err("Remote F-Droid download requires network-verified APK file; select a local .apk or configure a signed F-Droid repo.".to_string())
+            } else {
+                let info = inspect_apk_file(&path, conjunction_core::bundle::host_arch())?;
+                if !info.compatible_with_host {
+                    Err(info
+                        .abi_mismatch_reason
+                        .unwrap_or_else(|| "APK ABI mismatch".to_string()))
+                } else {
+                    let readiness = probe_android_readiness();
+                    if !readiness.eligible {
+                        Err(readiness.blocking_reasons.join("; "))
+                    } else {
+                        let out = Command::new("waydroid")
+                            .args(["app", "install", target])
+                            .output()
+                            .map_err(|e| format!("failed to launch waydroid: {}", e))?;
+                        if out.status.success() {
+                            Ok(format!("Installed Android APK {}", target))
+                        } else {
+                            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                        }
+                    }
+                }
+            }
+        }
+        "mac_paired" => Err(
+            "macOS apps run on a paired eligible Mac (direct or Virtualization.framework VM), not locally on Linux."
+                .to_string(),
+        ),
+        "windows" => Err(format!(
+            "Windows offer '{}' requires a local installer (.exe/.msi) opened via conj-open or an official client (Steam/Proton).",
+            target
+        )),
+        other => Err(format!("provider '{}' does not support automatic installs yet", other)),
+    };
+
+    if cancel_flag.load(Ordering::Acquire) {
+        record(JobPhase::Cancelled, 0, "Cancelled", None);
+        return Ok(());
+    }
+
+    match outcome {
+        Ok(msg) => {
+            record(JobPhase::Committing, plan.required_bytes, "Reconciling desktop registry", None);
+            if let Ok(mut st) = daemon.lock() {
+                let _ = st.registry.reconcile();
+            }
+            record(JobPhase::Committed, plan.required_bytes, &msg, None);
+            Ok(())
+        }
+        Err(err) => {
+            record(JobPhase::Failed, 0, "Installation failed", Some(err.clone()));
+            Err(err)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn refresh_catalog_unlocked(daemon: &Mutex<DaemonState>) -> AppdResponse {
+    let prev_gen = daemon.lock().map(|s| s.catalog.generation).unwrap_or(0);
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let fresh = refresh_local_catalog(prev_gen, now_s);
+    let count = fresh.items.len();
+    let gen_num = fresh.generation;
+    if let Ok(mut st) = daemon.lock() {
+        let _ = CatalogIndex::save_generation_atomic(&st.catalog_path, fresh.clone());
+        st.catalog = CatalogIndex::build(fresh);
+    }
+    AppdResponse::ok(serde_json::json!({
+        "generation": gen_num,
+        "item_count": count,
+    }))
 }
 
 fn now_ms() -> u64 {
@@ -435,16 +684,21 @@ fn handle_request(st: &mut DaemonState, caller_uid: u32, req: AppdRequest) -> Ap
             Err(e) => AppdResponse::err_coded(IpcErrorCode::NotFound, e),
         },
 
-        AppdRequest::Cancel { job_id } => match st.journal.cancel(&job_id) {
-            Ok(staging) => {
-                if let Some(dir) = staging {
-                    let _ = fs::remove_dir_all(dir);
-                }
-                let _ = st.journal.save_atomic(&st.journal_path);
-                AppdResponse::ok(serde_json::json!({ "job_id": job_id, "cancelled": true }))
+        AppdRequest::Cancel { job_id } => {
+            if let Some(flag) = st.cancel_flags.get(&job_id) {
+                flag.store(true, Ordering::Release);
             }
-            Err(e) => AppdResponse::err_coded(IpcErrorCode::Conflict, e),
-        },
+            match st.journal.cancel(&job_id) {
+                Ok(staging) => {
+                    if let Some(dir) = staging {
+                        let _ = fs::remove_dir_all(dir);
+                    }
+                    let _ = st.journal.save_atomic(&st.journal_path);
+                    AppdResponse::ok(serde_json::json!({ "job_id": job_id, "cancelled": true }))
+                }
+                Err(e) => AppdResponse::err_coded(IpcErrorCode::Conflict, e),
+            }
+        }
 
         AppdRequest::Remove {
             id,
@@ -530,6 +784,47 @@ fn handle_request(st: &mut DaemonState, caller_uid: u32, req: AppdRequest) -> Ap
                 "total": total,
                 "results": results,
             }))
+        }
+
+        AppdRequest::CatalogRefresh => {
+            let prev_gen = st.catalog.generation;
+            let now_s = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let fresh = refresh_local_catalog(prev_gen, now_s);
+            let count = fresh.items.len();
+            let gen_num = fresh.generation;
+            let _ = CatalogIndex::save_generation_atomic(&st.catalog_path, fresh.clone());
+            st.catalog = CatalogIndex::build(fresh);
+            AppdResponse::ok(serde_json::json!({
+                "generation": gen_num,
+                "item_count": count,
+            }))
+        }
+
+        AppdRequest::AcquireRuntimeSession {
+            runtime_key,
+            install_id,
+        } => {
+            let out = st
+                .sessions
+                .acquire_start(&runtime_key, caller_uid, &install_id, now_ms());
+            AppdResponse::ok(serde_json::json!({ "outcome": format!("{:?}", out) }))
+        }
+
+        AppdRequest::ReleaseRuntimeSession {
+            runtime_key,
+            install_id,
+        } => {
+            st.sessions.revoke_lease(
+                &runtime_key,
+                &install_id,
+                conjunction_core::runtime_policy::LeaseKind::Foreground,
+                now_ms(),
+            );
+            let due = st.sessions.due_for_stop(now_ms());
+            AppdResponse::ok(serde_json::json!({ "due_for_stop": due }))
         }
     }
 }

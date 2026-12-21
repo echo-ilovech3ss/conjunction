@@ -43,6 +43,7 @@ public:
     void setSearchQuery(const QString &query);
 
     Q_INVOKABLE void refreshCatalog();
+    Q_INVOKABLE void rebuildLocalCatalog();
     Q_INVOKABLE void refreshInstalled();
     Q_INVOKABLE void refreshJobs();
     Q_INVOKABLE void refreshCompat();

@@ -1,0 +1,19 @@
+Live Fedora 45 VM (7.3.7-300.fc45.x86_64, KVM 4 vCPU 6 GiB, kwin_wayland + Xwayland) verification on 2026-12-21:
+- ALL 9 Qt6/KF6/KWin components built cleanly in Release mode inside Fedora 45 cjbuild.
+- C++ tests passed: glass_state_test, motion_geometry_test, test-dock (4/4), test-conjunction-terminal (13/13).
+- Rust workspace tests + release builds passed (including test_importers_and_100k_search_under_100ms).
+- conj-open --compat-report live output:
+  - kernel binderfs: nodev binder present in /proc/filesystems
+  - wine: wine-11.22 (Staging), dxvk_dir present, winetricks=true, gamemode=true, icoutils=true, selinux_enforcing=true, gpu_render_node=true
+  - Fake.dmg, Disguised.cdmg, FakeMac.app: all blocked cleanly by conj-open
+- Idle wakeup BEFORE vs AFTER on live VM (10s settled voluntary_ctxt_switches across all threads):
+  - OLD conj-appd (deleted binary): delta=40 (4.0/s)
+  - NEW conj-appd (/usr/bin/conj-appd, PSS=4205 KB): delta=0 (0.0/s)
+  - NEW conj-shelld (/usr/bin/conj-shelld, software-rendered llvmpipe PSS=309350 KB): delta=1 (0.1/s)
+- Live conj-appd v2 IPC:
+  - CatalogRefresh imported 1,971 live Fedora packages (gen 2)
+  - CatalogSearch("firefox") returned 3 distinct publisher groups (fedora RPM, fedora langpacks, mozilla Flatpak)
+  - Resolve -> Apply -> Watch executed mac_paired refusal cleanly with journal events [pending, staging, failed]
+  - 70 KB frame rejected with error_code=frame_too_large
+- Real spectacle screenshots captured & visually inspected:
+  - desktop.png (79 KB), software-live.png (156 KB), software-search.png (127 KB), spotlight.png (173 KB)

@@ -1923,6 +1923,18 @@ void ShellState::performSearch(const QString &query)
         }
     }
 
+    // 4. Always offer searching the unified Software Store for non-empty queries
+    {
+        QVariantMap swItem;
+        swItem["id"] = QStringLiteral("software.search");
+        swItem["title"] = QStringLiteral("Find \"%1\" in Software").arg(query.trimmed());
+        swItem["subtitle"] = QStringLiteral("Search Flatpak, Homebrew, Windows, Android, and Paired Mac offers");
+        swItem["category"] = QStringLiteral("Software");
+        swItem["icon"] = QStringLiteral("system-software-install");
+        swItem["actionData"] = QStringLiteral("software:") + query.trimmed();
+        results.append(swItem);
+    }
+
     m_searchResults = results;
     Q_EMIT searchResultsChanged();
 }
@@ -1960,6 +1972,9 @@ void ShellState::activateSearchResult(int index)
         } else {
             requestSystemAction(act);
         }
+    } else if (actionData.startsWith("software:")) {
+        QProcess::startDetached(QStringLiteral("conjunction-software"),
+                                QStringList{QStringLiteral("--search"), actionData.mid(9)});
     } else if (actionData.startsWith("file:")) {
         QString path = actionData.mid(5);
         openPath(path);

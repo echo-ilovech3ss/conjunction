@@ -164,6 +164,25 @@ void SoftwareBackend::refreshCatalog()
     setBusy(false);
 }
 
+void SoftwareBackend::rebuildLocalCatalog()
+{
+    setBusy(true);
+    setError({});
+    QString err;
+    const QVariantMap resp = sendDaemonRequest(
+        QVariantMap{{QStringLiteral("action"), QStringLiteral("CatalogRefresh")}}, &err);
+    if (resp.value(QStringLiteral("success")).toBool()) {
+        const QVariantMap data = resp.value(QStringLiteral("data")).toMap();
+        setMessage(QStringLiteral("Refreshed catalog (gen %1, %2 offers)")
+                       .arg(data.value(QStringLiteral("generation")).toInt())
+                       .arg(data.value(QStringLiteral("item_count")).toInt()));
+        refreshCatalog();
+    } else {
+        setError(err.isEmpty() ? QStringLiteral("Catalog refresh failed") : err);
+        setBusy(false);
+    }
+}
+
 void SoftwareBackend::refreshInstalled()
 {
     QString err;

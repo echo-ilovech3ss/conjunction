@@ -1,0 +1,3 @@
+Live Fedora 45 VM (7.3.7-300.fc45.x86_64) P04 idle wakeup proof:
+OLD conj-appd (PID 3445, deleted binary, thread 3447): 40 voluntary_ctxt_switches / 10s (4.0/s)
+NEW conj-appd (PID 4136, eventfd interruptible watcher): 0 voluntary_ctxt_switches / 10s (0.0/s), PSS=4205 KB

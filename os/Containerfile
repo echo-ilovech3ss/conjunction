@@ -269,9 +269,10 @@ RUN set -euo pipefail; \
       gstreamer1-plugins-ugly \
       gstreamer1-plugins-bad-freeworld; \
     ARCH="$(uname -m)"; \
-    # Cross-arch boot/login theming, Windows compatibility helpers & metric-compatible Windows fonts
+    # Cross-arch boot/login theming, on-demand Waydroid Android runtime (disabled at boot!),
+    # Windows compatibility helpers & metric-compatible Windows fonts
     dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --skip-unavailable \
-      plymouth-plugin-script sddm sddm-wayland-plasma efibootmgr kdialog \
+      plymouth-plugin-script sddm sddm-wayland-plasma efibootmgr kdialog waydroid \
       icoutils 7zip p7zip-plugins liberation-fonts google-carlito-fonts google-caladea-fonts \
       gamemode mangohud gamescope; \
     if [ "${ARCH}" = "x86_64" ]; then \
@@ -342,7 +343,9 @@ RUN set -euo pipefail; \
       /usr/share/conjunction/Applications/Terminal.app/Contents/MacOS/conjunction-terminal; \
     chmod 0644 /etc/polkit-1/rules.d/50-conjunction-cdmg.rules; \
     # Enable system & user units (SDDM Wayland with Conjunction theme + conj-appd/shelld/notificationd)
+    # Zero-idle policy: keep Waydroid container disabled at boot; started strictly on demand.
     systemctl enable conj-sysd.service conj-rtc-mode.service conj-boot-order.service; \
+    systemctl disable waydroid-container.service 2>/dev/null || true; \
     systemctl disable plasmalogin.service 2>/dev/null || true; \
     rm -f /etc/systemd/system/display-manager.service; \
     systemctl enable --force sddm.service 2>/dev/null || true; \

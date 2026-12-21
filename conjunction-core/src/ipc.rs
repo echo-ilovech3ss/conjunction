@@ -79,6 +79,15 @@ pub enum AppdRequest {
         #[serde(default = "default_page_limit")]
         limit: usize,
     },
+    CatalogRefresh,
+    AcquireRuntimeSession {
+        runtime_key: String,
+        install_id: String,
+    },
+    ReleaseRuntimeSession {
+        runtime_key: String,
+        install_id: String,
+    },
 }
 
 fn default_page_limit() -> usize {

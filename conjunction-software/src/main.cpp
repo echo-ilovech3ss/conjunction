@@ -16,6 +16,13 @@ int main(int argc, char *argv[])
 
     SoftwareBackend backend;
 
+    const QStringList args = app.arguments();
+    for (int i = 1; i + 1 < args.size(); ++i) {
+        if (args[i] == QLatin1String("--search")) {
+            backend.setSearchQuery(args[i + 1]);
+        }
+    }
+
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral("/usr/share/conjunction/qml"));
     engine.addImportPath(QStringLiteral("/usr/lib64/qt6/qml"));

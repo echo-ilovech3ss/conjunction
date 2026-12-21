@@ -370,6 +370,341 @@ pub fn built_in_seed_catalog(now_epoch_s: u64) -> CatalogGeneration {
     }
 }
 
+/// Parses tab-separated output of `flatpak remote-ls --app --columns=application,name,description,version,branch,arch`.
+pub fn parse_flatpak_remote_ls(output: &str, origin: &str, scope: &str) -> Vec<CatalogItem> {
+    let mut items = Vec::new();
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 2 {
+            continue;
+        }
+        let app_id = cols[0].trim();
+        let name = cols[1].trim();
+        if app_id.is_empty() || name.is_empty() || !OfferKey::is_safe_id(app_id) {
+            continue;
+        }
+        let summary = cols.get(2).copied().unwrap_or("").trim();
+        let version = cols.get(3).copied().unwrap_or("stable").trim();
+        let branch = cols.get(4).copied().unwrap_or("stable").trim();
+        let arch = cols
+            .get(5)
+            .copied()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| crate::bundle::host_arch());
+        let publisher_id = app_id.split('.').take(2).collect::<Vec<_>>().join(".");
+        let category = if summary.to_ascii_lowercase().contains("game")
+            || app_id.to_ascii_lowercase().contains("game")
+        {
+            CatalogCategory::Games
+        } else {
+            CatalogCategory::Apps
+        };
+        items.push(CatalogItem {
+            offer: OfferRecord {
+                key: OfferKey {
+                    provider: CatalogProvider::Flatpak.as_str().to_string(),
+                    origin: origin.to_string(),
+                    upstream_id: app_id.to_string(),
+                    channel: if branch.is_empty() { "stable" } else { branch }.to_string(),
+                    arch: arch.to_string(),
+                    scope: scope.to_string(),
+                },
+                product_id: app_id.to_string(),
+                display_name: name.to_string(),
+                version: if version.is_empty() { "stable" } else { version }.to_string(),
+                route: ExecutionRoute::NativeLinux,
+                publisher_id,
+                publisher_verified: origin == "flathub",
+                license: "See Flatpak metadata".to_string(),
+                permissions: vec![],
+                download_bytes: 0,
+                disk_bytes: 0,
+                evidence: None,
+            },
+            category,
+            summary: summary.to_string(),
+            installed: false,
+            user_preferred: false,
+            mac_only_cask: false,
+        });
+    }
+    items
+}
+
+/// Parses tab-separated output of `rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{SUMMARY}\t%{LICENSE}\n'`
+/// as read-only OS-managed Fedora entries (never silently auto-layered or removed).
+pub fn parse_rpm_qa(output: &str) -> Vec<CatalogItem> {
+    let arch = crate::bundle::host_arch().to_string();
+    let mut items = Vec::new();
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 2 {
+            continue;
+        }
+        let name = cols[0].trim();
+        let ver = cols[1].trim();
+        if name.is_empty() || !OfferKey::is_safe_id(name) {
+            continue;
+        }
+        let summary = cols.get(2).copied().unwrap_or("").trim();
+        let license = cols.get(3).copied().unwrap_or("unknown").trim();
+        items.push(CatalogItem {
+            offer: OfferRecord {
+                key: OfferKey {
+                    provider: CatalogProvider::FedoraBase.as_str().to_string(),
+                    origin: "os-image".to_string(),
+                    upstream_id: name.to_string(),
+                    channel: "bootc".to_string(),
+                    arch: arch.clone(),
+                    scope: "system".to_string(),
+                },
+                product_id: format!("rpm:{}", name),
+                display_name: name.to_string(),
+                version: ver.to_string(),
+                route: ExecutionRoute::NativeLinux,
+                publisher_id: "fedora".to_string(),
+                publisher_verified: true,
+                license: license.to_string(),
+                permissions: vec!["os-managed".to_string()],
+                download_bytes: 0,
+                disk_bytes: 0,
+                evidence: None,
+            },
+            category: CatalogCategory::Cli,
+            summary: summary.to_string(),
+            installed: true,
+            user_preferred: false,
+            mac_only_cask: false,
+        });
+    }
+    items
+}
+
+/// Parses F-Droid `index-v1.json` metadata safely (metadata only, preserves license/signer/ABI).
+pub fn parse_fdroid_index_v1(raw_json: &str) -> Result<Vec<CatalogItem>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|e| format!("invalid F-Droid JSON: {}", e))?;
+    let apps = v
+        .get("apps")
+        .and_then(|x| x.as_array())
+        .ok_or_else(|| "missing 'apps' array in F-Droid index".to_string())?;
+    let packages = v.get("packages").and_then(|x| x.as_object());
+    let mut out = Vec::new();
+    for app in apps {
+        let Some(pkg) = app.get("packageName").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        if !OfferKey::is_safe_id(pkg) {
+            continue;
+        }
+        let name = app
+            .get("name")
+            .and_then(|x| x.as_str())
+            .or_else(|| {
+                app.pointer("/localized/en-US/name").and_then(|x| x.as_str())
+            })
+            .unwrap_or(pkg);
+        let summary = app
+            .get("summary")
+            .and_then(|x| x.as_str())
+            .or_else(|| {
+                app.pointer("/localized/en-US/summary").and_then(|x| x.as_str())
+            })
+            .unwrap_or("");
+        let license = app.get("license").and_then(|x| x.as_str()).unwrap_or("unknown");
+        let latest_pkg = packages
+            .and_then(|m| m.get(pkg))
+            .and_then(|a| a.as_array())
+            .and_then(|arr| arr.first());
+        let version = latest_pkg
+            .and_then(|p| p.get("versionName"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("unknown");
+        let size = latest_pkg
+            .and_then(|p| p.get("size"))
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
+        let signer = latest_pkg
+            .and_then(|p| p.get("signer"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        out.push(CatalogItem {
+            offer: OfferRecord {
+                key: OfferKey {
+                    provider: CatalogProvider::AndroidFDroid.as_str().to_string(),
+                    origin: "fdroid".to_string(),
+                    upstream_id: pkg.to_string(),
+                    channel: "stable".to_string(),
+                    arch: crate::bundle::host_arch().to_string(),
+                    scope: "user".to_string(),
+                },
+                product_id: pkg.to_string(),
+                display_name: name.to_string(),
+                version: version.to_string(),
+                route: ExecutionRoute::AndroidContainer,
+                publisher_id: if signer.is_empty() {
+                    "fdroid".to_string()
+                } else {
+                    format!("fdroid:{}", &signer[..signer.len().min(12)])
+                },
+                publisher_verified: !signer.is_empty(),
+                license: license.to_string(),
+                permissions: vec![],
+                download_bytes: size,
+                disk_bytes: size.saturating_mul(2),
+                evidence: None,
+            },
+            category: CatalogCategory::Apps,
+            summary: summary.to_string(),
+            installed: false,
+            user_preferred: false,
+            mac_only_cask: false,
+        });
+    }
+    Ok(out)
+}
+
+/// Parses `brew info --json=v2` formula/cask JSON, marking macOS casks non-installable on Linux.
+pub fn parse_homebrew_info_json(raw_json: &str) -> Result<Vec<CatalogItem>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|e| format!("invalid brew JSON: {}", e))?;
+    let mut out = Vec::new();
+    if let Some(formulae) = v.get("formulae").and_then(|x| x.as_array()) {
+        for f in formulae {
+            let Some(name) = f.get("name").and_then(|x| x.as_str()) else {
+                continue;
+            };
+            if !OfferKey::is_safe_id(name) {
+                continue;
+            }
+            let desc = f.get("desc").and_then(|x| x.as_str()).unwrap_or("");
+            let license = f.get("license").and_then(|x| x.as_str()).unwrap_or("unknown");
+            let ver = f
+                .pointer("/versions/stable")
+                .and_then(|x| x.as_str())
+                .unwrap_or("stable");
+            out.push(CatalogItem {
+                offer: OfferRecord {
+                    key: OfferKey {
+                        provider: CatalogProvider::Homebrew.as_str().to_string(),
+                        origin: "homebrew-core".to_string(),
+                        upstream_id: name.to_string(),
+                        channel: "stable".to_string(),
+                        arch: crate::bundle::host_arch().to_string(),
+                        scope: "user".to_string(),
+                    },
+                    product_id: format!("brew:{}", name),
+                    display_name: name.to_string(),
+                    version: ver.to_string(),
+                    route: ExecutionRoute::NativeLinux,
+                    publisher_id: "homebrew".to_string(),
+                    publisher_verified: true,
+                    license: license.to_string(),
+                    permissions: vec![],
+                    download_bytes: 0,
+                    disk_bytes: 0,
+                    evidence: None,
+                },
+                category: CatalogCategory::Cli,
+                summary: desc.to_string(),
+                installed: false,
+                user_preferred: false,
+                mac_only_cask: false,
+            });
+        }
+    }
+    if let Some(casks) = v.get("casks").and_then(|x| x.as_array()) {
+        for c in casks {
+            let Some(token) = c.get("token").and_then(|x| x.as_str()) else {
+                continue;
+            };
+            if !OfferKey::is_safe_id(token) {
+                continue;
+            }
+            let desc = c.get("desc").and_then(|x| x.as_str()).unwrap_or("");
+            out.push(CatalogItem {
+                offer: OfferRecord {
+                    key: OfferKey {
+                        provider: CatalogProvider::Homebrew.as_str().to_string(),
+                        origin: "homebrew-cask".to_string(),
+                        upstream_id: token.to_string(),
+                        channel: "cask".to_string(),
+                        arch: "macos".to_string(),
+                        scope: "user".to_string(),
+                    },
+                    product_id: format!("cask:{}", token),
+                    display_name: token.to_string(),
+                    version: c
+                        .get("version")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    route: ExecutionRoute::PairedMac,
+                    publisher_id: "homebrew-cask".to_string(),
+                    publisher_verified: false,
+                    license: "See cask".to_string(),
+                    permissions: vec![],
+                    download_bytes: 0,
+                    disk_bytes: 0,
+                    evidence: None,
+                },
+                category: CatalogCategory::Apps,
+                summary: desc.to_string(),
+                installed: false,
+                user_preferred: false,
+                mac_only_cask: true,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Refreshes the local catalog from live installed/configured sources (`flatpak remote-ls`,
+/// `rpm -qa`, and cached F-Droid JSON if present) without blocking search queries.
+pub fn refresh_local_catalog(prev_gen: u64, now_epoch_s: u64) -> CatalogGeneration {
+    let mut gen = built_in_seed_catalog(now_epoch_s);
+    gen.generation = prev_gen.saturating_add(1);
+
+    if crate::desktop_entry::is_executable_available("flatpak") {
+        if let Ok(out) = std::process::Command::new("flatpak")
+            .args([
+                "remote-ls",
+                "--app",
+                "--cached",
+                "--columns=application,name,description,version,branch,arch",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                gen.items.extend(parse_flatpak_remote_ls(&text, "flathub", "user"));
+            }
+        }
+    }
+
+    if crate::desktop_entry::is_executable_available("rpm") {
+        if let Ok(out) = std::process::Command::new("rpm")
+            .args(["-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{SUMMARY}\t%{LICENSE}\n"])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                gen.items.extend(parse_rpm_qa(&text));
+            }
+        }
+    }
+
+    let fdroid_cache = crate::registry::user_state_dir().join("fdroid-index-v1.json");
+    if let Ok(raw) = fs::read_to_string(&fdroid_cache) {
+        if let Ok(fd_items) = parse_fdroid_index_v1(&raw) {
+            gen.items.extend(fd_items);
+        }
+    }
+
+    gen
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,5 +786,68 @@ mod tests {
         fs::write(&path, tampered).unwrap();
         assert!(CatalogIndex::load_verified(&path).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_importers_and_100k_search_under_100ms() {
+        let fp = parse_flatpak_remote_ls(
+            "org.blender.Blender\tBlender\t3D creation suite\t4.3\tstable\tx86_64\n",
+            "flathub",
+            "user",
+        );
+        assert_eq!(fp.len(), 1);
+        assert_eq!(fp[0].offer.display_name, "Blender");
+
+        let rpms = parse_rpm_qa("kernel\t6.14.1-1\tLinux kernel\tGPLv2\n");
+        assert_eq!(rpms.len(), 1);
+        assert!(rpms[0].installed);
+
+        let fd = parse_fdroid_index_v1(
+            r#"{"apps":[{"packageName":"org.example.notes","name":"Notes","summary":"Offline notes","license":"MIT"}],"packages":{"org.example.notes":[{"versionName":"2.1","size":4096,"signer":"abcdef1234567890"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(fd.len(), 1);
+        assert_eq!(fd[0].offer.route, ExecutionRoute::AndroidContainer);
+
+        let brew = parse_homebrew_info_json(
+            r#"{"formulae":[{"name":"fd","desc":"Simple fast find","license":"MIT","versions":{"stable":"10.2.0"}}],"casks":[{"token":"sketch","desc":"Design tool","version":"100"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(brew.len(), 2);
+        assert!(!brew[0].mac_only_cask);
+        assert!(brew[1].mac_only_cask);
+
+        // E1 budget check: search across 100,000 offers must complete well under 100ms
+        let mut items = Vec::with_capacity(100_000);
+        let template = built_in_seed_catalog(100).items[0].clone();
+        for i in 0..100_000usize {
+            let mut it = template.clone();
+            it.offer.product_id = format!("org.bench.app{}", i);
+            it.offer.key.upstream_id = format!("org.bench.app{}", i);
+            it.offer.display_name = if i == 99_999 {
+                "HyperNeedle Editor".to_string()
+            } else {
+                format!("Utility App {}", i)
+            };
+            items.push(it);
+        }
+        let idx = CatalogIndex::build(CatalogGeneration {
+            generation: 2,
+            updated_at_epoch_s: 100,
+            expires_at_epoch_s: 100_000,
+            source_sha256: String::new(),
+            disabled_sources: BTreeSet::new(),
+            items,
+        });
+        let start = std::time::Instant::now();
+        let (total, hits) = idx.search("hyperneedle", None, 0, 40);
+        let elapsed_ms = start.elapsed().as_millis();
+        assert_eq!(total, 1);
+        assert_eq!(hits[0].display_name, "HyperNeedle Editor");
+        assert!(
+            elapsed_ms < 100,
+            "100k catalog search took {} ms (budget <100 ms)",
+            elapsed_ms
+        );
     }
 }

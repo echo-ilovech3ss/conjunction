@@ -1,0 +1,9 @@
+{
+  "state": "passed",
+  "summary": "Replaced 250ms idle inotify polling with eventfd interruptible wait and verified delta=0 idle context switches across all threads over 10s in a live Fedora 45 VM.",
+  "revision": "feat/stock-delusional-release",
+  "environment": "Live Fedora 45 KVM VM (kernel 7.3.7-300.fc45.x86_64)",
+  "commands": "cargo test --workspace --locked; /proc/<pid>/task/*/status voluntary_ctxt_switches over 10s idle",
+  "observed": "OLD conj-appd delta=40 (4.0/s); NEW conj-appd delta=0 (0.0/s, PSS=4205 KB).",
+  "evidence": ["idle-proof.txt"]
+}
