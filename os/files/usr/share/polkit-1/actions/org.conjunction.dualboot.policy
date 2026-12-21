@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Conjunction</vendor>
+  <vendor_url>https://github.com/echo-ilovech3ss/conjunction</vendor_url>
+  <action id="org.conjunction.dualboot.reboot-windows">
+    <description>Restart into Windows</description>
+    <message>Restarting into Windows requires authentication</message>
+    <icon_name>system-reboot</icon_name>
+    <defaults>
+      <!-- Same trust level as "Restart": the local, active session may do it. -->
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/conj-reboot-windows</annotate>
+  </action>
+</policyconfig>

@@ -8,6 +8,15 @@
     sets it as a one-shot UEFI BootNext (`bcdedit /set {fwbootmgr} bootsequence`),
     and optionally restarts Windows immediately.
 
+    Matching prefers the loader path bootupd registers (\EFI\fedora\shimx64.efi), then
+    the labels. 'Linux Boot Manager' is deliberately NOT matched: that is the old Arch
+    systemd-boot entry on the same HDD ESP, whose kernels are gone after Conjunction
+    replaces the Arch partition.
+
+    Keep the script somewhere permanent before creating the shortcut, e.g.
+    C:\ProgramData\Conjunction\Reboot-To-Conjunction.ps1, because the shortcut points
+    at this file's path. Clicking the shortcut shows one UAC prompt (mouse is enough).
+
 .EXAMPLE
     .\Reboot-To-Conjunction.ps1
 .EXAMPLE
@@ -17,7 +26,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string[]]$EntryPatterns = @('Conjunction', 'Fedora', 'shimx64.efi', 'Linux Boot Manager'),
+    [string[]]$EntryPatterns = @('\EFI\fedora\shimx64.efi', 'Conjunction', 'Fedora'),
     [switch]$CreateDesktopShortcut,
     [switch]$NoReboot,
     [switch]$DryRun

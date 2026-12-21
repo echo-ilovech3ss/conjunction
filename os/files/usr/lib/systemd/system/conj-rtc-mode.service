@@ -1,0 +1,18 @@
+[Unit]
+Description=Conjunction: keep the hardware clock in local time when Windows is installed
+Documentation=https://github.com/echo-ilovech3ss/conjunction/blob/main/docs/daily-driver-readiness.md
+# Runs once. The installer normally writes /etc/adjtime already; this is the
+# fallback for installs that did not (e.g. Anaconda ISO).
+ConditionPathExists=!/var/lib/conjunction/rtc-configured
+After=local-fs.target systemd-udevd.service
+Before=chronyd.service systemd-timesyncd.service time-sync.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/conj-dualboot rtc --apply --service-start
+# On this first boot the kernel may have written UTC to the RTC; re-save it as local.
+ExecStop=/usr/bin/conj-dualboot rtc --service-stop
+
+[Install]
+WantedBy=multi-user.target

@@ -180,6 +180,7 @@ RUN set -euo pipefail; \
     install -Dm755 "${R}/data/conjunction-session" /out/usr/bin/conjunction-session; \
     install -Dm755 "${R}/data/conjunction-session-init" /out/usr/bin/conjunction-session-init; \
     install -Dm755 "${R}/scripts/dual-boot/conj-reboot-windows.sh" /out/usr/bin/conj-reboot-windows; \
+    install -Dm755 "${R}/scripts/dual-boot/conj_dualboot.py" /out/usr/bin/conj-dualboot; \
     install -Dm755 "${R}/scripts/dual-boot/sync-bt-keys-from-windows.py" /out/usr/bin/conj-sync-bt-keys; \
     install -Dm644 -t /out/usr/share/applications \
       "${R}/data/conjunction-files.desktop" \
@@ -268,7 +269,7 @@ RUN set -euo pipefail; \
     ARCH="$(uname -m)"; \
     # Cross-arch boot/login theming, Windows compatibility helpers & metric-compatible Windows fonts
     dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --skip-unavailable \
-      plymouth-plugin-script sddm sddm-wayland-plasma \
+      plymouth-plugin-script sddm sddm-wayland-plasma efibootmgr kdialog \
       icoutils 7zip p7zip-plugins liberation-fonts google-carlito-fonts google-caladea-fonts \
       gamemode mangohud gamescope; \
     if [ "${ARCH}" = "x86_64" ]; then \
@@ -326,19 +327,20 @@ RUN set -euo pipefail; \
     # Atomic writable /Applications backing directory
     ln -sfn var/Applications /Applications; \
     # Strip CRLF if present and fix permissions
-    sed -i 's/\r$//' /etc/xdg/plasma-workspace/env/conjunction-apps.sh; \
+    sed -i 's/\r$//' /etc/xdg/plasma-workspace/env/conjunction-apps.sh /usr/bin/conj-dualboot /usr/bin/conj-reboot-windows; \
     chmod 0755 \
       /usr/bin/conjunction-session \
       /usr/bin/conjunction-session-init \
       /usr/bin/conjunction-setup \
       /usr/bin/conj-reboot-windows \
+      /usr/bin/conj-dualboot \
       /usr/bin/conj-sync-bt-keys \
       /etc/xdg/plasma-workspace/env/conjunction-apps.sh \
       /usr/share/kio/servicemenus/conjunction-app.desktop \
       /usr/share/conjunction/Applications/Terminal.app/Contents/MacOS/conjunction-terminal; \
     chmod 0644 /etc/polkit-1/rules.d/50-conjunction-cdmg.rules; \
     # Enable system & user units (SDDM Wayland with Conjunction theme + conj-appd/shelld/notificationd)
-    systemctl enable conj-sysd.service; \
+    systemctl enable conj-sysd.service conj-rtc-mode.service conj-boot-order.service; \
     systemctl disable plasmalogin.service 2>/dev/null || true; \
     rm -f /etc/systemd/system/display-manager.service; \
     systemctl enable --force sddm.service 2>/dev/null || true; \
