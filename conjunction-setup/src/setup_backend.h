@@ -125,9 +125,9 @@ private:
     QString m_experienceLevel = QStringLiteral("simple");
     QString m_windowsCompatDepth = QStringLiteral("gaming");
     QString m_appearanceMode = QStringLiteral("dark");
-    QString m_wallpaperPreset = QStringLiteral("obsidian-dunes");
+    QString m_wallpaperPreset = QStringLiteral("cosmic-dark");
     QString m_customWallpaperPath;
-    QString m_accentColor = QStringLiteral("amber");
+    QString m_accentColor = QStringLiteral("blue");
 
     int m_dockSize = 54;
     bool m_dockMagnification = true;

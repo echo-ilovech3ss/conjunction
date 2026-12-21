@@ -45,10 +45,10 @@ Item {
         return sessionModel.data(idx, Qt.DisplayRole) || "Conjunction";
     }
 
-    // 1. Full-bleed Obsidian Dunes wallpaper with subtle entrance settle + soft focus blur
+    // 1. Full-bleed Midnight Cosmic wallpaper with subtle entrance settle + soft focus blur
     Rectangle {
         anchors.fill: parent
-        color: "#08080A"
+        color: "#091732"
     }
 
     Image {
@@ -213,22 +213,22 @@ Item {
                 visible: userModel && userModel.count > 1
                 width: 28; height: 28; radius: 14
                 color: prevMa.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.10)
-                Text { anchors.centerIn: parent; text: "‹"; color: "#F5F2EE"; font.pixelSize: 16 }
+                Text { anchors.centerIn: parent; text: "‹"; color: "#F0F7FF"; font.pixelSize: 16 }
                 MouseArea {
                     id: prevMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                     onClicked: root.userIndex = (root.userIndex - 1 + userModel.count) % userModel.count
                 }
             }
 
-            // Brushed champagne-platinum circular avatar ring
+            // Brushed cosmic sapphire-cyan circular avatar ring
             Rectangle {
                 width: 90
                 height: 90
                 radius: 45
                 gradient: Gradient {
-                    GradientStop { position: 0.0; color: "#EBD7C0" }
-                    GradientStop { position: 0.5; color: "#B89E84" }
-                    GradientStop { position: 1.0; color: "#584C42" }
+                    GradientStop { position: 0.0; color: "#7DD3FC" }
+                    GradientStop { position: 0.5; color: "#3B82F6" }
+                    GradientStop { position: 1.0; color: "#6D28D9" }
                 }
 
                 Rectangle {
@@ -238,8 +238,8 @@ Item {
                     radius: 43
                     clip: true
                     gradient: Gradient {
-                        GradientStop { position: 0.0; color: "#2D2927" }
-                        GradientStop { position: 1.0; color: "#151312" }
+                        GradientStop { position: 0.0; color: "#132B57" }
+                        GradientStop { position: 1.0; color: "#090F1E" }
                     }
 
                     // Fallback monogram when no custom profile picture is set
@@ -247,7 +247,7 @@ Item {
                         visible: avatarImg.status !== Image.Ready
                         anchors.centerIn: parent
                         text: root.currentDisplayName.charAt(0).toUpperCase()
-                        color: "#F6EFE6"
+                        color: "#E0F2FE"
                         font.family: "Inter"
                         font.pixelSize: 34
                         font.weight: Font.DemiBold
@@ -286,7 +286,7 @@ Item {
                 visible: userModel && userModel.count > 1
                 width: 28; height: 28; radius: 14
                 color: nextMa.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.10)
-                Text { anchors.centerIn: parent; text: "›"; color: "#F5F2EE"; font.pixelSize: 16 }
+                Text { anchors.centerIn: parent; text: "›"; color: "#F0F7FF"; font.pixelSize: 16 }
                 MouseArea {
                     id: nextMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                     onClicked: root.userIndex = (root.userIndex + 1) % userModel.count
@@ -298,7 +298,7 @@ Item {
         Text {
             Layout.alignment: Qt.AlignHCenter
             text: root.currentDisplayName
-            color: "#FAF7F2"
+            color: "#F0F7FF"
             font.family: "Inter"
             font.pixelSize: 20
             font.weight: Font.DemiBold
@@ -447,7 +447,7 @@ Item {
                     Text {
                         anchors.centerIn: parent
                         text: modelData.glyph
-                        color: "#F5F2EE"
+                        color: "#F0F7FF"
                         font.pixelSize: 15
                     }
 

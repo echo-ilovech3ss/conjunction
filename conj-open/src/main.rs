@@ -1,10 +1,12 @@
 use clap::Parser;
+use conjunction_core::android::{inspect_apk_file, probe_android_readiness};
 use conjunction_core::cdmg::{detect_cdmg_filesystem, eject_cdmg, mount_cdmg, MountBackend};
 use conjunction_core::desktop_entry::is_executable_available;
 use conjunction_core::launcher::{
     build_bundle_launch_plan, build_windows_file_launch_plan, exec_plan_replace,
     execute_plan_captured, wine_state_root, windows_file_kind, LaunchPlan, WindowsFileKind,
 };
+use conjunction_core::macos::{classify_app_path, ImageOrBundleKind};
 use conjunction_core::security::{clear_quarantine, get_quarantine};
 use conjunction_core::windows::{
     diagnose_wine_stderr, ensure_prefix_provisioned, install_windows_runtime, sync_wine_theme,
@@ -50,7 +52,10 @@ struct Cli {
     #[arg(long, help = "Print JSON capabilities of the Conjunction Windows compatibility layer")]
     win_status: bool,
 
-    #[arg(help = "Path to .app bundle, .cdmg disk image, file, URI, or application ID", required_unless_present_any = ["set_default", "bundle", "eject", "sync_theme", "provision_prefix", "install_runtime", "win_status"])]
+    #[arg(long, help = "Print unified JSON readiness report for Windows, Android, Homebrew, and macOS")]
+    compat_report: bool,
+
+    #[arg(help = "Path to .app bundle, .cdmg/.dmg disk image, .apk, file, URI, or application ID", required_unless_present_any = ["set_default", "bundle", "eject", "sync_theme", "provision_prefix", "install_runtime", "win_status", "compat_report"])]
     target: Option<String>,
 
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, help = "Arguments to pass")]
@@ -402,8 +407,84 @@ fn main() -> ExitCode {
     let target = cli.target.unwrap_or_default();
     let target_path = Path::new(&target);
 
-    if target_path.is_dir() && target.trim_end_matches('/').ends_with(".app") {
-        return open_bundle(target_path, &cli.args, cli.allow_quarantined, cli.wait);
+    if cli.compat_report {
+        let uid = conjunction_core::ipc::get_effective_uid();
+        println!("{}", conjunction_core::compatibility_report_json(uid));
+        return ExitCode::SUCCESS;
+    }
+
+    // S3 / S9 safety gate: never feed an Apple .app or Apple UDIF .dmg into Linux handlers
+    match classify_app_path(target_path) {
+        ImageOrBundleKind::AppleMacApp => {
+            report_error(
+                "macOS Application",
+                "This is an Apple macOS .app bundle (Contents/Info.plist). Pair an eligible Mac in Settings to open it remotely or inside a Mac-hosted VM. Local Apple Silicon emulation on generic Linux is research-only.",
+            );
+            return ExitCode::FAILURE;
+        }
+        ImageOrBundleKind::AppleUdifDmg => {
+            report_error(
+                "Apple Disk Image (.dmg)",
+                "This is an Apple UDIF disk image (.dmg), not a Conjunction .cdmg volume. Pair an eligible Mac to inspect and open it read-only on macOS.",
+            );
+            return ExitCode::FAILURE;
+        }
+        ImageOrBundleKind::ConjunctionLinuxApp => {
+            return open_bundle(target_path, &cli.args, cli.allow_quarantined, cli.wait);
+        }
+        ImageOrBundleKind::ConjunctionCdmg => {
+            return open_cdmg(target_path, cli.allow_quarantined, cli.no_open);
+        }
+        ImageOrBundleKind::AmbiguousFolder if target.trim_end_matches('/').ends_with(".app") => {
+            report_error(
+                "Unrecognized Bundle",
+                "This .app folder lacks a valid Conjunction Contents/Info.toml manifest. Inspect its contents in Files before running anything.",
+            );
+            return ExitCode::FAILURE;
+        }
+        _ => {}
+    }
+
+    // S8 Android APK safe inspection + readiness gate
+    if target_path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("apk"))
+        && target_path.is_file()
+    {
+        let host_arch = conjunction_core::bundle::host_arch();
+        match inspect_apk_file(target_path, host_arch) {
+            Ok(info) => {
+                let readiness = probe_android_readiness();
+                if !info.compatible_with_host {
+                    report_error(
+                        "Android App Incompatible",
+                        info.abi_mismatch_reason
+                            .as_deref()
+                            .unwrap_or("APK native library ABI does not match this CPU"),
+                    );
+                    return ExitCode::FAILURE;
+                }
+                if !readiness.eligible {
+                    report_error(
+                        "Android Runtime Not Ready",
+                        &readiness.blocking_reasons.join("; "),
+                    );
+                    return ExitCode::FAILURE;
+                }
+                let st = Command::new("waydroid")
+                    .args(["app", "install", &target])
+                    .status();
+                return if st.is_ok_and(|s| s.success()) {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                };
+            }
+            Err(e) => {
+                report_error("Invalid APK", &e);
+                return ExitCode::FAILURE;
+            }
+        }
     }
 
     if let Some(kind) = windows_file_kind(target_path) {

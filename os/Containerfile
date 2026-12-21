@@ -109,7 +109,7 @@ RUN set -euo pipefail; \
 # 3. Copy repo in one layer, patch MacTahoe trademark icons, build Rust + C++/Qt6/KF6/KWin, and stage /out
 COPY . /src
 
-ARG CMAKE_COMPONENTS="conjunction-design conj-shelld conjunction-files conjunction-settings conjunction-terminal conjunction-setup kwin data/dolphin-plugin"
+ARG CMAKE_COMPONENTS="conjunction-design conj-shelld conjunction-files conjunction-settings conjunction-software conjunction-terminal conjunction-setup kwin data/dolphin-plugin"
 
 RUN set -euo pipefail; \
     R="/src"; \
@@ -185,6 +185,7 @@ RUN set -euo pipefail; \
     install -Dm644 -t /out/usr/share/applications \
       "${R}/data/conjunction-files.desktop" \
       "${R}/data/conjunction-settings.desktop" \
+      "${R}/data/conjunction-software.desktop" \
       "${R}/data/conjunction-terminal.desktop" \
       "${R}/data/applications/conjunction-cdmg.desktop" \
       "${R}/data/applications/conjunction-open.desktop" \
@@ -192,6 +193,7 @@ RUN set -euo pipefail; \
       "${R}/data/applications/conjunction-windows.desktop"; \
     ln -sfn conjunction-files.desktop /out/usr/share/applications/org.conjunction.files.desktop; \
     ln -sfn conjunction-settings.desktop /out/usr/share/applications/org.conjunction.settings.desktop; \
+    ln -sfn conjunction-software.desktop /out/usr/share/applications/org.conjunction.software.desktop; \
     ln -sfn conjunction-terminal.desktop /out/usr/share/applications/org.conjunction.terminal.desktop; \
     install -Dm644 "${R}/data/mime/packages/conjunction-bundles.xml" /out/usr/share/mime/packages/conjunction-bundles.xml; \
     install -Dm755 "${R}/data/kio/servicemenus/conjunction-app.desktop" /out/usr/share/kio/servicemenus/conjunction-app.desktop; \
@@ -383,7 +385,7 @@ RUN set -euo pipefail; \
     if [ -d /var/lib/sddm ] && ! grep -rq '/var/lib/sddm' /usr/lib/tmpfiles.d/ 2>/dev/null; then \
       printf 'd /var/lib/sddm 0750 sddm sddm -\n' > /usr/lib/tmpfiles.d/conjunction-sddm.conf; \
     fi; \
-    # Clean caches/logs/tmp (including hidden dirs like /tmp/.cache/mesa_shader_cache and /run/sddm) before bootc lint
-    find /tmp /var/tmp -mindepth 1 -delete; \
-    rm -rf /var/cache/libdnf5 /var/cache/dnf /var/cache/ldconfig /var/lib/dnf /var/log/* /run/dnf /run/sddm; \
+    # Clean caches/logs/tmp/run (including hidden dirs like /tmp/.cache/mesa_shader_cache and /run/*) before bootc lint
+    find /tmp /var/tmp /run -mindepth 1 -delete; \
+    rm -rf /var/cache/libdnf5 /var/cache/dnf /var/cache/ldconfig /var/lib/dnf /var/log/*; \
     bootc container lint --fatal-warnings

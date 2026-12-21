@@ -250,13 +250,14 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     , m_menuReg(menuReg)
 {
     m_clockTimer = new QTimer(this);
+    m_clockTimer->setSingleShot(true);
     connect(m_clockTimer, &QTimer::timeout, this, &ShellState::onTimeTick);
-    m_clockTimer->start(1000);
     onTimeTick();
 
-    m_hwTimer = new QTimer(this);
-    connect(m_hwTimer, &QTimer::timeout, this, &ShellState::refreshHardwareState);
-    m_hwTimer->start(5000);
+    m_hwDebounceTimer = new QTimer(this);
+    m_hwDebounceTimer->setSingleShot(true);
+    m_hwDebounceTimer->setInterval(250);
+    connect(m_hwDebounceTimer, &QTimer::timeout, this, &ShellState::refreshHardwareState);
 
     connect(m_winMgr, &WindowManager::windowListChanged, this, &ShellState::onWindowListChanged);
     connect(m_winMgr, &WindowManager::activeWindowChanged, this, &ShellState::onActiveWindowChanged);
@@ -266,10 +267,12 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     loadQuickNote();
     reloadKnownApps();
     refreshMountedVolumes();
+    watchTrashDirectory();
     refreshTrashState();
     loadDockConfig();
     updateDockItems();
     probeWindowsDualBoot();
+    subscribeHardwareEvents();
     QTimer::singleShot(300, this, &ShellState::refreshHardwareState);
 }
 
@@ -572,13 +575,170 @@ void ShellState::quitCurrentApp()
     }
 }
 
+void ShellState::scheduleClockTick()
+{
+    if (!m_clockTimer) return;
+    const QDateTime now = QDateTime::currentDateTime();
+    const int ms = now.time().msec();
+    int delayMs = 0;
+    if (m_showClockSeconds) {
+        delayMs = qMax(50, 1000 - ms + 10);
+    } else {
+        const int sec = now.time().second();
+        delayMs = qMax(100, (60 - sec) * 1000 - ms + 50);
+    }
+    m_clockTimer->start(delayMs);
+}
+
 void ShellState::onTimeTick()
 {
-    QString newTime = QLocale::c().toString(QDateTime::currentDateTime(), QStringLiteral("ddd MMM d  h:mm AP"));
+    const QString fmt = m_showClockSeconds
+                            ? QStringLiteral("ddd MMM d  h:mm:ss AP")
+                            : QStringLiteral("ddd MMM d  h:mm AP");
+    QString newTime = QLocale::c().toString(QDateTime::currentDateTime(), fmt);
     if (m_systemTime != newTime) {
         m_systemTime = newTime;
         Q_EMIT systemTimeChanged();
     }
+    scheduleClockTick();
+}
+
+void ShellState::onPrepareForSleep(bool goingToSleep)
+{
+    if (!goingToSleep) {
+        onTimeTick();
+        scheduleHardwareRefresh();
+    }
+}
+
+void ShellState::scheduleHardwareRefresh()
+{
+    if (m_hwDebounceTimer && !m_hwDebounceTimer->isActive()) {
+        m_hwDebounceTimer->start();
+    }
+}
+
+void ShellState::onHardwareEvent()
+{
+    scheduleHardwareRefresh();
+}
+
+void ShellState::onDBusNameOwnerChanged(const QString &name, const QString &, const QString &)
+{
+    if (name.startsWith(QLatin1String("org.mpris.MediaPlayer2."))
+        || name == QLatin1String("org.freedesktop.NetworkManager")
+        || name == QLatin1String("org.freedesktop.UPower")
+        || name == QLatin1String("org.bluez")
+        || name == QLatin1String("org.pipewire.PipeWire")
+        || name == QLatin1String("org.pulseaudio.Server")) {
+        scheduleHardwareRefresh();
+    }
+}
+
+void ShellState::onMprisPropertiesChanged(const QString &iface, const QVariantMap &, const QStringList &)
+{
+    if (iface == QLatin1String("org.mpris.MediaPlayer2.Player")) {
+        pollMprisMedia();
+    }
+}
+
+void ShellState::watchTrashDirectory()
+{
+    if (!m_trashWatcher) {
+        m_trashWatcher = new QFileSystemWatcher(this);
+        connect(m_trashWatcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &) {
+            watchTrashDirectory();
+            refreshTrashState();
+        });
+    }
+    const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    const QString trashDir = dataDir + QStringLiteral("/Trash");
+    const QString trashFiles = trashDir + QStringLiteral("/files");
+    const QString target = QDir(trashFiles).exists() ? trashFiles
+                           : QDir(trashDir).exists() ? trashDir
+                                                     : dataDir;
+    const QStringList current = m_trashWatcher->directories();
+    if (!current.contains(target)) {
+        if (!current.isEmpty()) m_trashWatcher->removePaths(current);
+        if (QDir(target).exists()) m_trashWatcher->addPath(target);
+    }
+}
+
+void ShellState::subscribeHardwareEvents()
+{
+    if (m_hwEventsSubscribed) return;
+    QDBusConnection session = QDBusConnection::sessionBus();
+    QDBusConnection system = QDBusConnection::systemBus();
+    if (session.isConnected()) {
+        session.connect(QStringLiteral("org.freedesktop.DBus"),
+                        QStringLiteral("/org/freedesktop/DBus"),
+                        QStringLiteral("org.freedesktop.DBus"),
+                        QStringLiteral("NameOwnerChanged"),
+                        this, SLOT(onDBusNameOwnerChanged(QString,QString,QString)));
+        session.connect(QString(),
+                        QStringLiteral("/org/mpris/MediaPlayer2"),
+                        QStringLiteral("org.freedesktop.DBus.Properties"),
+                        QStringLiteral("PropertiesChanged"),
+                        this, SLOT(onMprisPropertiesChanged(QString,QVariantMap,QStringList)));
+    }
+    if (system.isConnected()) {
+        system.connect(QStringLiteral("org.freedesktop.login1"),
+                       QStringLiteral("/org/freedesktop/login1"),
+                       QStringLiteral("org.freedesktop.login1.Manager"),
+                       QStringLiteral("PrepareForSleep"),
+                       this, SLOT(onPrepareForSleep(bool)));
+        system.connect(QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("/org/freedesktop/NetworkManager"),
+                       QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("StateChanged"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("/org/freedesktop/NetworkManager"),
+                       QStringLiteral("org.freedesktop.DBus.Properties"),
+                       QStringLiteral("PropertiesChanged"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("/org/freedesktop/NetworkManager"),
+                       QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("DeviceAdded"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("/org/freedesktop/NetworkManager"),
+                       QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("DeviceRemoved"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.UPower"),
+                       QStringLiteral("/org/freedesktop/UPower"),
+                       QStringLiteral("org.freedesktop.UPower"),
+                       QStringLiteral("DeviceAdded"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.UPower"),
+                       QStringLiteral("/org/freedesktop/UPower"),
+                       QStringLiteral("org.freedesktop.UPower"),
+                       QStringLiteral("DeviceRemoved"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.UPower"),
+                       QStringLiteral("/org/freedesktop/UPower/devices/DisplayDevice"),
+                       QStringLiteral("org.freedesktop.DBus.Properties"),
+                       QStringLiteral("PropertiesChanged"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.bluez"),
+                       QString(),
+                       QStringLiteral("org.freedesktop.DBus.ObjectManager"),
+                       QStringLiteral("InterfacesAdded"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.bluez"),
+                       QString(),
+                       QStringLiteral("org.freedesktop.DBus.ObjectManager"),
+                       QStringLiteral("InterfacesRemoved"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.bluez"),
+                       QString(),
+                       QStringLiteral("org.freedesktop.DBus.Properties"),
+                       QStringLiteral("PropertiesChanged"),
+                       this, SLOT(onHardwareEvent()));
+    }
+    m_hwEventsSubscribed = true;
 }
 
 static QString settingsFilePath()
@@ -619,7 +779,8 @@ void ShellState::loadSettings()
     QString mode = s.value("Appearance/mode", "dark").toString();
     m_isDark = (mode == "dark");
     m_accentColor = s.value("Appearance/accent", "blue").toString();
-    m_desktopWallpaper = s.value("Desktop/wallpaper", "obsidian-dunes").toString();
+    m_desktopWallpaper = s.value("Desktop/wallpaper", "cosmic-dark").toString();
+    m_showClockSeconds = s.value("TopBar/showSeconds", false).toBool();
     m_notchBar = s.value("TopBar/notch", false).toBool();
     m_windowsBootMenuEnabled = s.value("System/windowsBootMenu", true).toBool();
 

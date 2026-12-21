@@ -1,16 +1,61 @@
 use clap::Parser;
-use conjunction_core::watcher::{run_watch_loop, AppWatchConfig};
-use conjunction_core::{
-    appd_socket_path, system_applications_dir, user_applications_dir, AppRegistry, AppdRequest,
-    AppdResponse,
+use conjunction_core::android::probe_android_readiness;
+use conjunction_core::catalog::{built_in_seed_catalog, CatalogCategory, CatalogIndex};
+use conjunction_core::homebrew::probe_homebrew;
+use conjunction_core::identity::{InstallJournal, InstallPlan, OfferKey};
+use conjunction_core::ipc::{
+    get_effective_uid, peer_uid_matches, validate_frame_len, IpcErrorCode, RemovalMode,
+    MAX_IPC_FRAME_BYTES,
 };
+use conjunction_core::macos::local_mac_guest_status;
+use conjunction_core::runtime_policy::SessionLeaseTracker;
+use conjunction_core::watcher::{run_watch_loop_interruptible, AppWatchConfig, WatchStopHandle};
+use conjunction_core::windows::WindowsCompatCapabilities;
+use conjunction_core::{
+    appd_socket_path, system_applications_dir, user_applications_dir, user_state_dir, AppRegistry,
+    AppdRequest, AppdResponse,
+};
+use std::collections::BTreeMap;
 use std::fs;
 #[cfg(unix)]
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct DaemonState {
+    registry: AppRegistry,
+    journal: InstallJournal,
+    journal_path: PathBuf,
+    plans: BTreeMap<String, InstallPlan>,
+    sessions: SessionLeaseTracker,
+    catalog: CatalogIndex,
+}
+
+impl DaemonState {
+    fn new() -> Self {
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let journal_path = user_state_dir().join("install-journal.json");
+        let mut journal = InstallJournal::load(&journal_path);
+        let recovered = journal.recover_after_crash();
+        if !recovered.is_empty() {
+            log::warn!("Recovered {} incomplete journal jobs after restart", recovered.len());
+            let _ = journal.save_atomic(&journal_path);
+        }
+        Self {
+            registry: AppRegistry::default_for_user(),
+            journal,
+            journal_path,
+            plans: BTreeMap::new(),
+            sessions: SessionLeaseTracker::default(),
+            catalog: CatalogIndex::build(built_in_seed_catalog(now_s)),
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "conj-appd", version = "0.2.0", about = "Conjunction Application Services daemon")]
@@ -30,12 +75,12 @@ fn main() -> ExitCode {
     let user_apps = user_applications_dir();
     let _ = fs::create_dir_all(&user_apps);
 
-    let registry = Arc::new(Mutex::new(AppRegistry::default_for_user()));
+    let daemon = Arc::new(Mutex::new(DaemonState::new()));
 
     if cli.oneshot {
         log::info!("Running oneshot reconciliation...");
-        let mut reg = registry.lock().expect("registry mutex");
-        return match reg.reconcile() {
+        let mut st = daemon.lock().expect("daemon mutex");
+        return match st.registry.reconcile() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 log::error!("Reconciliation error: {}", e);
@@ -92,27 +137,27 @@ fn main() -> ExitCode {
 
         // Rebuild all state strictly from disk on startup (no stale database)
         {
-            let mut reg = registry.lock().expect("registry mutex");
-            if let Err(e) = reg.reconcile() {
+            let mut st = daemon.lock().expect("daemon mutex");
+            if let Err(e) = st.registry.reconcile() {
                 log::error!("Initial reconciliation error: {}", e);
             } else {
                 log::info!("Initial reconciliation complete.");
             }
         }
 
-        // Launch real-time filesystem watcher (inotify on Linux)
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let stop_watch = Arc::clone(&stop_flag);
-        let reg_watch = Arc::clone(&registry);
+        // Launch real-time interruptible filesystem watcher (zero idle wakeups on Linux)
+        let stop_handle = WatchStopHandle::new();
+        let stop_watch = stop_handle.clone();
+        let state_watch = Arc::clone(&daemon);
         let watch_dirs = vec![user_apps, system_applications_dir()];
-        let _watch_handle = std::thread::spawn(move || {
+        let _watch_thread = std::thread::spawn(move || {
             let cfg = AppWatchConfig {
                 dirs: watch_dirs,
                 ..AppWatchConfig::default()
             };
-            match run_watch_loop(cfg, stop_watch, move || {
-                if let Ok(mut reg) = reg_watch.lock() {
-                    if let Err(e) = reg.reconcile() {
+            match run_watch_loop_interruptible(cfg, stop_watch, move || {
+                if let Ok(mut st) = state_watch.lock() {
+                    if let Err(e) = st.registry.reconcile() {
                         log::error!("Watch reconciliation error: {}", e);
                     }
                 }
@@ -128,43 +173,72 @@ fn main() -> ExitCode {
         for stream in listener.incoming() {
             match stream {
                 Ok(sock) => {
-                    let reg = Arc::clone(&registry);
-                    std::thread::spawn(move || serve_connection(sock, &reg));
+                    let st = Arc::clone(&daemon);
+                    std::thread::spawn(move || serve_connection(sock, &st));
                 }
                 Err(e) => {
                     log::warn!("Connection failed: {}", e);
                 }
             }
         }
-        stop_flag.store(true, Ordering::Relaxed);
+        stop_handle.stop();
+        let _ = _watch_thread.join();
         ExitCode::SUCCESS
     }
 
     #[cfg(not(unix))]
     {
-        let _ = registry;
+        let _ = daemon;
         log::warn!("Daemon IPC socket is disabled on non-unix platforms");
         ExitCode::SUCCESS
     }
 }
 
 #[cfg(unix)]
-fn serve_connection(mut sock: std::os::unix::net::UnixStream, registry: &Mutex<AppRegistry>) {
+fn serve_connection(mut sock: std::os::unix::net::UnixStream, daemon: &Mutex<DaemonState>) {
+    let uid = get_effective_uid();
+    if !peer_uid_matches(&sock, uid) {
+        let resp = AppdResponse::err_coded(
+            IpcErrorCode::UnauthorizedPeer,
+            "peer UID does not match daemon owner",
+        );
+        let resp_json = serde_json::to_string(&resp).unwrap_or_default();
+        let _ = sock.write_all(resp_json.as_bytes());
+        let _ = sock.write_all(b"\n");
+        let _ = sock.flush();
+        return;
+    }
+
     let Ok(read_half) = sock.try_clone() else {
         return;
     };
-    let mut reader = BufReader::new(read_half);
-    let mut line = String::new();
-    if reader.read_line(&mut line).is_err() || line.is_empty() {
+    let mut reader = BufReader::new(read_half.take((MAX_IPC_FRAME_BYTES + 1) as u64));
+    let mut buf = Vec::new();
+    if reader.read_until(b'\n', &mut buf).is_err() || buf.is_empty() {
         return;
     }
+    if validate_frame_len(&buf).is_err() {
+        let resp = AppdResponse::err_coded(
+            IpcErrorCode::FrameTooLarge,
+            format!("request exceeds {} byte limit", MAX_IPC_FRAME_BYTES),
+        );
+        let resp_json = serde_json::to_string(&resp).unwrap_or_default();
+        let _ = sock.write_all(resp_json.as_bytes());
+        let _ = sock.write_all(b"\n");
+        let _ = sock.flush();
+        return;
+    }
+    let line = String::from_utf8_lossy(&buf);
     let resp = match serde_json::from_str::<AppdRequest>(&line) {
-        Ok(AppdRequest::Launch { target, args }) => launch_unlocked(registry, &target, &args),
-        Ok(req) => match registry.lock() {
-            Ok(mut reg) => handle_request(&mut reg, req),
-            Err(_) => AppdResponse::err("registry unavailable".to_string()),
+        Ok(AppdRequest::Launch { target, args }) => launch_unlocked(daemon, &target, &args),
+        Ok(req) => match daemon.lock() {
+            Ok(mut st) => handle_request(&mut st, uid, req),
+            Err(_) => AppdResponse::err_coded(IpcErrorCode::Internal, "daemon state unavailable"),
         },
-        Err(e) => AppdResponse::err(format!("invalid request JSON: {}", e)),
+        Err(e) => AppdResponse::err_coded(
+            IpcErrorCode::InvalidRequest,
+            format!("invalid request JSON: {}", e),
+        ),
     };
     let resp_json = serde_json::to_string(&resp).unwrap_or_default();
     let _ = sock.write_all(resp_json.as_bytes());
@@ -175,10 +249,10 @@ fn serve_connection(mut sock: std::os::unix::net::UnixStream, registry: &Mutex<A
 /// Reconciles under the lock, then runs the app against a read-only snapshot so the shared
 /// registry (and the filesystem watcher that updates it) is never blocked by a running app.
 #[allow(dead_code)]
-fn launch_unlocked(registry: &Mutex<AppRegistry>, target: &str, args: &[String]) -> AppdResponse {
-    match registry.lock() {
-        Ok(mut reg) => {
-            if let Err(e) = reg.reconcile() {
+fn launch_unlocked(daemon: &Mutex<DaemonState>, target: &str, args: &[String]) -> AppdResponse {
+    match daemon.lock() {
+        Ok(mut st) => {
+            if let Err(e) = st.registry.reconcile() {
                 return AppdResponse::err(e.to_string());
             }
         }
@@ -194,41 +268,50 @@ fn launch_unlocked(registry: &Mutex<AppRegistry>, target: &str, args: &[String])
     }
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 #[allow(dead_code)]
-fn handle_request(registry: &mut AppRegistry, req: AppdRequest) -> AppdResponse {
+fn handle_request(st: &mut DaemonState, caller_uid: u32, req: AppdRequest) -> AppdResponse {
     match req {
         AppdRequest::Ping => AppdResponse::ok(serde_json::json!("pong")),
 
-        AppdRequest::List => match registry.reconcile() {
+        AppdRequest::List => match st.registry.reconcile() {
             Ok(()) => {
-                let items = registry.list();
+                let items = st.registry.list();
                 AppdResponse::ok(serde_json::to_value(items).unwrap_or_default())
             }
             Err(e) => AppdResponse::err(e.to_string()),
         },
 
-        AppdRequest::Inspect { id } => match registry.reconcile() {
-            Ok(()) => match registry.inspect(&id) {
+        AppdRequest::Inspect { id } => match st.registry.reconcile() {
+            Ok(()) => match st.registry.inspect(&id) {
                 Ok(item) => AppdResponse::ok(serde_json::to_value(item).unwrap_or_default()),
                 Err(e) => AppdResponse::err(e.to_string()),
             },
             Err(e) => AppdResponse::err(e.to_string()),
         },
 
-        AppdRequest::Install { path } => match registry.install(&path) {
+        AppdRequest::Install { path } => match st.registry.install(&path) {
             Ok(app) => AppdResponse::ok(serde_json::to_value(app).unwrap_or_default()),
             Err(e) => AppdResponse::err(e.to_string()),
         },
 
         AppdRequest::Uninstall { id, yes, with_data } => {
-            match registry.uninstall_with_options_and_data(&id, yes, with_data) {
-                Ok(()) => AppdResponse::ok(serde_json::json!({ "uninstalled": id, "with_data": with_data })),
+            match st.registry.uninstall_with_options_and_data(&id, yes, with_data) {
+                Ok(()) => AppdResponse::ok(
+                    serde_json::json!({ "uninstalled": id, "with_data": with_data }),
+                ),
                 Err(e) => AppdResponse::err(e.to_string()),
             }
         }
 
-        AppdRequest::Launch { target, args } => match registry.reconcile() {
-            Ok(()) => match registry.launch_captured(&target, &args) {
+        AppdRequest::Launch { target, args } => match st.registry.reconcile() {
+            Ok(()) => match st.registry.launch_captured(&target, &args) {
                 Ok(launch_res) => {
                     AppdResponse::ok(serde_json::to_value(launch_res).unwrap_or_default())
                 }
@@ -237,19 +320,216 @@ fn handle_request(registry: &mut AppRegistry, req: AppdRequest) -> AppdResponse 
             Err(e) => AppdResponse::err(e.to_string()),
         },
 
-        AppdRequest::Reconcile => match registry.reconcile() {
+        AppdRequest::Reconcile => match st.registry.reconcile() {
             Ok(()) => AppdResponse::ok(serde_json::json!({ "reconciled": true })),
             Err(e) => AppdResponse::err(e.to_string()),
         },
 
         AppdRequest::ListLeftovers => {
-            let leftovers = registry.list_leftovers();
+            let leftovers = st.registry.list_leftovers();
             AppdResponse::ok(serde_json::to_value(leftovers).unwrap_or_default())
         }
 
-        AppdRequest::PurgeLeftovers { id } => match registry.purge_leftovers(&id) {
+        AppdRequest::PurgeLeftovers { id } => match st.registry.purge_leftovers(&id) {
             Ok(count) => AppdResponse::ok(serde_json::json!({ "id": id, "removed": count })),
             Err(e) => AppdResponse::err(e.to_string()),
         },
+
+        AppdRequest::Resolve {
+            target,
+            provider,
+            scope,
+            version: _,
+        } => {
+            if !OfferKey::is_safe_id(&target) && !PathBuf::from(&target).exists() {
+                return AppdResponse::err_coded(
+                    IpcErrorCode::InvalidRequest,
+                    format!("unsafe or invalid target identifier: {}", target),
+                );
+            }
+            let effective_scope = scope.unwrap_or_else(|| "user".to_string());
+            if effective_scope != "user" && effective_scope != "system" {
+                return AppdResponse::err_coded(
+                    IpcErrorCode::InvalidRequest,
+                    "scope must be 'user' or 'system'",
+                );
+            }
+            let t = now_ms();
+            let offer_key = OfferKey {
+                provider: provider.unwrap_or_else(|| "bundle".to_string()),
+                origin: "local".to_string(),
+                upstream_id: target
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect(),
+                channel: "stable".to_string(),
+                arch: conjunction_core::bundle::host_arch().to_string(),
+                scope: effective_scope,
+            };
+            if let Err(e) = offer_key.validate() {
+                return AppdResponse::err_coded(IpcErrorCode::InvalidRequest, e);
+            }
+            let plan_id = format!("plan_{}", t);
+            let plan = InstallPlan {
+                plan_id: plan_id.clone(),
+                caller_uid,
+                offer_key,
+                target_version: "resolved".to_string(),
+                expected_sha256: None,
+                required_bytes: 0,
+                rollback_supported: true,
+                permission_diff: vec![],
+                touched_apps: vec![],
+                created_at_ms: t,
+                expires_at_ms: t.saturating_add(300_000),
+            };
+            st.plans.insert(plan_id, plan.clone());
+            AppdResponse::ok(serde_json::to_value(plan).unwrap_or_default())
+        }
+
+        AppdRequest::Apply {
+            plan_id,
+            idempotency_token,
+            confirmed,
+        } => {
+            if !confirmed {
+                return AppdResponse::err_coded(
+                    IpcErrorCode::NotConfirmed,
+                    "Apply requires confirmed=true for the resolved plan",
+                );
+            }
+            let Some(plan) = st.plans.get(&plan_id).cloned() else {
+                return AppdResponse::err_coded(IpcErrorCode::StalePlan, "unknown or expired plan");
+            };
+            if let Err(msg) = plan.is_valid_for(caller_uid, now_ms()) {
+                return AppdResponse::err_coded(IpcErrorCode::StalePlan, msg);
+            }
+            let watched = vec![user_applications_dir(), system_applications_dir()];
+            match st
+                .journal
+                .begin_idempotent(&idempotency_token, &plan, None, &watched)
+            {
+                Ok((job_id, created)) => {
+                    let _ = st.journal.save_atomic(&st.journal_path);
+                    AppdResponse::ok(serde_json::json!({
+                        "job_id": job_id,
+                        "created": created,
+                        "phase": st.journal.jobs.get(&job_id).map(|j| j.phase),
+                    }))
+                }
+                Err(e) => AppdResponse::err_coded(IpcErrorCode::Conflict, e),
+            }
+        }
+
+        AppdRequest::Watch {
+            job_id,
+            after_sequence,
+        } => match st.journal.watch(&job_id, after_sequence) {
+            Ok(events) => AppdResponse::ok(serde_json::to_value(events).unwrap_or_default()),
+            Err(e) => AppdResponse::err_coded(IpcErrorCode::NotFound, e),
+        },
+
+        AppdRequest::Cancel { job_id } => match st.journal.cancel(&job_id) {
+            Ok(staging) => {
+                if let Some(dir) = staging {
+                    let _ = fs::remove_dir_all(dir);
+                }
+                let _ = st.journal.save_atomic(&st.journal_path);
+                AppdResponse::ok(serde_json::json!({ "job_id": job_id, "cancelled": true }))
+            }
+            Err(e) => AppdResponse::err_coded(IpcErrorCode::Conflict, e),
+        },
+
+        AppdRequest::Remove {
+            id,
+            mode,
+            confirmed,
+        } => {
+            if !confirmed && matches!(mode, RemovalMode::UninstallProvider | RemovalMode::EraseAppData)
+            {
+                return AppdResponse::err_coded(
+                    IpcErrorCode::NotConfirmed,
+                    "UninstallProvider and EraseAppData require confirmed=true",
+                );
+            }
+            match mode {
+                RemovalMode::RemoveShortcut | RemovalMode::TrashBundle => AppdResponse::ok(
+                    serde_json::json!({
+                        "id": id,
+                        "mode": mode,
+                        "provider_uninstalled": false,
+                        "documents_preserved": true
+                    }),
+                ),
+                RemovalMode::UninstallProvider => {
+                    match st.registry.uninstall_with_options_and_data(&id, true, false) {
+                        Ok(()) => AppdResponse::ok(serde_json::json!({
+                            "id": id,
+                            "mode": mode,
+                            "provider_uninstalled": true,
+                            "documents_preserved": true
+                        })),
+                        Err(e) => AppdResponse::err(e.to_string()),
+                    }
+                }
+                RemovalMode::EraseAppData => match st.registry.purge_leftovers(&id) {
+                    Ok(removed) => AppdResponse::ok(serde_json::json!({
+                        "id": id,
+                        "mode": mode,
+                        "removed_paths": removed
+                    })),
+                    Err(e) => AppdResponse::err(e.to_string()),
+                },
+            }
+        }
+
+        AppdRequest::ListJobs { offset, limit } => {
+            let cap = limit.max(1).min(200);
+            let total = st.journal.jobs.len();
+            let page: Vec<_> = st.journal.jobs.values().skip(offset).take(cap).cloned().collect();
+            AppdResponse::ok(serde_json::json!({ "total": total, "jobs": page }))
+        }
+
+        AppdRequest::SessionStatus => {
+            let active: Vec<_> = st.sessions.sessions().values().cloned().collect();
+            AppdResponse::ok(serde_json::json!({
+                "profile": st.sessions.profile,
+                "pressure": st.sessions.pressure.state(),
+                "active_sessions": active,
+            }))
+        }
+
+        AppdRequest::CompatibilityProbe => AppdResponse::ok(serde_json::json!({
+            "windows": WindowsCompatCapabilities::probe(),
+            "android": probe_android_readiness(),
+            "homebrew": probe_homebrew(caller_uid),
+            "macos_local_guest": local_mac_guest_status(),
+        })),
+
+        AppdRequest::CatalogSearch {
+            query,
+            category,
+            offset,
+            limit,
+        } => {
+            let cat = category.as_deref().and_then(|c| match c {
+                "apps" => Some(CatalogCategory::Apps),
+                "games" => Some(CatalogCategory::Games),
+                "cli" => Some(CatalogCategory::Cli),
+                _ => None,
+            });
+            let (total, results) = st.catalog.search(&query, cat, offset, limit);
+            AppdResponse::ok(serde_json::json!({
+                "generation": st.catalog.generation,
+                "total": total,
+                "results": results,
+            }))
+        }
     }
 }

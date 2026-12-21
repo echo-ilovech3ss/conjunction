@@ -1,6 +1,21 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Current IPC protocol version. Legacy clients omitting `version` stay accepted.
+pub const IPC_PROTOCOL_VERSION: u32 = 2;
+
+/// Hard upper bound for any single IPC request frame (64 KiB, per S4).
+pub const MAX_IPC_FRAME_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovalMode {
+    TrashBundle,
+    RemoveShortcut,
+    UninstallProvider,
+    EraseAppData,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action")]
 pub enum AppdRequest {
@@ -19,31 +34,150 @@ pub enum AppdRequest {
     ListLeftovers,
     PurgeLeftovers { id: String },
     Ping,
+    // Protocol v2 (S4 / I03 / I04)
+    Resolve {
+        target: String,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        version: Option<u32>,
+    },
+    Apply {
+        plan_id: String,
+        idempotency_token: String,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    Watch {
+        job_id: String,
+        #[serde(default)]
+        after_sequence: u64,
+    },
+    Cancel { job_id: String },
+    Remove {
+        id: String,
+        mode: RemovalMode,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    ListJobs {
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "default_page_limit")]
+        limit: usize,
+    },
+    SessionStatus,
+    CompatibilityProbe,
+    CatalogSearch {
+        query: String,
+        #[serde(default)]
+        category: Option<String>,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "default_page_limit")]
+        limit: usize,
+    },
+}
+
+fn default_page_limit() -> usize {
+    40
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IpcErrorCode {
+    InvalidRequest,
+    FrameTooLarge,
+    UnauthorizedPeer,
+    StalePlan,
+    PathTraversal,
+    UnsupportedAbi,
+    MissingPrerequisite,
+    NotConfirmed,
+    NotFound,
+    Conflict,
+    Internal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppdResponse {
     pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
     pub data: Option<serde_json::Value>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<IpcErrorCode>,
 }
 
 impl AppdResponse {
     pub fn ok(data: serde_json::Value) -> Self {
         AppdResponse {
             success: true,
+            protocol_version: Some(IPC_PROTOCOL_VERSION),
             data: Some(data),
             error: None,
+            error_code: None,
         }
     }
 
     pub fn err<S: Into<String>>(msg: S) -> Self {
         AppdResponse {
             success: false,
+            protocol_version: Some(IPC_PROTOCOL_VERSION),
             data: None,
             error: Some(msg.into()),
+            error_code: None,
         }
     }
+
+    pub fn err_coded<S: Into<String>>(code: IpcErrorCode, msg: S) -> Self {
+        AppdResponse {
+            success: false,
+            protocol_version: Some(IPC_PROTOCOL_VERSION),
+            data: None,
+            error: Some(msg.into()),
+            error_code: Some(code),
+        }
+    }
+}
+
+/// Validates a raw IPC request line against the 64 KiB frame limit.
+pub fn validate_frame_len(raw: &[u8]) -> Result<(), IpcErrorCode> {
+    if raw.len() > MAX_IPC_FRAME_BYTES {
+        Err(IpcErrorCode::FrameTooLarge)
+    } else {
+        Ok(())
+    }
+}
+
+/// Verifies on Unix that the peer connected to our per-user socket has the same UID.
+#[cfg(target_os = "linux")]
+pub fn peer_uid_matches(stream: &std::os::unix::net::UnixStream, expected_uid: u32) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut libc::ucred as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    rc == 0 && cred.uid == expected_uid
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn peer_uid_matches(_stream: &std::os::unix::net::UnixStream, _expected_uid: u32) -> bool {
+    true
 }
 
 pub fn appd_runtime_dir() -> Result<PathBuf, String> {

@@ -1,0 +1,8 @@
+Branch: feat/stock-delusional-release
+Checks run on 2026-12-21:
+- python -B docs/stock/next.py check -> 47 tasks, 0 prior passes, clean
+- python -B docs/stock/test_next.py -> 5 passed
+- python -B -m pytest tests -q -> 52 passed in 0.76s
+- git diff --check -> clean
+- Baseline inventory captured in docs/stock/baseline.md
+Physical hardware battery lab and paired Mac remain unattached.

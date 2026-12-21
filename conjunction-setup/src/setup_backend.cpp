@@ -112,15 +112,16 @@ void SetupBackend::loadExistingState()
 {
     QSettings s(settingsIniPath(), QSettings::IniFormat);
     m_appearanceMode = s.value(QStringLiteral("Appearance/mode"), QStringLiteral("dark")).toString();
-    m_accentColor = s.value(QStringLiteral("Appearance/accent"), QStringLiteral("amber")).toString();
+    m_accentColor = s.value(QStringLiteral("Appearance/accent"), QStringLiteral("blue")).toString();
     m_dockSize = qBound(24, s.value(QStringLiteral("Dock/size"), 54).toInt(), 96);
     m_dockMagnification = s.value(QStringLiteral("Dock/magnification"), true).toBool();
     m_dockAutoHide = s.value(QStringLiteral("Dock/autoHide"), false).toBool();
     m_reduceTransparency = s.value(QStringLiteral("Accessibility/reduceTransparency"), false).toBool();
     m_notchBar = s.value(QStringLiteral("TopBar/notch"), false).toBool();
 
-    const QString wp = s.value(QStringLiteral("Desktop/wallpaper"), QStringLiteral("obsidian-dunes")).toString();
-    if (wp == QLatin1String("warm-dunes") || wp == QLatin1String("obsidian-dunes")) {
+    const QString wp = s.value(QStringLiteral("Desktop/wallpaper"), QStringLiteral("cosmic-dark")).toString();
+    if (wp == QLatin1String("cosmic-light") || wp == QLatin1String("cosmic-dark")
+        || wp == QLatin1String("warm-dunes") || wp == QLatin1String("obsidian-dunes")) {
         m_wallpaperPreset = wp;
     } else if (QFile::exists(wp)) {
         m_wallpaperPreset = QStringLiteral("custom");
@@ -392,12 +393,12 @@ bool SetupBackend::selectPresetAvatar(int presetIndex)
         const char *ring;
     };
     static const Palette presets[] = {
-        {"Obsidian Crest",  "#2A2420", "#0E0D0C", "#F0D8BE", "#C99A63"},
-        {"Champagne Sun",   "#D9B48F", "#6B4C32", "#1A1512", "#FFF1DF"},
-        {"Terracotta Dune", "#9E5338", "#351A13", "#FBE9DB", "#E89B74"},
+        {"Cosmic Nebula",   "#132B57", "#090F1E", "#E0F2FE", "#38BDF8"},
+        {"Horizon Sky",     "#5EAEEB", "#234982", "#FFFFFF", "#BAE6FD"},
+        {"Violet Orbit",    "#6D28D9", "#240C47", "#F3E8FF", "#C084FC"},
         {"Graphite Studio", "#3A3D42", "#16181B", "#F2F3F5", "#A0A6AF"},
-        {"Sage Meridian",   "#4B6455", "#1C2821", "#EDF4EE", "#8DB59A"},
-        {"Crimson Silk",    "#7A2B36", "#2A0F14", "#FCEEEF", "#D96A7A"},
+        {"Emerald Nebula",  "#0D9488", "#0F292E", "#CCFBF1", "#2DD4BF"},
+        {"Crimson Nova",    "#9D174D", "#3B071E", "#FCE7F3", "#F472B6"},
     };
     if (presetIndex < 0 || presetIndex >= 6) return false;
     const auto &p = presets[presetIndex];

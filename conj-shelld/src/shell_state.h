@@ -7,6 +7,7 @@
 #include <QTimer>
 #include <QDateTime>
 #include <QDBusVariant>
+#include <QFileSystemWatcher>
 #include <QHash>
 #include <QMap>
 #include <QRectF>
@@ -430,6 +431,10 @@ private Q_SLOTS:
     void onActiveWindowChanged(const QString &winId);
     void onMenuUpdated(uint windowId);
     void onTimeTick();
+    void onHardwareEvent();
+    void onPrepareForSleep(bool goingToSleep);
+    void onDBusNameOwnerChanged(const QString &name, const QString &oldOwner, const QString &newOwner);
+    void onMprisPropertiesChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
 
     void onNotificationUpdated(uint id, const QString &json);
     void onNotificationRemoved(uint id);
@@ -448,6 +453,10 @@ private:
     void loadQuickNote();
     void saveQuickNote();
     void probeWindowsDualBoot();
+    void subscribeHardwareEvents();
+    void watchTrashDirectory();
+    void scheduleClockTick();
+    void scheduleHardwareRefresh();
     void pollMprisMedia();
     void applyMediaState(const QString &service, const QVariantMap &properties);
     void pollBattery();
@@ -456,7 +465,10 @@ private:
     WindowManager *m_winMgr;
     MenuRegistrar *m_menuReg;
     QTimer *m_clockTimer;
-    QTimer *m_hwTimer;
+    QTimer *m_hwDebounceTimer = nullptr;
+    QFileSystemWatcher *m_trashWatcher = nullptr;
+    bool m_hwEventsSubscribed = false;
+    bool m_showClockSeconds = false;
 
     QHash<QString, std::shared_ptr<ShellGlassFrame>> m_glassFrames;
     QMap<QString, int> m_appCycleIndex;
@@ -482,7 +494,7 @@ private:
     QString m_systemTime;
     bool m_isDark = true;
     QString m_accentColor = "blue";
-    QString m_desktopWallpaper = "obsidian-dunes";
+    QString m_desktopWallpaper = "cosmic-dark";
     bool m_notchBar = false;
     bool m_windowsEfiEntryFound = false;
     bool m_windowsBootMenuEnabled = true;

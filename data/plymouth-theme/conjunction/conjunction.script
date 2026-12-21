@@ -1,17 +1,17 @@
 // Conjunction OS — Custom Plymouth Boot Animation
-// Obsidian-black startup canvas, centered Conjunction convergence mark with subtle
-// warm-champagne breathing halo, authentic thin pill progress bar with specular glint,
+// Midnight-space startup canvas, centered Conjunction cosmic logo with subtle
+// cyan-to-violet breathing halo, thin pill progress bar with icy glint,
 // and macOS-inspired LUKS disk unlock prompt.
 
-Window.SetBackgroundTopColor(0.020, 0.020, 0.027);
-Window.SetBackgroundBottomColor(0.012, 0.012, 0.016);
+Window.SetBackgroundTopColor(0.035, 0.090, 0.196);
+Window.SetBackgroundBottomColor(0.024, 0.043, 0.102);
 
 screen_w = Window.GetWidth();
 screen_h = Window.GetHeight();
 cx = screen_w / 2;
 cy = screen_h / 2;
 
-// 1. Ambient breathing warm-champagne halo behind the Conjunction mark (Conjunction quirk)
+// 1. Ambient breathing cyan-violet halo behind the Conjunction cosmic logo (Conjunction quirk)
 halo_img = Image("halo.png");
 halo_sprite = Sprite(halo_img);
 halo_sprite.SetPosition(cx - halo_img.GetWidth() / 2, cy - 42 - halo_img.GetHeight() / 2, 1);
@@ -69,7 +69,7 @@ fun refresh_callback() {
     logo_sprite.SetOpacity(eased_intro);
     wordmark_sprite.SetOpacity(eased_intro * 0.85);
 
-    // Subtle breathing warm-champagne ambient halo behind logo
+    // Subtle breathing cyan-violet ambient halo behind logo
     pulse = 0.48 + 0.30 * Math.Sin(tick * 0.055);
     halo_sprite.SetOpacity(eased_intro * pulse);
 
@@ -139,7 +139,7 @@ fun display_password_callback(prompt, bullets) {
     mode_password = 1;
     lock_box_sprite.SetOpacity(1.0);
 
-    prompt_img = Image.Text(prompt, 0.85, 0.84, 0.82, 0.9, "Inter 12");
+    prompt_img = Image.Text(prompt, 0.88, 0.94, 1.0, 0.92, "Inter 12");
     prompt_sprite.SetImage(prompt_img);
     prompt_sprite.SetPosition(cx - prompt_img.GetWidth() / 2, cy + 44, 13);
     prompt_sprite.SetOpacity(1.0);
@@ -170,7 +170,7 @@ fun message_callback(text) {
     if (text == "") {
         msg_sprite.SetOpacity(0.0);
     } else {
-        m_img = Image.Text(text, 0.62, 0.60, 0.58, 0.9, "Inter 11");
+        m_img = Image.Text(text, 0.58, 0.72, 0.88, 0.9, "Inter 11");
         msg_sprite.SetImage(m_img);
         msg_sprite.SetPosition(cx - m_img.GetWidth() / 2, cy + 118, 10);
         msg_sprite.SetOpacity(0.85);
