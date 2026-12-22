@@ -21,11 +21,15 @@ printf 'IMAGE_STANDARD=%s\nIMAGE_NVIDIA=%s\n' "$IMAGE_STANDARD" "$IMAGE_NVIDIA" 
 # Used only if hardware detection cannot run.
 echo "ostreecontainer --url=$IMAGE_STANDARD --transport=registry --no-signature-verification" > "$work/src/conjunction-source.ks"
 
-base=https://dl.fedoraproject.org/pub/fedora/linux
+# Nearby mirrors are far faster than dl.fedoraproject.org. The HTTPS metalink pins the repository
+# checksums and gpgcheck verifies packages, so an untrusted mirror can't slip anything in.
+for repo in "fedora-$rel" "updates-released-f$rel"; do
+    printf '[%s]\nname=%s\nmetalink=https://mirrors.fedoraproject.org/metalink?repo=%s&arch=%s\nenabled=1\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-%s-%s\n\n' \
+        "$repo" "$repo" "$repo" "$arch" "$rel" "$arch" > "$work/$repo.repo"
+done
 lorax --product "Conjunction OS" --version "$rel" --release "$rel" --volid CONJUNCTION --isfinal \
     --bugurl https://github.com/echo-ilovech3ss/conjunction/issues \
-    --source "$base/releases/$rel/Everything/$arch/os/" \
-    --source "$base/updates/$rel/Everything/$arch/" \
+    --repo "$work/fedora-$rel.repo" --repo "$work/updates-released-f$rel.repo" \
     --installpkgs anaconda-webui --installpkgs firefox \
     --add-template "$work/src/conjunction.tmpl" --add-template-var "src=$work/src" \
     --logfile "$out/lorax.log" --workdir "$work/lorax" "$work/tree"

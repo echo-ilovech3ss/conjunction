@@ -26,3 +26,6 @@ qmldir text eol=lf
 *.tmpl text eol=lf
 *.yml text eol=lf
 *.cmd text eol=crlf
+Containerfile text eol=lf
+Containerfile.* text eol=lf
+scripts/system/* text eol=lf

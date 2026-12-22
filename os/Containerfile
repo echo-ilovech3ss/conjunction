@@ -399,7 +399,12 @@ RUN set -euo pipefail; \
     if [ -d /var/lib/sddm ] && ! grep -rq '/var/lib/sddm' /usr/lib/tmpfiles.d/ 2>/dev/null; then \
       printf 'd /var/lib/sddm 0750 sddm sddm -\n' > /usr/lib/tmpfiles.d/conjunction-sddm.conf; \
     fi; \
+    if [ -d /var/lib/lockdown ] && ! grep -rq '/var/lib/lockdown' /usr/lib/tmpfiles.d/ 2>/dev/null; then \
+      printf 'd /var/lib/lockdown 0700 usbmuxd usbmuxd -\n' > /usr/lib/tmpfiles.d/conjunction-usbmuxd.conf; \
+    fi; \
     # Clean caches/logs/tmp/run (including hidden dirs like /tmp/.cache/mesa_shader_cache and /run/*) before bootc lint
-    find /tmp /var/tmp /run -mindepth 1 -delete; \
+    find /tmp /var/tmp -mindepth 1 -delete; \
+    # The build tool keeps a few files mounted in /run; those can't be deleted and lint ignores them.
+    find /run -mindepth 1 -delete 2>/dev/null || true; \
     rm -rf /var/cache/libdnf5 /var/cache/dnf /var/cache/ldconfig /var/lib/dnf /var/log/*; \
     bootc container lint --fatal-warnings
