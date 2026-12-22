@@ -208,6 +208,24 @@ def tour(t):
     time.sleep(4)
     t.check(".app is gone after deleting it", t.ssh(listed).returncode != 0)
 
+    # A real app downloaded from its website as an AppImage
+    r = t.ssh("cd ~/Downloads && url=$(curl -fsSL --retry 3 "
+              "https://api.github.com/repos/obsidianmd/obsidian-releases/releases/latest | "
+              "grep -oE 'https://[^\"]+/Obsidian-[0-9.]+\\.AppImage' | head -1) && "
+              "curl -fsSL --retry 3 -o Obsidian.AppImage \"$url\" && xdg-mime query default "
+              "$(xdg-mime query filetype Obsidian.AppImage)", 180)
+    t.check("double-click opens AppImages", "conjunction-open" in r.stdout, r.stdout + r.stderr)
+    t.launch("/usr/bin/conj-open /var/home/tester/Downloads/Obsidian.AppImage")
+    t.shot("appimage-question", 4)
+    t.keys("ret")
+    t.check("AppImage lands in Applications",
+            t.wait_running("Obsidian.app/Contents", 60) and t.ssh("ls -d ~/Applications/Obsidian.app").returncode == 0)
+    t.shot("appimage-open", 15)
+    t.stop("Obsidian.app/Contents")
+    t.launch("/usr/bin/conjunction-files /var/home/tester/Applications")
+    t.shot("applications-folder", 6)
+    t.stop("^/usr/bin/conjunction-files")
+
     # Windows programs, opened the way Files opens them
     r = t.ssh(f"mkdir -p ~/Downloads/npp && cd ~/Downloads/npp && curl -fsSL --retry 3 -o n.zip '{NPP}' && "
               "python3 -m zipfile -e n.zip . && ls notepad++.exe", 120)

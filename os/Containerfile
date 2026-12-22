@@ -258,7 +258,7 @@ RUN set -euo pipefail; \
       squashfuse \
       erofs-utils \
       erofs-fuse \
-      fuse3 \
+      fuse3 fuse-libs \
       desktop-file-utils \
       shared-mime-info \
       openssl \

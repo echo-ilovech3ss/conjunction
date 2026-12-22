@@ -5,6 +5,6 @@ Name=App Launcher
 Comment=Open Conjunction apps and packages
 Exec=conj-open %f
 Icon=application-x-executable
-MimeType=application/x-conjunction-app;
+MimeType=application/x-conjunction-app;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.android.package-archive;application/vnd.debian.binary-package;application/x-deb;application/x-debian-package;application/x-rpm;application/x-redhat-package-manager;application/x-apple-diskimage;
 NoDisplay=true
 Terminal=false

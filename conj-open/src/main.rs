@@ -1,3 +1,5 @@
+mod appimage;
+
 use clap::Parser;
 use conjunction_core::android::{inspect_apk_file, probe_android_readiness};
 use conjunction_core::cdmg::{detect_cdmg_filesystem, eject_cdmg, mount_cdmg, MountBackend};
@@ -199,6 +201,47 @@ fn confirm_quarantine_open(path: &Path, origin: Option<&str>) -> bool {
     }
 
     false
+}
+
+/// Double-clicked AppImage: ask, put it in Applications as a normal app, then open it.
+fn open_appimage(path: &Path, args: &[String], allow_quarantined: bool, wait: bool) -> ExitCode {
+    let name = filename_of(path);
+    match appimage::elf_arch(path) {
+        Some(arch) if arch == conjunction_core::bundle::host_arch() => {}
+        Some(_) => {
+            report_error(
+                "App Isn't Compatible",
+                &format!("'{name}' was built for a different type of processor and can't run on this computer.\n\nLook for another download, or search for the app in Software."),
+            );
+            return ExitCode::FAILURE;
+        }
+        None => {
+            report_error("Can't Open This App", &format!("'{name}' looks damaged or incomplete. Try downloading it again."));
+            return ExitCode::FAILURE;
+        }
+    }
+    let allowed = allow_quarantined || std::env::var("CONJUNCTION_QUARANTINE_ALLOW").as_deref() == Ok("1");
+    if !allowed {
+        let question = format!(
+            "Add '{name}' to your Applications and open it?\n\nOnly do this if you trust where it came from. To remove it later, delete it from Applications."
+        );
+        let yes = has_graphical_session()
+            && Command::new("kdialog")
+                .args(["--yesno", &question, "--yes-label", "Add to Applications", "--no-label", "Cancel", "--title", "Add App"])
+                .status()
+                .is_ok_and(|s| s.success());
+        if !yes {
+            eprintln!("error: '{name}' was not added");
+            return ExitCode::FAILURE;
+        }
+    }
+    match appimage::add_to_applications(path, &conjunction_core::get_user_home().join("Applications")) {
+        Ok(app) => open_bundle(&app, args, true, wait),
+        Err(e) => {
+            report_error("Couldn't Add This App", &format!("'{name}' wasn't added to Applications.\n\n{e}"));
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn open_bundle(bundle_path: &Path, args: &[String], allow_quarantined: bool, wait: bool) -> ExitCode {
@@ -668,6 +711,10 @@ fn main() -> ExitCode {
             );
             return ExitCode::FAILURE;
         }
+    }
+
+    if appimage::is_appimage(target_path) {
+        return open_appimage(target_path, &cli.args, cli.allow_quarantined, cli.wait);
     }
 
     // Android APK safe inspection + readiness gate
