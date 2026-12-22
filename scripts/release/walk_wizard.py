@@ -82,6 +82,8 @@ class Screen:
         if at:
             print(f"main button at {at}", flush=True)
             vm.click(self.sock, *at, W, H)
+            time.sleep(0.5)
+            vm.move(self.sock, 4, H - 4, W, H)  # a button under the pointer changes colour
         return bool(at)
 
     def click(self, phrase, right_of=0):

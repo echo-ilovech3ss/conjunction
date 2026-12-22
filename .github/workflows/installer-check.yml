@@ -62,8 +62,8 @@ jobs:
           sudo chmod 666 /dev/kvm
       - name: Install and boot
         env:
-          EXTRA_POST: systemctl mask plasma-setup.service # images before v45.1-beta.5 lack this
-        run: bash scripts/release/test-install.sh out/Conjunction-Installer.iso vm ghcr.io/echo-ilovech3ss/conjunction:v45.1-beta.3
+          EXTRA_POST: ""
+        run: bash scripts/release/test-install.sh out/Conjunction-Installer.iso vm "ghcr.io/echo-ilovech3ss/conjunction:$RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
