@@ -5,7 +5,9 @@ runcmd install -Dm0644 ${src}/50-conjunction.conf ${root}/etc/anaconda/conf.d/50
 runcmd install -Dm0644 ${src}/interactive-defaults.ks ${root}/usr/share/anaconda/interactive-defaults.ks
 runcmd install -Dm0644 ${src}/conjunction-source.ks ${root}/usr/share/anaconda/conjunction-source.ks
 runcmd install -Dm0644 ${src}/conjunction.env ${root}/usr/share/anaconda/conjunction.env
-runcmd install -Dm0644 ${src}/zz-conjunction-sync.ks ${root}/usr/share/anaconda/post-scripts/zz-conjunction-sync.ks
+runcmd install -Dm0644 ${src}/conjunction-flush.service ${root}/usr/lib/systemd/system/conjunction-flush.service
+runcmd install -d ${root}/etc/systemd/system/anaconda.target.wants
+runcmd ln -sf /usr/lib/systemd/system/conjunction-flush.service ${root}/etc/systemd/system/anaconda.target.wants/conjunction-flush.service
 runcmd install -Dm0755 ${src}/detect-source.sh ${root}/usr/share/anaconda/conjunction-detect-source.sh
 ## The Web UI shows NAME and PRETTY_NAME. ID stays "fedora": Anaconda's profile and the
 ## signed EFI loader paths depend on it.

@@ -47,8 +47,9 @@ body.anaconda,
 }
 
 /* Title bar: the first section of the page. The Web UI gives it no name of its own. */
+.anaconda .pf-v6-c-page__main-group { background: transparent !important; }
 .anaconda .pf-v6-c-page__main-group > .pf-v6-c-page__main-section:first-child {
-    background: transparent !important;
+    background: var(--cj-ink) !important;
     color: #f4efe7;
     padding: 18px 40px 14px;
     border: 0 !important;

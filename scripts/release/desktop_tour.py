@@ -222,7 +222,8 @@ def tour(t):
     t.check("AppImage lands in Applications",
             t.wait_running("Obsidian.app/Contents", 60) and t.ssh("ls -d ~/Applications/Obsidian.app").returncode == 0)
     t.shot("appimage-open", 15)
-    t.stop("Obsidian.app/Contents")
+    # Only the app itself. Its files live in a mount that a helper provides, so killing that first makes it crash.
+    t.ssh("pkill -o -x obsidian; for i in $(seq 20); do pgrep -x obsidian >/dev/null || break; sleep 0.5; done")
     t.launch("/usr/bin/conjunction-files /var/home/tester/Applications")
     t.shot("applications-folder", 6)
     t.stop("^/usr/bin/conjunction-files")
