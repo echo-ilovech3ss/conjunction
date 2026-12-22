@@ -1,5 +1,5 @@
 # Quick check of installer changes: builds the small installer, takes screenshots of the
-# wizard, then installs and boots the current published OS image in a VM.
+# wizard, then installs and boots a prebuilt OS image in a VM.
 name: Installer check
 
 on:
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: Conjunction-Installer, path: out/Conjunction-Installer.iso, compression-level: 0, retention-days: 3 }
       - name: Install and boot
-        run: bash scripts/release/test-install.sh out/Conjunction-Installer.iso vm ghcr.io/echo-ilovech3ss/conjunction:latest
+        run: bash scripts/release/test-install.sh out/Conjunction-Installer.iso vm ghcr.io/echo-ilovech3ss/conjunction:v45.1-beta.3
       - uses: actions/upload-artifact@v4
         if: always()
         with:

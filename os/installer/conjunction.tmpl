@@ -1,11 +1,11 @@
 ## Lorax template: Conjunction branding and presets for the installer runtime.
 <%page args="root, src"/>
-install ${src}/50-conjunction.conf etc/anaconda/conf.d/50-conjunction.conf
-install ${src}/interactive-defaults.ks usr/share/anaconda/interactive-defaults.ks
-install ${src}/conjunction-source.ks usr/share/anaconda/conjunction-source.ks
-install ${src}/conjunction.env usr/share/anaconda/conjunction.env
-install ${src}/detect-source.sh usr/share/anaconda/conjunction-detect-source.sh
-runcmd chmod 0755 ${root}/usr/share/anaconda/conjunction-detect-source.sh
+## "install" only reads files from inside the runtime, hence runcmd.
+runcmd install -Dm0644 ${src}/50-conjunction.conf ${root}/etc/anaconda/conf.d/50-conjunction.conf
+runcmd install -Dm0644 ${src}/interactive-defaults.ks ${root}/usr/share/anaconda/interactive-defaults.ks
+runcmd install -Dm0644 ${src}/conjunction-source.ks ${root}/usr/share/anaconda/conjunction-source.ks
+runcmd install -Dm0644 ${src}/conjunction.env ${root}/usr/share/anaconda/conjunction.env
+runcmd install -Dm0755 ${src}/detect-source.sh ${root}/usr/share/anaconda/conjunction-detect-source.sh
 ## The Web UI shows NAME and PRETTY_NAME. ID stays "fedora": Anaconda's profile and the
 ## signed EFI loader paths depend on it.
 runcmd bash ${src}/brand-runtime.sh ${root}
