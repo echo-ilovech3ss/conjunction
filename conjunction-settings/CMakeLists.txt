@@ -21,6 +21,7 @@ set(SOURCES
     src/display_backend.cpp
     src/audio_backend.cpp
     src/windows_backend.cpp
+    src/updates_backend.cpp
 )
 
 set(HEADERS
@@ -31,6 +32,7 @@ set(HEADERS
     src/display_backend.h
     src/audio_backend.h
     src/windows_backend.h
+    src/updates_backend.h
 )
 
 add_executable(conjunction-settings

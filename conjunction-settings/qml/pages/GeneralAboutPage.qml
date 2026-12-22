@@ -67,7 +67,7 @@ ScrollView {
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: "Kernel: " + SystemInfo.osKernel
+                        text: "System version: " + SystemInfo.osKernel
                         font: Typography.body
                         color: Theme.textSecondary
                         elide: Text.ElideRight
@@ -76,7 +76,7 @@ ScrollView {
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: "Session: " + SystemInfo.desktopSession
+                        text: "Desktop: " + SystemInfo.desktopSession
                         font: Typography.caption
                         color: Theme.textSecondary
                         elide: Text.ElideRight

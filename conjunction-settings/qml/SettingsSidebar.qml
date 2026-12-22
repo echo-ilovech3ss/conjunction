@@ -152,8 +152,12 @@ Item {
 
                 TapHandler {
                     onTapped: {
-                        SettingsManager.searchQuery = "";
-                        SettingsManager.setActivePage(modelData.id);
+                        if (modelData.kcm && modelData.kcm !== "") {
+                            SettingsManager.openSystemModule(modelData.kcm, modelData.title);
+                        } else {
+                            SettingsManager.searchQuery = "";
+                            SettingsManager.setActivePage(modelData.id);
+                        }
                     }
                 }
             }

@@ -7,6 +7,7 @@ use conjunction_core::launcher::{
     execute_plan_captured, wine_state_root, windows_file_kind, LaunchPlan, WindowsFileKind,
 };
 use conjunction_core::macos::{classify_app_path, ImageOrBundleKind};
+use conjunction_core::package::is_valid_flatpak_id;
 use conjunction_core::security::{clear_quarantine, get_quarantine};
 use conjunction_core::windows::{
     diagnose_wine_stderr, ensure_prefix_provisioned, install_windows_runtime, sync_wine_theme,
@@ -62,6 +63,101 @@ struct Cli {
     args: Vec<String>,
 }
 
+fn has_graphical_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some()
+}
+
+/// Shows a plain-English error on stderr and, when opened from Files/desktop (no terminal),
+/// in a visible dialog so a double-click never fails silently.
+fn report_error(title: &str, msg: &str) {
+    eprintln!("error: {}", msg);
+    if !std::io::stderr().is_terminal() && has_graphical_session() && is_executable_available("kdialog") {
+        let _ = Command::new("kdialog").args(["--error", msg, "--title", title]).status();
+    }
+}
+
+/// Shows a friendly informational dialog when opened from Files/desktop.
+fn report_info(title: &str, msg: &str) {
+    println!("{}", msg);
+    if !std::io::stdout().is_terminal() && has_graphical_session() && is_executable_available("kdialog") {
+        let _ = Command::new("kdialog").args(["--msgbox", msg, "--title", title]).status();
+    }
+}
+
+fn filename_of(path: &Path) -> &str {
+    path.file_name().and_then(|s| s.to_str()).unwrap_or("This file")
+}
+
+/// Suggests a one-click Store version when someone double-clicks a well-known Windows installer.
+fn store_alternative_hint(path: &Path) -> Option<(&'static str, &'static str)> {
+    let name = filename_of(path).to_ascii_lowercase();
+    let table: &[(&[&str], &str, &str)] = &[
+        (&["chrome"], "Google Chrome", "com.google.Chrome"),
+        (&["firefox"], "Firefox", "org.mozilla.firefox"),
+        (&["brave"], "Brave", "com.brave.Browser"),
+        (&["edge"], "Microsoft Edge", "com.microsoft.Edge"),
+        (&["opera"], "Opera", "com.opera.Opera"),
+        (&["discord"], "Discord", "com.discordapp.Discord"),
+        (&["zoom"], "Zoom", "us.zoom.Zoom"),
+        (&["whatsapp"], "ZapZap (WhatsApp)", "com.rtosta.zapzap"),
+        (&["telegram"], "Telegram", "org.telegram.desktop"),
+        (&["signal"], "Signal", "org.signal.Signal"),
+        (&["thunderbird"], "Thunderbird", "org.mozilla.Thunderbird"),
+        (&["slack"], "Slack", "com.slack.Slack"),
+        (&["teams"], "Portal for Teams", "com.github.IsmaelMartinez.teams_for_linux"),
+        (&["spotify"], "Spotify", "com.spotify.Client"),
+        (&["vlc"], "VLC", "org.videolan.VLC"),
+        (&["obs"], "OBS Studio", "com.obsproject.Studio"),
+        (&["audacity"], "Audacity", "org.audacityteam.Audacity"),
+        (&["libreoffice"], "LibreOffice", "org.libreoffice.LibreOffice"),
+        (&["onlyoffice"], "ONLYOFFICE", "org.onlyoffice.desktopeditors"),
+        (&["obsidian"], "Obsidian", "md.obsidian.Obsidian"),
+        (&["todoist"], "Todoist", "com.todoist.Todoist"),
+        (&["anki"], "Anki", "net.ankiweb.Anki"),
+        (&["geogebra"], "GeoGebra", "org.geogebra.GeoGebra"),
+        (&["steam"], "Steam", "com.valvesoftware.Steam"),
+        (&["epic", "heroic"], "Heroic", "com.heroicgameslauncher.hgl"),
+        (&["minecraft"], "Minecraft", "com.mojang.Minecraft"),
+        (&["roblox"], "Sober (Roblox)", "org.vinegarhq.Sober"),
+        (&["gimp"], "GIMP", "org.gimp.GIMP"),
+        (&["krita"], "Krita", "org.kde.krita"),
+        (&["kdenlive"], "Kdenlive", "org.kde.kdenlive"),
+        (&["shotcut"], "Shotcut", "org.shotcut.Shotcut"),
+        (&["inkscape"], "Inkscape", "org.inkscape.Inkscape"),
+        (&["blender"], "Blender", "org.blender.Blender"),
+        (&["bitwarden"], "Bitwarden", "com.bitwarden.desktop"),
+        (&["dropbox"], "Dropbox", "com.dropbox.Client"),
+        (&["localsend"], "LocalSend", "org.localsend.localsend_app"),
+    ];
+    for (needles, app_name, id) in table {
+        if needles.iter().any(|n| name.contains(n)) {
+            return Some((app_name, id));
+        }
+    }
+    None
+}
+
+fn flatpak_scope_on_disk(id: &str) -> Option<&'static str> {
+    if !is_valid_flatpak_id(id) {
+        return None;
+    }
+    let user_dir = std::env::var_os("FLATPAK_USER_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_DATA_HOME")
+                .filter(|d| !d.is_empty())
+                .map(|d| PathBuf::from(d).join("flatpak"))
+        })
+        .unwrap_or_else(|| conjunction_core::get_user_home().join(".local/share/flatpak"));
+    if user_dir.join("app").join(id).join("current").exists() {
+        Some("--user")
+    } else if Path::new("/var/lib/flatpak/app").join(id).join("current").exists() {
+        Some("--system")
+    } else {
+        None
+    }
+}
+
 fn confirm_quarantine_open(path: &Path, origin: Option<&str>) -> bool {
     if std::env::var("CONJUNCTION_QUARANTINE_ALLOW").as_deref() == Ok("1") {
         let _ = clear_quarantine(path);
@@ -69,17 +165,17 @@ fn confirm_quarantine_open(path: &Path, origin: Option<&str>) -> bool {
     }
 
     let origin_note = origin
-        .map(|u| format!("\n\nSource: {}", u))
+        .map(|u| format!("\n\nDownloaded from: {}", u))
         .unwrap_or_default();
     let msg = format!(
-        "'{}' is an application downloaded from the internet. Are you sure you want to open it?{}",
-        path.file_name().and_then(|s| s.to_str()).unwrap_or("Bundle"),
+        "'{}' was downloaded from the internet. Only open it if you trust where it came from.{}",
+        filename_of(path),
         origin_note
     );
 
-    if is_executable_available("kdialog") && std::env::var("DISPLAY").or_else(|_| std::env::var("WAYLAND_DISPLAY")).is_ok() {
+    if is_executable_available("kdialog") && has_graphical_session() {
         if let Ok(status) = Command::new("kdialog")
-            .args(["--warningyesno", &msg, "--title", "Conjunction Security"])
+            .args(["--warningyesno", &msg, "--title", "Open Downloaded App?"])
             .status()
         {
             if status.success() {
@@ -109,7 +205,14 @@ fn open_bundle(bundle_path: &Path, args: &[String], allow_quarantined: bool, wai
     let bundle = match Bundle::open(bundle_path) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("error: {}", e);
+            report_error(
+                "Can't Open This App",
+                &format!(
+                    "'{}' couldn't be opened because it looks damaged or incomplete.\n\nTry downloading it again, or look for it in Software.\n\nDetails: {}",
+                    filename_of(bundle_path),
+                    e
+                ),
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -126,6 +229,15 @@ fn open_bundle(bundle_path: &Path, args: &[String], allow_quarantined: bool, wai
                         bundle.path().display(),
                         q.origin_url.as_deref().unwrap_or("unknown")
                     );
+                    if !std::io::stderr().is_terminal() && has_graphical_session() {
+                        report_info(
+                            "App Not Opened",
+                            &format!(
+                                "'{}' wasn't opened because you cancelled or it hasn't been approved yet. Double-click it again when you're ready to allow it.",
+                                filename_of(bundle.path())
+                            ),
+                        );
+                    }
                     return ExitCode::FAILURE;
                 }
             }
@@ -135,25 +247,19 @@ fn open_bundle(bundle_path: &Path, args: &[String], allow_quarantined: bool, wai
     let plan = match build_bundle_launch_plan(&bundle, args, effective_allow) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("error: {}", e);
+            report_error(
+                "Can't Open This App",
+                &format!(
+                    "'{}' can't run on this computer.\n\nTry looking for a version in Software instead.\n\nDetails: {}",
+                    filename_of(bundle.path()),
+                    e
+                ),
+            );
             return ExitCode::FAILURE;
         }
     };
 
     run_plan(&plan, wait)
-}
-
-fn has_graphical_session() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some()
-}
-
-/// Reports an error on stderr and, when opened from the desktop (no terminal), in a dialog,
-/// so a double-click never fails silently.
-fn report_error(title: &str, msg: &str) {
-    eprintln!("error: {}", msg);
-    if !std::io::stderr().is_terminal() && has_graphical_session() && is_executable_available("kdialog") {
-        let _ = Command::new("kdialog").args(["--error", msg, "--title", title]).status();
-    }
 }
 
 /// Opens a bare Windows `.exe`/`.msi`/`.lnk`/`.bat`/`.reg` (double-clicked in Files) with Wine.
@@ -166,14 +272,19 @@ fn open_windows_file(path: &Path, kind: WindowsFileKind, args: &[String], allow_
             }
         }
     }
+    let name = filename_of(path);
+    let alt_tip = store_alternative_hint(path)
+        .map(|(app, _)| format!("\n\nTip: {} is available in Software — that version installs in one click and works better here.", app))
+        .unwrap_or_default();
+
     if kind == WindowsFileKind::Reg && !allow_quarantined {
         let prompt = format!(
-            "Import Windows Registry file '{}' into your default Wine prefix?",
-            path.file_name().and_then(|s| s.to_str()).unwrap_or("registry.reg")
+            "Import Windows settings file '{}' into your Windows apps folder?\n\nOnly do this if you trust where this file came from.",
+            name
         );
         let confirmed = if is_executable_available("kdialog") && has_graphical_session() {
             Command::new("kdialog")
-                .args(["--warningyesno", &prompt, "--title", "Windows Registry Import"])
+                .args(["--warningyesno", &prompt, "--title", "Windows Settings File"])
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false)
@@ -190,6 +301,17 @@ fn open_windows_file(path: &Path, kind: WindowsFileKind, args: &[String], allow_
             return ExitCode::FAILURE;
         }
     }
+
+    // Friendly check before exec when Wine isn't installed
+    if !is_executable_available("wine") && !is_executable_available("wine64") {
+        let msg = format!(
+            "'{}' is a Windows program, and Windows app support isn't ready on this computer yet.\n\nOpen Settings → Windows Apps to check its status, or search for a similar app in Software.{}",
+            name, alt_tip
+        );
+        report_error("Can't Open Windows App", &msg);
+        return ExitCode::FAILURE;
+    }
+
     match build_windows_file_launch_plan(path, kind, args, &wine_state_root()) {
         Ok(plan) => {
             if wait {
@@ -200,24 +322,71 @@ fn open_windows_file(path: &Path, kind: WindowsFileKind, args: &[String], allow_
                         if res.exit_code != 0 {
                             if let Some(diag) = diagnose_wine_stderr(&res.stderr) {
                                 eprintln!("hint [{}]: {}", diag.missing_component, diag.user_message);
-                                report_error("Missing Windows Runtime", &diag.user_message);
+                                report_error(
+                                    "Windows App Needs an Extra Component",
+                                    &format!(
+                                        "'{}' stopped because it needs something extra.\n\n{}\n\nYou can install common add-ons from Settings → Windows Apps.{}",
+                                        name, diag.user_message, alt_tip
+                                    ),
+                                );
+                            } else {
+                                report_error(
+                                    "Windows App Stopped",
+                                    &format!(
+                                        "'{}' closed before it finished.\n\nNot all Windows programs work on this computer yet. Check Settings → Windows Apps, or try a version from Software.{}",
+                                        name, alt_tip
+                                    ),
+                                );
                             }
                             return ExitCode::from(res.exit_code as u8);
                         }
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
-                        report_error("Can't Open Windows Program", &e.to_string());
+                        report_error(
+                            "Can't Open Windows App",
+                            &format!(
+                                "'{}' couldn't be started.\n\nOpen Settings → Windows Apps to repair Windows app support.{}\n\nDetails: {}",
+                                name, alt_tip, e
+                            ),
+                        );
                         ExitCode::FAILURE
                     }
                 }
             } else {
+                // If this looks like a well-known app available in Software, offer a heads-up first
+                if !std::io::stdout().is_terminal() && has_graphical_session() {
+                    if let Some((app, id)) = store_alternative_hint(path) {
+                        if is_executable_available("kdialog") && is_executable_available("conjunction-software") {
+                            let prompt = format!(
+                                "'{}' is a Windows installer.\n\n{} is available directly in Software — that version is faster and works better here.\n\nOpen Software instead?",
+                                name, app
+                            );
+                            let chose_store = Command::new("kdialog")
+                                .args(["--yesno", &prompt, "--yes-label", "Open Software", "--no-label", "Run Windows File", "--title", "App Available in Software"])
+                                .status()
+                                .map(|s| s.success())
+                                .unwrap_or(false);
+                            if chose_store {
+                                let _ = Command::new("conjunction-software")
+                                    .args(["--app", id])
+                                    .spawn();
+                                return ExitCode::SUCCESS;
+                            }
+                        }
+                    }
+                }
                 run_plan(&plan, false)
             }
         }
         Err(e) => {
-            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("This program");
-            report_error("Can't Open Windows Program", &format!("{} can't be opened: {}", name, e));
+            report_error(
+                "Can't Open Windows App",
+                &format!(
+                    "'{}' can't be opened on this computer.{}\n\nDetails: {}",
+                    name, alt_tip, e
+                ),
+            );
             ExitCode::FAILURE
         }
     }
@@ -225,7 +394,7 @@ fn open_windows_file(path: &Path, kind: WindowsFileKind, args: &[String], allow_
 
 fn run_plan(plan: &LaunchPlan, wait: bool) -> ExitCode {
     if wait {
-        match execute_plan_captured(&plan) {
+        match execute_plan_captured(plan) {
             Ok(res) => {
                 print!("{}", res.stdout);
                 eprint!("{}", res.stderr);
@@ -236,27 +405,27 @@ fn run_plan(plan: &LaunchPlan, wait: bool) -> ExitCode {
                 }
             }
             Err(e) => {
-                eprintln!("error: {}", e);
+                report_error("Can't Open This App", &format!("Couldn't start this app.\n\nDetails: {}", e));
                 ExitCode::FAILURE
             }
         }
     } else {
         #[cfg(unix)]
         {
-            match exec_plan_replace(&plan) {
+            match exec_plan_replace(plan) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("error: {}", e);
+                    report_error("Can't Open This App", &format!("Couldn't start this app.\n\nDetails: {}", e));
                     ExitCode::FAILURE
                 }
             }
         }
         #[cfg(not(unix))]
         {
-            match execute_plan_captured(&plan) {
+            match execute_plan_captured(plan) {
                 Ok(res) => ExitCode::from(res.exit_code as u8),
                 Err(e) => {
-                    eprintln!("error: {}", e);
+                    report_error("Can't Open This App", &format!("Couldn't start this app.\n\nDetails: {}", e));
                     ExitCode::FAILURE
                 }
             }
@@ -277,25 +446,37 @@ fn open_cdmg(cdmg_path: &Path, allow_quarantined: bool, no_open: bool) -> ExitCo
     let rec = match mount_cdmg(cdmg_path, MountBackend::Auto) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("error: {}", e);
+            report_error(
+                "Can't Open Disk Image",
+                &format!(
+                    "'{}' couldn't be opened. The file may be damaged or incomplete — try downloading it again.\n\nDetails: {}",
+                    filename_of(cdmg_path),
+                    e
+                ),
+            );
             return ExitCode::FAILURE;
         }
     };
 
     println!("Mounted '{}' at {}", rec.volume_name, rec.mount_point.display());
-    if !no_open {
-        open_directory_in_file_manager(&rec.mount_point);
+    if !no_open && !open_directory_in_file_manager(&rec.mount_point) {
+        report_info(
+            "Disk Image Opened",
+            &format!("'{}' is ready at:\n{}", rec.volume_name, rec.mount_point.display()),
+        );
     }
     ExitCode::SUCCESS
 }
 
-fn open_directory_in_file_manager(dir: &Path) {
+fn open_directory_in_file_manager(dir: &Path) -> bool {
     for fm in ["conjunction-files", "dolphin", "xdg-open"] {
         if is_executable_available(fm) {
-            let _ = Command::new(fm).arg(dir).spawn();
-            return;
+            if Command::new(fm).arg(dir).spawn().is_ok() {
+                return true;
+            }
         }
     }
+    false
 }
 
 fn is_cdmg_target(path: &Path) -> bool {
@@ -345,7 +526,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             Err(e) => {
-                report_error("Windows Prefix Provisioning Failed", &e);
+                report_error("Couldn't Set Up Windows Apps", &format!("Windows app setup didn't finish.\n\n{}", e));
                 return ExitCode::FAILURE;
             }
         }
@@ -355,11 +536,11 @@ fn main() -> ExitCode {
         let default_prefix = wine_state_root().join("default");
         match install_windows_runtime(&default_prefix, runtime_id) {
             Ok(()) => {
-                println!("Installed Windows runtime '{}'", runtime_id);
+                report_info("Component Ready", &format!("'{}' is now installed for your Windows apps.", runtime_id));
                 return ExitCode::SUCCESS;
             }
             Err(e) => {
-                report_error("Windows Runtime Installation Failed", &e);
+                report_error("Couldn't Install Component", &format!("'{}' couldn't be installed right now.\n\n{}", runtime_id, e));
                 return ExitCode::FAILURE;
             }
         }
@@ -370,7 +551,7 @@ fn main() -> ExitCode {
         let desktop_id = &pair[1];
         let home = conjunction_core::get_user_home();
         if let Err(err) = conjunction_core::mime::set_default_handler(mime, desktop_id, &home) {
-            eprintln!("error: {}", err);
+            report_error("Couldn't Change Default App", &format!("That change wasn't saved.\n\n{}", err));
             return ExitCode::FAILURE;
         }
         if mime == "x-scheme-handler/http" {
@@ -389,7 +570,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("error: {}", e);
+                report_error("Couldn't Eject", &format!("Make sure no files from this disk image are still open, then try again.\n\n{}", e));
                 ExitCode::FAILURE
             }
         };
@@ -413,19 +594,25 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // S3 / S9 safety gate: never feed an Apple .app or Apple UDIF .dmg into Linux handlers
+    // Never feed Apple .app or Apple UDIF .dmg into Linux handlers
     match classify_app_path(target_path) {
         ImageOrBundleKind::AppleMacApp => {
             report_error(
-                "macOS Application",
-                "This is an Apple macOS .app bundle (Contents/Info.plist). Pair an eligible Mac in Settings to open it remotely or inside a Mac-hosted VM. Local Apple Silicon emulation on generic Linux is research-only.",
+                "This App Is for Mac",
+                &format!(
+                    "'{}' is made for Apple macOS, so it can't open directly on this computer.\n\nSearch for this app in Software to see if a version for this computer is available.",
+                    filename_of(target_path)
+                ),
             );
             return ExitCode::FAILURE;
         }
         ImageOrBundleKind::AppleUdifDmg => {
             report_error(
-                "Apple Disk Image (.dmg)",
-                "This is an Apple UDIF disk image (.dmg), not a Conjunction .cdmg volume. Pair an eligible Mac to inspect and open it read-only on macOS.",
+                "This File Is for Mac",
+                &format!(
+                    "'{}' is an Apple Mac disk image (.dmg), so it can't be opened here.\n\nSearch for the app in Software instead — most popular apps are available with one click.",
+                    filename_of(target_path)
+                ),
             );
             return ExitCode::FAILURE;
         }
@@ -437,15 +624,53 @@ fn main() -> ExitCode {
         }
         ImageOrBundleKind::AmbiguousFolder if target.trim_end_matches('/').ends_with(".app") => {
             report_error(
-                "Unrecognized Bundle",
-                "This .app folder lacks a valid Conjunction Contents/Info.toml manifest. Inspect its contents in Files before running anything.",
+                "Can't Open This Folder",
+                &format!(
+                    "'{}' ends in .app, but it isn't a valid Conjunction app. Open it in Files if you want to look inside.",
+                    filename_of(target_path)
+                ),
             );
             return ExitCode::FAILURE;
         }
         _ => {}
     }
 
-    // S8 Android APK safe inspection + readiness gate
+    // Plain-English handling for .deb / .rpm installers
+    if let Some(ext) = target_path.extension().and_then(|e| e.to_str()) {
+        let lower = ext.to_ascii_lowercase();
+        if lower == "deb" {
+            report_error(
+                "Ubuntu/Debian Installer Not Supported",
+                &format!(
+                    "'{}' is made for Ubuntu or Debian, so it can't be installed on this computer.\n\nOpen Software and search for this app instead — most popular apps are available there with one click.",
+                    filename_of(target_path)
+                ),
+            );
+            return ExitCode::FAILURE;
+        }
+        if lower == "rpm" {
+            report_error(
+                "System Installer (.rpm)",
+                &format!(
+                    "'{}' can't be installed by double-clicking because Conjunction OS protects core system files.\n\nOpen Software and search for this app instead — most popular apps are available there safely with one click.",
+                    filename_of(target_path)
+                ),
+            );
+            return ExitCode::FAILURE;
+        }
+        if lower == "dmg" && target_path.is_file() {
+            report_error(
+                "This File Is for Mac",
+                &format!(
+                    "'{}' is an Apple Mac disk image (.dmg), so it can't be opened here.\n\nOpen Software and search for this app instead.",
+                    filename_of(target_path)
+                ),
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+
+    // Android APK safe inspection + readiness gate
     if target_path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("apk"))
@@ -457,31 +682,65 @@ fn main() -> ExitCode {
                 let readiness = probe_android_readiness();
                 if !info.compatible_with_host {
                     report_error(
-                        "Android App Incompatible",
-                        info.abi_mismatch_reason
-                            .as_deref()
-                            .unwrap_or("APK native library ABI does not match this CPU"),
+                        "Android App Isn't Compatible",
+                        &format!(
+                            "'{}' was built for a different type of processor and can't run on this computer.\n\nSearch for this app in Software to see if there's a version that works here.",
+                            filename_of(target_path)
+                        ),
                     );
                     return ExitCode::FAILURE;
                 }
                 if !readiness.eligible {
                     report_error(
-                        "Android Runtime Not Ready",
-                        &readiness.blocking_reasons.join("; "),
+                        "Android Apps Aren't Set Up Yet",
+                        &format!(
+                            "'{}' is an Android phone app, and Android app support isn't ready on this computer yet.\n\nSearch for a similar app in Software instead.",
+                            filename_of(target_path)
+                        ),
                     );
                     return ExitCode::FAILURE;
                 }
-                let st = Command::new("waydroid")
-                    .args(["app", "install", &target])
-                    .status();
-                return if st.is_ok_and(|s| s.success()) {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::FAILURE
-                };
+                match Command::new("waydroid").args(["app", "install", &target]).output() {
+                    Ok(out) if out.status.success() => {
+                        report_info(
+                            "Android App Installed",
+                            &format!("'{}' is installed and ready to open from your apps menu.", filename_of(target_path)),
+                        );
+                        return ExitCode::SUCCESS;
+                    }
+                    Ok(out) => {
+                        let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        report_error(
+                            "Couldn't Install Android App",
+                            &format!(
+                                "'{}' couldn't be installed right now. Check that the file isn't damaged, or look for it in Software.\n\n{}",
+                                filename_of(target_path),
+                                detail
+                            ),
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                    Err(e) => {
+                        report_error(
+                            "Couldn't Install Android App",
+                            &format!(
+                                "Android app support isn't available right now.\n\n{}",
+                                e
+                            ),
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
             }
             Err(e) => {
-                report_error("Invalid APK", &e);
+                report_error(
+                    "Can't Open Android App",
+                    &format!(
+                        "'{}' looks damaged or isn't a valid Android app file. Try downloading it again.\n\n{}",
+                        filename_of(target_path),
+                        e
+                    ),
+                );
                 return ExitCode::FAILURE;
             }
         }
@@ -493,6 +752,32 @@ fn main() -> ExitCode {
 
     if is_cdmg_target(target_path) {
         return open_cdmg(target_path, cli.allow_quarantined, cli.no_open);
+    }
+
+    // Fast path: launch installed Flatpak directly by app ID
+    if let Some(scope) = flatpak_scope_on_disk(&target) {
+        let mut cmd = Command::new("flatpak");
+        cmd.arg("run").arg(scope).arg(&target).args(&cli.args);
+        if cli.wait {
+            return match cmd.output() {
+                Ok(out) => {
+                    print!("{}", String::from_utf8_lossy(&out.stdout));
+                    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+                    ExitCode::from(out.status.code().unwrap_or(1) as u8)
+                }
+                Err(e) => {
+                    report_error("Couldn't Open App", &format!("Couldn't start this app.\n\n{}", e));
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        return match cmd.spawn() {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => {
+                report_error("Couldn't Open App", &format!("Couldn't start this app.\n\n{}", e));
+                ExitCode::FAILURE
+            }
+        };
     }
 
     // Check if target resolves to an installed .app bundle in the registry so we exec directly
@@ -534,7 +819,8 @@ fn main() -> ExitCode {
                     ExitCode::from(code as u8)
                 }
             } else {
-                eprintln!("error: {}", resp.error.unwrap_or_else(|| "launch failed".to_string()));
+                let msg = resp.error.unwrap_or_else(|| "Couldn't open this item.".to_string());
+                report_error("Couldn't Open", &msg);
                 ExitCode::FAILURE
             }
         }
@@ -549,7 +835,10 @@ fn main() -> ExitCode {
                 }
             }
             Err(err) => {
-                eprintln!("error: {}", err);
+                report_error(
+                    "Couldn't Open",
+                    &format!("'{}' couldn't be opened.\n\nTry opening it from Software or your apps menu.\n\nDetails: {}", target, err),
+                );
                 ExitCode::FAILURE
             }
         },

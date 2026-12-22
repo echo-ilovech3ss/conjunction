@@ -56,6 +56,31 @@ pub struct CatalogItem {
     pub user_preferred: bool,
     #[serde(default)]
     pub mac_only_cask: bool,
+    #[serde(default)]
+    pub store: StoreInfo,
+}
+
+/// App-store presentation metadata (human text, never used for install decisions).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreInfo {
+    #[serde(default)]
+    pub developer: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub screenshots: Vec<String>,
+    /// Everyday groups: `web`, `chat`, `media`, `work`, `games`, `creative`, `tools`.
+    #[serde(default)]
+    pub groups: Vec<String>,
+    /// Extra words people type ("word", "photoshop", "whatsapp").
+    #[serde(default)]
+    pub keywords: String,
+    /// 1-based position in the hand-picked list; 0 = not hand-picked.
+    #[serde(default)]
+    pub featured: u32,
+    /// True once this entry came from the live Flathub list rather than the built-in one.
+    #[serde(default)]
+    pub live: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,26 +388,21 @@ pub fn built_in_seed_catalog(now_epoch_s: u64) -> CatalogGeneration {
         installed: false,
         user_preferred: false,
         mac_only_cask: false,
+        store: StoreInfo::default(),
     };
 
+    let mut items = curated_store_items(crate::bundle::host_arch());
+    items.extend([
+        mk("org.brew.ripgrep", "ripgrep", "homebrew", CatalogProvider::Homebrew, "ripgrep", ExecutionRoute::NativeLinux, CatalogCategory::Cli, "Recursively search directories for regex", "MIT", "utilities-terminal", 3_200_000, 9_500_000),
+        mk("org.brew.jq", "jq", "homebrew", CatalogProvider::Homebrew, "jq", ExecutionRoute::NativeLinux, CatalogCategory::Cli, "Lightweight command-line JSON processor", "MIT", "utilities-terminal", 1_400_000, 4_000_000),
+    ]);
     CatalogGeneration {
         generation: 1,
         updated_at_epoch_s: now_epoch_s,
         expires_at_epoch_s: now_epoch_s + 7 * 86_400,
         source_sha256: String::new(),
         disabled_sources: BTreeSet::new(),
-        items: vec![
-            mk("org.mozilla.firefox", "Firefox", "mozilla", CatalogProvider::Flatpak, "org.mozilla.firefox", ExecutionRoute::NativeLinux, CatalogCategory::Apps, "Fast private web browser", "MPL-2.0", "firefox,org.mozilla.firefox", 92_000_000, 260_000_000),
-            mk("org.videolan.VLC", "VLC Media Player", "videolan", CatalogProvider::Flatpak, "org.videolan.VLC", ExecutionRoute::NativeLinux, CatalogCategory::Apps, "Play any video or audio format", "GPL-2.0", "vlc,org.videolan.VLC", 54_000_000, 145_000_000),
-            mk("org.gimp.GIMP", "GIMP", "gimp", CatalogProvider::Flatpak, "org.gimp.GIMP", ExecutionRoute::NativeLinux, CatalogCategory::Apps, "Image editing and retouching", "GPL-3.0", "gimp,org.gimp.GIMP", 115_000_000, 340_000_000),
-            mk("com.valvesoftware.Steam", "Steam", "valve", CatalogProvider::SteamProton, "com.valvesoftware.Steam", ExecutionRoute::NativeLinux, CatalogCategory::Games, "PC gaming and Proton compatibility", "Proprietary", "steam,com.valvesoftware.Steam", 180_000_000, 520_000_000),
-            mk("net.lutris.Lutris", "Lutris", "lutris", CatalogProvider::Flatpak, "net.lutris.Lutris", ExecutionRoute::WindowsWine, CatalogCategory::Games, "Open gaming platform for Wine and emulators", "GPL-3.0", "lutris,net.lutris.Lutris", 48_000_000, 140_000_000),
-            mk("org.brew.ripgrep", "ripgrep", "homebrew", CatalogProvider::Homebrew, "ripgrep", ExecutionRoute::NativeLinux, CatalogCategory::Cli, "Recursively search directories for regex", "MIT", "utilities-terminal", 3_200_000, 9_500_000),
-            mk("org.brew.jq", "jq", "homebrew", CatalogProvider::Homebrew, "jq", ExecutionRoute::NativeLinux, CatalogCategory::Cli, "Lightweight command-line JSON processor", "MIT", "utilities-terminal", 1_400_000, 4_000_000),
-            mk("org.fdroid.NewPipe", "NewPipe", "fdroid", CatalogProvider::AndroidFDroid, "org.schabi.newpipe", ExecutionRoute::AndroidContainer, CatalogCategory::Apps, "Lightweight Android video client via Waydroid", "GPL-3.0", "org.schabi.newpipe,multimedia-video-player", 14_000_000, 42_000_000),
-            mk("org.win.notepadpp", "Notepad++", "notepad-plus-plus", CatalogProvider::WindowsReviewed, "notepad-plus-plus", ExecutionRoute::WindowsWine, CatalogCategory::Apps, "Win32 source code editor via Wine", "GPL-3.0", "notepad-plus-plus,accessories-text-editor", 4_800_000, 16_000_000),
-            mk("com.apple.xcode", "Xcode", "apple", CatalogProvider::MacPaired, "com.apple.dt.Xcode", ExecutionRoute::PairedMac, CatalogCategory::Apps, "Runs on your paired Mac or Mac VM", "Apple-SLA", "xcode,applications-development", 0, 0),
-        ],
+        items,
     }
 }
 
@@ -444,6 +464,7 @@ pub fn parse_flatpak_remote_ls(output: &str, origin: &str, scope: &str) -> Vec<C
             installed: false,
             user_preferred: false,
             mac_only_cask: false,
+            store: StoreInfo::default(),
         });
     }
     items
@@ -494,6 +515,7 @@ pub fn parse_rpm_qa(output: &str) -> Vec<CatalogItem> {
             installed: true,
             user_preferred: false,
             mac_only_cask: false,
+            store: StoreInfo::default(),
         });
     }
     items
@@ -579,6 +601,7 @@ pub fn parse_fdroid_index_v1(raw_json: &str) -> Result<Vec<CatalogItem>, String>
             installed: false,
             user_preferred: false,
             mac_only_cask: false,
+            store: StoreInfo::default(),
         });
     }
     Ok(out)
@@ -631,6 +654,7 @@ pub fn parse_homebrew_info_json(raw_json: &str) -> Result<Vec<CatalogItem>, Stri
                 installed: false,
                 user_preferred: false,
                 mac_only_cask: false,
+                store: StoreInfo::default(),
             });
         }
     }
@@ -675,6 +699,7 @@ pub fn parse_homebrew_info_json(raw_json: &str) -> Result<Vec<CatalogItem>, Stri
                 installed: false,
                 user_preferred: false,
                 mac_only_cask: true,
+                store: StoreInfo::default(),
             });
         }
     }
@@ -785,27 +810,14 @@ fn enrich_icons_from_local_index(items: &mut [CatalogItem], icon_index: &HashMap
     }
 }
 
-/// Refreshes the local catalog from live installed/configured sources (`flatpak remote-ls`,
+/// Refreshes the local catalog from live installed/configured sources (the cached Flathub list,
 /// `rpm -qa`, and cached F-Droid JSON if present) without blocking search queries.
 pub fn refresh_local_catalog(prev_gen: u64, now_epoch_s: u64) -> CatalogGeneration {
     let mut gen = built_in_seed_catalog(now_epoch_s);
     gen.generation = prev_gen.saturating_add(1);
 
-    if crate::desktop_entry::is_executable_available("flatpak") {
-        if let Ok(out) = std::process::Command::new("flatpak")
-            .args([
-                "remote-ls",
-                "--app",
-                "--cached",
-                "--columns=application,name,description,version,branch,arch",
-            ])
-            .output()
-        {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout);
-                gen.items.extend(parse_flatpak_remote_ls(&text, "flathub", "user"));
-            }
-        }
+    if let Some(live) = load_flathub_appstream(crate::bundle::host_arch()) {
+        merge_live_store_items(&mut gen.items, live);
     }
 
     if crate::desktop_entry::is_executable_available("rpm") {
@@ -861,6 +873,621 @@ pub fn refresh_local_catalog(prev_gen: u64, now_epoch_s: u64) -> CatalogGenerati
     gen
 }
 
+// ---------------------------------------------------------------------------
+// App store: hand-picked apps, Flathub AppStream import, and store queries
+// ---------------------------------------------------------------------------
+
+/// Home page groups, in display order.
+pub const STORE_GROUPS: &[(&str, &str)] = &[
+    ("web", "Browse the web"),
+    ("chat", "Chat & calls"),
+    ("media", "Music & video"),
+    ("work", "Work & school"),
+    ("games", "Games"),
+    ("creative", "Photos & creativity"),
+    ("tools", "Everyday tools"),
+];
+
+struct Curated {
+    id: &'static str,
+    name: &'static str,
+    summary: &'static str,
+    developer: &'static str,
+    group: &'static str,
+    keywords: &'static str,
+    download_bytes: u64,
+    x86_only: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn cur(
+    group: &'static str,
+    id: &'static str,
+    name: &'static str,
+    developer: &'static str,
+    summary: &'static str,
+    keywords: &'static str,
+    download_bytes: u64,
+    x86_only: bool,
+) -> Curated {
+    Curated { id, name, summary, developer, group, keywords, download_bytes, x86_only }
+}
+
+/// Shown before the full Flathub list has been downloaded (first launch, offline) and used as
+/// the "featured" order afterwards. Every ID was checked against
+/// `https://flathub.org/api/v2/appstream/<id>` on 2026-12-22.
+#[rustfmt::skip]
+const CURATED: &[Curated] = &[
+    cur("web", "org.mozilla.firefox", "Firefox", "Mozilla", "Fast, private web browser", "internet browser web", 132_554_538, false),
+    cur("web", "com.google.Chrome", "Google Chrome", "Google", "Google's web browser", "internet browser web", 161_658_835, false),
+    cur("web", "com.brave.Browser", "Brave", "Brave Software", "Web browser that blocks ads", "internet browser adblock web", 236_722_148, false),
+    cur("web", "com.microsoft.Edge", "Microsoft Edge", "Microsoft", "Microsoft's web browser", "internet browser explorer web", 216_579_836, true),
+    cur("web", "com.opera.Opera", "Opera", "Opera", "Web browser with a built-in sidebar", "internet browser web", 203_785_892, true),
+    cur("web", "org.chromium.Chromium", "Chromium", "The Chromium Authors", "Open-source web browser", "internet browser web", 186_622_399, false),
+    cur("chat", "com.discordapp.Discord", "Discord", "Discord Inc.", "Voice, video and text chat with friends", "chat call gaming", 253_066_625, true),
+    cur("chat", "us.zoom.Zoom", "Zoom", "Zoom", "Video calls and online meetings", "video call meeting conference", 311_343_634, true),
+    cur("chat", "com.rtosta.zapzap", "ZapZap", "Rafael Tosta", "Use WhatsApp on your computer", "whatsapp whats app chat", 146_209_551, false),
+    cur("chat", "org.telegram.desktop", "Telegram", "Telegram", "Fast and secure messaging", "chat messenger", 126_983_325, false),
+    cur("chat", "org.signal.Signal", "Signal", "Signal Foundation", "Private messages and calls", "chat messenger private", 157_946_260, false),
+    cur("chat", "org.mozilla.Thunderbird", "Thunderbird", "Mozilla", "Email and calendar in one place", "email mail outlook gmail calendar", 108_334_149, true),
+    cur("chat", "com.slack.Slack", "Slack", "Slack Technologies", "Team chat for work", "work chat team", 239_145_701, true),
+    cur("chat", "com.github.IsmaelMartinez.teams_for_linux", "Portal for Teams", "Ismael Martinez", "Join Microsoft Teams chats and meetings", "microsoft teams meeting video call", 147_270_733, false),
+    cur("media", "com.spotify.Client", "Spotify", "Spotify", "Listen to music and podcasts", "music podcast songs", 160_581_520, true),
+    cur("media", "org.videolan.VLC", "VLC", "VideoLAN", "Plays almost any video or music file", "video player movie dvd media", 58_064_423, false),
+    cur("media", "com.obsproject.Studio", "OBS Studio", "OBS Project", "Record your screen or stream live", "screen recorder streaming twitch", 224_814_184, true),
+    cur("media", "org.audacityteam.Audacity", "Audacity", "Muse Group", "Record and edit sound", "audio recorder editor podcast", 47_868_962, false),
+    cur("media", "org.kde.elisa", "Elisa", "KDE", "A simple music player", "music player songs mp3", 5_981_521, false),
+    cur("media", "io.github.celluloid_player.Celluloid", "Celluloid", "The Celluloid Developers", "A simple video player", "video player movie", 71_137_200, false),
+    cur("work", "org.libreoffice.LibreOffice", "LibreOffice", "The Document Foundation", "Documents, spreadsheets and presentations", "word excel powerpoint office microsoft docx xlsx", 334_814_646, false),
+    cur("work", "org.onlyoffice.desktopeditors", "ONLYOFFICE", "ONLYOFFICE", "Edit Word, Excel and PowerPoint files", "word excel powerpoint office microsoft docx xlsx", 415_982_957, false),
+    cur("work", "md.obsidian.Obsidian", "Obsidian", "Obsidian", "Take notes and link your ideas", "notes notebook onenote", 238_210_707, false),
+    cur("work", "org.kde.okular", "Okular", "KDE", "Read and mark up PDFs and books", "pdf reader acrobat ebook", 41_096_306, false),
+    cur("work", "com.todoist.Todoist", "Todoist", "Doist", "To-do lists and planning", "todo tasks reminders planner", 123_026_374, true),
+    cur("work", "net.ankiweb.Anki", "Anki", "Damien Elmes", "Learn anything with flash cards", "study flashcards language school", 162_275_587, false),
+    cur("work", "org.geogebra.GeoGebra", "GeoGebra", "GeoGebra", "Maths and geometry for school", "math maths school graph calculator", 114_181_565, true),
+    cur("games", "com.valvesoftware.Steam", "Steam", "Valve", "Buy and play thousands of games", "games gaming valve", 36_037_296, true),
+    cur("games", "com.heroicgameslauncher.hgl", "Heroic", "Heroic Games Launcher", "Play your Epic, GOG and Amazon games", "epic games fortnite gog amazon launcher", 323_751_275, false),
+    cur("games", "com.mojang.Minecraft", "Minecraft", "Mojang", "Build and explore your own worlds", "minecraft java mojang", 35_796_714, true),
+    cur("games", "org.vinegarhq.Sober", "Sober", "VinegarHQ", "Play Roblox on your computer", "roblox", 15_071_725, true),
+    cur("games", "net.supertuxkart.SuperTuxKart", "SuperTuxKart", "SuperTuxKart Team", "Fun kart racing for all ages", "racing kart mario kids", 741_255_188, false),
+    cur("games", "org.kde.kpat", "KPatience", "KDE", "Solitaire card games", "solitaire cards klondike spider freecell", 15_513_486, false),
+    cur("games", "org.gnome.Mines", "Mines", "The GNOME Project", "Find the hidden mines", "minesweeper puzzle", 714_031, false),
+    cur("creative", "org.gimp.GIMP", "GIMP", "The GIMP Team", "Edit and retouch photos", "photoshop photo editor image picture", 102_633_547, false),
+    cur("creative", "org.kde.krita", "Krita", "Krita Foundation", "Draw and paint", "drawing painting art procreate", 269_089_897, false),
+    cur("creative", "org.kde.kdenlive", "Kdenlive", "KDE", "Edit your videos", "video editor premiere imovie", 109_656_767, false),
+    cur("creative", "org.shotcut.Shotcut", "Shotcut", "Meltytech", "Easy video editing", "video editor imovie", 109_196_552, false),
+    cur("creative", "org.inkscape.Inkscape", "Inkscape", "Inkscape", "Design logos and illustrations", "illustrator vector logo drawing svg", 98_852_638, false),
+    cur("creative", "org.blender.Blender", "Blender", "Blender Foundation", "Create 3D models and animation", "3d animation modelling", 508_837_254, true),
+    cur("creative", "org.kde.digikam", "digiKam", "digiKam Team", "Organise your photo collection", "photos album library lightroom", 370_410_532, false),
+    cur("creative", "com.github.PintaProject.Pinta", "Pinta", "Pinta", "Simple drawing and picture editing", "paint ms paint drawing", 56_671_351, false),
+    cur("tools", "com.bitwarden.desktop", "Bitwarden", "Bitwarden Inc.", "Keep all your passwords safe", "password manager lastpass 1password", 214_512_708, false),
+    cur("tools", "com.dropbox.Client", "Dropbox", "Dropbox", "Your files on every device", "cloud storage backup files", 89_508_950, true),
+    cur("tools", "org.localsend.localsend_app", "LocalSend", "LocalSend", "Send files to nearby phones and computers", "airdrop share transfer phone", 23_436_546, false),
+    cur("tools", "org.kde.kcalc", "KCalc", "KDE", "Calculator", "calculator math maths", 835_800, false),
+];
+
+fn store_item(id: &str, name: &str, summary: &str, arch: &str, store: StoreInfo) -> CatalogItem {
+    let category = if store.groups.iter().any(|g| g == "games") {
+        CatalogCategory::Games
+    } else {
+        CatalogCategory::Apps
+    };
+    CatalogItem {
+        offer: OfferRecord {
+            key: OfferKey {
+                provider: CatalogProvider::Flatpak.as_str().to_string(),
+                origin: "flathub".to_string(),
+                upstream_id: id.to_string(),
+                channel: "stable".to_string(),
+                arch: arch.to_string(),
+                scope: "user".to_string(),
+            },
+            product_id: id.to_string(),
+            display_name: name.to_string(),
+            version: "latest".to_string(),
+            route: ExecutionRoute::NativeLinux,
+            publisher_id: id.split('.').take(2).collect::<Vec<_>>().join("."),
+            publisher_verified: false,
+            license: String::new(),
+            permissions: vec![],
+            download_bytes: 0,
+            disk_bytes: 0,
+            evidence: None,
+        },
+        category,
+        summary: summary.to_string(),
+        icon_ref: Some(id.to_string()),
+        installed: false,
+        user_preferred: false,
+        mac_only_cask: false,
+        store,
+    }
+}
+
+fn curated_store_items(arch: &str) -> Vec<CatalogItem> {
+    CURATED
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.x86_only || arch == "x86_64")
+        .map(|(i, c)| {
+            let mut item = store_item(
+                c.id,
+                c.name,
+                c.summary,
+                arch,
+                StoreInfo {
+                    developer: c.developer.to_string(),
+                    groups: vec![c.group.to_string()],
+                    keywords: c.keywords.to_string(),
+                    featured: i as u32 + 1,
+                    ..StoreInfo::default()
+                },
+            );
+            item.offer.publisher_verified = true;
+            item.offer.download_bytes = c.download_bytes;
+            item
+        })
+        .collect()
+}
+
+/// Maps freedesktop menu categories to the everyday groups shown in the store.
+fn store_groups_for(categories: &[String]) -> Vec<String> {
+    let has = |names: &[&str]| categories.iter().any(|c| names.contains(&c.as_str()));
+    if has(&["Game"]) {
+        return vec!["games".to_string()];
+    }
+    let mut out: Vec<&str> = Vec::new();
+    if has(&["WebBrowser"]) {
+        out.push("web");
+    }
+    if !has(&["WebBrowser"])
+        && has(&["Chat", "InstantMessaging", "VideoConference", "Telephony", "Email", "IRCClient"])
+    {
+        out.push("chat");
+    }
+    if has(&["Graphics", "Photography", "AudioVideoEditing"])
+        && !(has(&["Office"]) && has(&["Viewer"]))
+    {
+        out.push("creative");
+    }
+    if has(&["AudioVideo", "Audio", "Video", "Music", "Player"]) && !has(&["AudioVideoEditing"]) {
+        out.push("media");
+    }
+    if has(&["Office", "Education"]) {
+        out.push("work");
+    }
+    if out.is_empty() {
+        out.push("tools");
+    }
+    out.into_iter().map(str::to_string).collect()
+}
+
+fn decode_xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(end) = rest.find(';').filter(|e| *e <= 10) else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let ent = &rest[1..end];
+        let decoded = match ent {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => ent
+                .strip_prefix("#x")
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .or_else(|| ent.strip_prefix('#').and_then(|d| d.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(c) => out.push(c),
+            None => out.push_str(&rest[..=end]),
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn squash_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn xml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag;
+    while let Some(i) = rest.find(name) {
+        let boundary = i > 0 && rest.as_bytes()[i - 1].is_ascii_whitespace();
+        let after = &rest[i + name.len()..];
+        if boundary {
+            if let Some(v) = after.strip_prefix("=\"").or_else(|| after.strip_prefix("='")) {
+                let quote = after.as_bytes()[1] as char;
+                return v.find(quote).map(|e| &v[..e]);
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+/// Extracts one desktop app from a single `<component>` element's inner XML.
+fn parse_component(body: &str, arch: &str, icon_dirs: &[std::path::PathBuf]) -> Option<CatalogItem> {
+    let (mut app_id, mut name, mut summary) = (String::new(), String::new(), String::new());
+    let (mut license, mut version, mut verified) = (String::new(), String::new(), false);
+    let mut icons: Vec<String> = Vec::new();
+    let mut categories: Vec<String> = Vec::new();
+    let mut store = StoreInfo { live: true, ..StoreInfo::default() };
+    let mut shot_done = false;
+    // Path of open element names; localized (xml:lang) subtrees are skipped as a whole.
+    let mut stack: Vec<&str> = Vec::new();
+    let mut skip_depth: Option<usize> = None;
+    let mut text = String::new();
+    let mut attrs = "";
+    let mut pos = 0usize;
+    while let Some(lt) = body[pos..].find('<') {
+        let start = pos + lt;
+        if skip_depth.is_none() {
+            text.push_str(&body[pos..start]);
+        }
+        if let Some(cd) = body[start..].strip_prefix("<![CDATA[") {
+            let end = cd.find("]]>")?;
+            if skip_depth.is_none() {
+                text.push_str(&cd[..end].replace('&', "&amp;"));
+            }
+            pos = start + 9 + end + 3;
+            continue;
+        }
+        if body[start..].starts_with("<!--") {
+            pos = start + body[start..].find("-->")? + 3;
+            continue;
+        }
+        let gt = start + body[start..].find('>')?;
+        let tag = &body[start + 1..gt];
+        pos = gt + 1;
+        if let Some(closing) = tag.strip_prefix('/') {
+            let closing = closing.trim();
+            if let Some(d) = skip_depth {
+                if stack.len() == d {
+                    skip_depth = None;
+                }
+                stack.pop();
+                text.clear();
+                continue;
+            }
+            let value = squash_ws(&decode_xml_text(&text));
+            let parent = if stack.len() >= 2 { stack[stack.len() - 2] } else { "" };
+            match (parent, closing) {
+                ("", "name") => name = value,
+                ("", "summary") => summary = value,
+                ("", "project_license") => license = value,
+                ("", "developer_name") | ("developer", "name") => store.developer = value,
+                ("", "bundle") => {
+                    // app/<id>/<arch>/<branch>
+                    let mut parts = value.split('/');
+                    if parts.next() == Some("app") {
+                        app_id = parts.next().unwrap_or("").to_string();
+                    }
+                }
+                ("", "icon") => {
+                    if xml_attr(attrs, "type") == Some("cached") {
+                        icons.push(value);
+                    }
+                }
+                ("categories", "category") => categories.push(value),
+                ("description", "p") if !value.is_empty() => {
+                    if !store.description.is_empty() {
+                        store.description.push_str("\n\n");
+                    }
+                    store.description.push_str(&value);
+                }
+                (_, "li") if stack.first() == Some(&"description") && !value.is_empty() => {
+                    store.description.push_str("\n• ");
+                    store.description.push_str(&value);
+                }
+                ("screenshot", "image")
+                    if !shot_done && store.screenshots.len() < 5 && value.starts_with("https://") =>
+                {
+                    // One mid-sized picture per screenshot is enough for the details page.
+                    let width: u32 =
+                        xml_attr(attrs, "width").and_then(|w| w.parse().ok()).unwrap_or(0);
+                    if xml_attr(attrs, "type") == Some("thumbnail") && (600..=1300).contains(&width) {
+                        store.screenshots.push(value);
+                        shot_done = true;
+                    }
+                }
+                ("screenshots", "screenshot") => shot_done = false,
+                (_, "value") => {
+                    if xml_attr(attrs, "key") == Some("flathub::verification::verified") {
+                        verified = value == "true";
+                    }
+                }
+                _ => {}
+            }
+            stack.pop();
+            text.clear();
+        } else {
+            let self_closing = tag.ends_with('/');
+            let el = tag
+                .split(|c: char| c.is_whitespace() || c == '/')
+                .next()
+                .unwrap_or("");
+            if skip_depth.is_none() {
+                text.clear();
+                attrs = tag;
+                if el == "release" && version.is_empty() {
+                    version = xml_attr(tag, "version").unwrap_or("").to_string();
+                }
+            }
+            if !self_closing {
+                stack.push(el);
+                let localized = xml_attr(tag, "xml:lang").is_some_and(|l| l != "en" && l != "C");
+                if skip_depth.is_none() && localized {
+                    skip_depth = Some(stack.len());
+                }
+            }
+        }
+    }
+    if name.is_empty() || !crate::package::is_valid_flatpak_id(&app_id) {
+        return None;
+    }
+    store.groups = store_groups_for(&categories);
+    let mut item = store_item(&app_id, &name, &summary, arch, store);
+    item.offer.publisher_verified = verified;
+    item.offer.license = license;
+    if !version.is_empty() {
+        item.offer.version = version;
+    }
+    let icon_file = icon_dirs.iter().find_map(|d| {
+        icons
+            .iter()
+            .map(|i| d.join(i))
+            .chain([d.join(format!("{}.png", app_id))])
+            .find(|p| p.is_file())
+    });
+    if let Some(p) = icon_file {
+        item.icon_ref = Some(format!("{},{}", p.to_string_lossy(), app_id));
+    }
+    Some(item)
+}
+
+/// Parses a Flathub AppStream collection, keeping only real desktop apps
+/// (no runtimes, add-ons, codecs, drivers or command-line programs).
+pub fn parse_appstream(xml: &str, arch: &str, icon_dirs: &[std::path::PathBuf]) -> Vec<CatalogItem> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("<component ") {
+        rest = &rest[i..];
+        let Some(head_end) = rest.find('>') else { break };
+        let Some(end) = rest.find("</component>") else { break };
+        let kind = xml_attr(&rest[1..head_end], "type").unwrap_or("");
+        if matches!(kind, "desktop-application" | "desktop") && head_end < end {
+            if let Some(item) = parse_component(&rest[head_end + 1..end], arch, icon_dirs) {
+                if seen.insert(item.offer.product_id.clone()) {
+                    out.push(item);
+                }
+            }
+        }
+        rest = &rest[end + "</component>".len()..];
+    }
+    out
+}
+
+/// Locates and parses the newest downloaded Flathub list (per-user or system-wide).
+fn load_flathub_appstream(arch: &str) -> Option<Vec<CatalogItem>> {
+    let user = crate::get_user_home().join(".local/share/flatpak/appstream/flathub");
+    let system = Path::new("/var/lib/flatpak/appstream/flathub").to_path_buf();
+    let mut dirs: Vec<(std::time::SystemTime, std::path::PathBuf)> = [user, system]
+        .into_iter()
+        .filter_map(|r| {
+            // `.timestamp` is rewritten on every successful check; the XML itself has mtime 1970.
+            let base = r.join(arch);
+            let active = base.join("active");
+            let when = fs::metadata(base.join(".timestamp"))
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            active.is_dir().then_some((when, active))
+        })
+        .collect();
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, dir) in dirs {
+        let xml = fs::read_to_string(dir.join("appstream.xml")).ok().or_else(|| {
+            let out = std::process::Command::new("gzip")
+                .arg("-dc")
+                .arg(dir.join("appstream.xml.gz"))
+                .output()
+                .ok()
+                .filter(|o| o.status.success())?;
+            String::from_utf8(out.stdout).ok()
+        });
+        let Some(xml) = xml else { continue };
+        let icons = [dir.join("icons/128x128"), dir.join("icons/64x64")];
+        let items = parse_appstream(&xml, arch, &icons);
+        if !items.is_empty() {
+            return Some(items);
+        }
+    }
+    None
+}
+
+/// Replaces the built-in flatpak entries with the live list, keeping the hand-picked names,
+/// one-line descriptions, groups and order. Hand-picked apps no longer on Flathub drop out.
+fn merge_live_store_items(items: &mut Vec<CatalogItem>, mut live: Vec<CatalogItem>) {
+    let flatpak = CatalogProvider::Flatpak.as_str();
+    let curated: HashMap<String, CatalogItem> = items
+        .iter()
+        .filter(|i| i.offer.key.provider == flatpak)
+        .map(|i| (i.offer.product_id.clone(), i.clone()))
+        .collect();
+    for it in &mut live {
+        if let Some(c) = curated.get(&it.offer.product_id) {
+            it.offer.display_name = c.offer.display_name.clone();
+            it.summary = c.summary.clone();
+            it.offer.download_bytes = c.offer.download_bytes;
+            it.category = c.category;
+            it.store.groups = c.store.groups.clone();
+            it.store.keywords = c.store.keywords.clone();
+            it.store.featured = c.store.featured;
+            if it.store.developer.is_empty() {
+                it.store.developer = c.store.developer.clone();
+            }
+        }
+    }
+    items.retain(|i| i.offer.key.provider != flatpak);
+    live.append(items);
+    *items = live;
+}
+
+/// One app as the store shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct StoreEntry {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub developer: String,
+    pub description: String,
+    pub screenshots: Vec<String>,
+    pub icon: String,
+    pub groups: Vec<String>,
+    pub version: String,
+    pub license: String,
+    pub verified: bool,
+    pub download_bytes: u64,
+    /// `flatpak`, or a system source that is only listed with the Advanced switch on.
+    pub provider: String,
+}
+
+fn to_store_entry(it: &CatalogItem) -> StoreEntry {
+    StoreEntry {
+        id: it.offer.key.upstream_id.clone(),
+        name: it.offer.display_name.clone(),
+        summary: it.summary.clone(),
+        developer: it.store.developer.clone(),
+        description: it.store.description.clone(),
+        screenshots: it.store.screenshots.clone(),
+        icon: it.icon_ref.clone().unwrap_or_default(),
+        groups: it.store.groups.clone(),
+        version: if it.offer.version == "latest" { String::new() } else { it.offer.version.clone() },
+        license: it.offer.license.clone(),
+        verified: it.offer.publisher_verified,
+        download_bytes: it.offer.download_bytes,
+        provider: it.offer.key.provider.clone(),
+    }
+}
+
+impl CatalogIndex {
+    /// True once the full Flathub list has been imported (not just the built-in picks).
+    pub fn store_is_live(&self) -> bool {
+        self.items.iter().any(|i| i.store.live)
+    }
+
+    pub fn store_find(&self, id: &str) -> Option<StoreEntry> {
+        self.items
+            .iter()
+            .find(|i| i.offer.key.provider == "flatpak" && i.offer.key.upstream_id == id)
+            .map(to_store_entry)
+    }
+
+    /// Home page: every group with its hand-picked apps.
+    pub fn store_home(&self) -> Vec<(&'static str, &'static str, Vec<StoreEntry>)> {
+        STORE_GROUPS
+            .iter()
+            .map(|(id, title)| (*id, *title, self.store_search("", Some(id), false, 0, 8, true).1))
+            .filter(|(_, _, apps)| !apps.is_empty())
+            .collect()
+    }
+
+    /// Searches apps by the words people type. System packages and command-line programs are
+    /// only included when `advanced` is set.
+    pub fn store_search(
+        &self,
+        query: &str,
+        group: Option<&str>,
+        advanced: bool,
+        offset: usize,
+        limit: usize,
+        featured_only: bool,
+    ) -> (usize, Vec<StoreEntry>) {
+        let q = squash_ws(&query.to_lowercase());
+        let words: Vec<&str> = q.split(' ').filter(|w| !w.is_empty()).collect();
+        let mut hits: Vec<(i32, u32, String, &CatalogItem)> = Vec::new();
+        for it in &self.items {
+            let is_app = it.offer.key.provider == "flatpak";
+            if (!is_app && !advanced) || (featured_only && it.store.featured == 0) {
+                continue;
+            }
+            if let Some(g) = group {
+                if !it.store.groups.iter().any(|x| x == g) {
+                    continue;
+                }
+            }
+            let name = it.offer.display_name.to_lowercase();
+            let mut score = 0;
+            if !words.is_empty() {
+                let summary = it.summary.to_lowercase();
+                let id = it.offer.key.upstream_id.to_lowercase();
+                let dev = it.store.developer.to_lowercase();
+                let starts_word = |hay: &str, w: &str| {
+                    hay.split(|c: char| !c.is_alphanumeric()).any(|t| t.starts_with(w))
+                };
+                let mut all = true;
+                for w in &words {
+                    score += if starts_word(&name, w) {
+                        60
+                    } else if starts_word(&it.store.keywords, w) {
+                        50
+                    } else if name.contains(w) {
+                        30
+                    } else if starts_word(&summary, w) {
+                        15
+                    } else if starts_word(&dev, w) || id.contains(w) {
+                        8
+                    } else {
+                        all = false;
+                        0
+                    };
+                }
+                if !all {
+                    continue;
+                }
+                if name == q {
+                    score += 400;
+                } else if name.starts_with(&q) {
+                    score += 100;
+                }
+            }
+            if it.store.featured > 0 {
+                score += 40;
+            }
+            if it.offer.publisher_verified && is_app {
+                score += 5;
+            }
+            if !is_app {
+                score -= 1000;
+            }
+            let order = if it.store.featured == 0 { u32::MAX } else { it.store.featured };
+            hits.push((score, order, name, it));
+        }
+        hits.sort_by(|a, b| {
+            b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2))
+        });
+        let total = hits.len();
+        let page = hits
+            .into_iter()
+            .skip(offset)
+            .take(limit.clamp(1, 200))
+            .map(|(_, _, _, it)| to_store_entry(it))
+            .collect();
+        (total, page)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -895,6 +1522,7 @@ mod tests {
             installed: false,
             user_preferred: false,
             mac_only_cask: false,
+            store: StoreInfo::default(),
         };
         let gen = CatalogGeneration {
             generation: 1,
@@ -1053,4 +1681,77 @@ mod tests {
         assert!(map.get("sketch").is_some_and(|p| p.ends_with("icon.png")));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    const SAMPLE: &str = r#"<?xml version="1.0"?><components version="0.8">
+<component type="runtime"><id>org.kde.Platform</id><name>KDE Platform</name><bundle type="flatpak">runtime/org.kde.Platform/x86_64/6.11</bundle></component>
+<component type="desktop-application">
+  <id>org.kde.kcalc.desktop</id>
+  <name xml:lang="de">Rechner</name>
+  <name>KCalc &amp; Co</name>
+  <summary>Scientific calculator</summary>
+  <summary xml:lang="de">Taschenrechner</summary>
+  <developer id="org.kde"><name>KDE</name><name xml:lang="ca">El KDE</name></developer>
+  <description xml:lang="de"><p>Deutsch</p></description>
+  <description><p>Adds   numbers.</p><ul><li>Fast</li><li xml:lang="de">Schnell</li></ul></description>
+  <icon type="cached" width="128" height="128">org.kde.kcalc.desktop.png</icon>
+  <categories><category>Utility</category></categories>
+  <screenshots><screenshot type="default"><image type="source">https://x/a.png</image><image type="thumbnail" width="752" height="423">https://x/b.png</image><image type="thumbnail" width="1248" height="702">https://x/c.png</image></screenshot></screenshots>
+  <releases><release version="26.1"/><release version="25.0"/></releases>
+  <custom><value key="flathub::verification::verified">true</value></custom>
+  <bundle type="flatpak" runtime="org.kde.Platform/x86_64/6.11">app/org.kde.kcalc/x86_64/stable</bundle>
+</component>
+<component type="desktop-application"><id>org.example.Editor</id><name>Example Word Tool</name><summary>Edit</summary>
+  <categories><category>Office</category></categories><bundle type="flatpak">app/org.example.Editor/x86_64/stable</bundle></component>
+</components>"#;
+
+    #[test]
+    fn test_parse_appstream_keeps_only_apps_in_plain_language() {
+        let items = parse_appstream(SAMPLE, "x86_64", &[]);
+        assert_eq!(items.len(), 2, "runtimes must not appear in the store");
+        let k = &items[0];
+        assert_eq!(k.offer.key.upstream_id, "org.kde.kcalc");
+        assert_eq!(k.offer.display_name, "KCalc & Co");
+        assert_eq!(k.summary, "Scientific calculator");
+        assert_eq!(k.store.developer, "KDE");
+        assert_eq!(k.store.description, "Adds numbers.\n• Fast");
+        assert_eq!(k.store.screenshots, vec!["https://x/b.png"]);
+        assert_eq!(k.offer.version, "26.1");
+        assert!(k.offer.publisher_verified);
+        assert_eq!(k.store.groups, vec!["tools"]);
+        assert_eq!(items[1].store.groups, vec!["work"]);
+    }
+
+    #[test]
+    fn test_store_hides_system_packages_and_understands_everyday_words() {
+        let mut gen = built_in_seed_catalog(100);
+        gen.items.extend(parse_rpm_qa("glibc\t2.42\tThe GNU libc libraries\tLGPL\n"));
+        let idx = CatalogIndex::build(gen.clone());
+        assert!(!idx.store_is_live());
+        assert!(idx.store_home().len() >= 6);
+        assert_eq!(idx.store_search("glibc", None, false, 0, 40, false).0, 0);
+        assert_eq!(idx.store_search("glibc", None, true, 0, 40, false).0, 1);
+        assert_eq!(idx.store_search("jq", None, false, 0, 40, false).0, 0);
+        let first = |q: &str| idx.store_search(q, None, false, 0, 5, false).1[0].name.clone();
+        assert_eq!(first("photoshop"), "GIMP");
+        assert_eq!(first("word"), "LibreOffice");
+        assert_eq!(first("whatsapp"), "ZapZap");
+
+        // Live data keeps the friendly names, and vanished picks drop out.
+        merge_live_store_items(&mut gen.items, parse_appstream(SAMPLE, "x86_64", &[]));
+        let idx = CatalogIndex::build(gen);
+        assert!(idx.store_is_live());
+        assert_eq!(idx.store_find("org.kde.kcalc").unwrap().name, "KCalc");
+        assert!(idx.store_find("org.gimp.GIMP").is_none());
+    }
+
+    #[test]
+    fn test_curated_ids_are_valid_and_unique() {
+        let mut seen = BTreeSet::new();
+        for c in CURATED {
+            assert!(crate::package::is_valid_flatpak_id(c.id), "{}", c.id);
+            assert!(seen.insert(c.id), "duplicate {}", c.id);
+            assert!(STORE_GROUPS.iter().any(|(g, _)| *g == c.group), "{}", c.group);
+        }
+    }
+
 }

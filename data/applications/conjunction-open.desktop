@@ -1,8 +1,8 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Conjunction Bundle Launcher
-Comment=Open Conjunction .app bundles
+Name=App Launcher
+Comment=Open Conjunction apps and packages
 Exec=conj-open %f
 Icon=application-x-executable
 MimeType=application/x-conjunction-app;

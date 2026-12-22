@@ -88,7 +88,18 @@ ScrollView {
                                     Text {
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
-                                        text: modelData.mime
+                                        text: {
+                                            switch (modelData.id) {
+                                            case "browser": return "Websites & links"
+                                            case "email": return "Email links"
+                                            case "files": return "Folders"
+                                            case "terminal": return "Command line"
+                                            case "editor": return "Text files"
+                                            case "image": return "Pictures & photos"
+                                            case "pdf": return "PDF documents"
+                                            default: return ""
+                                            }
+                                        }
                                         font: Typography.caption
                                         color: Theme.textSecondary
                                         elide: Text.ElideRight

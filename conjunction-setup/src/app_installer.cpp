@@ -250,9 +250,13 @@ void AppInstallWorker::installCurrent()
             p->deleteLater();
             currentFinished(rc == 0 && st == QProcess::NormalExit, QString::fromUtf8(p->readAllStandardError()));
         });
-        p->start(QStringLiteral("flatpak"),
-                 {QStringLiteral("install"), QStringLiteral("--system"), QStringLiteral("-y"),
-                  QStringLiteral("--noninteractive"), QStringLiteral("flathub"), m_current});
+        // Same place as the Software app (this user's own apps), so shared parts download once
+        // and no administrator password is needed. $0 is the app source and $1 the app.
+        p->start(QStringLiteral("/bin/sh"),
+                 {QStringLiteral("-c"),
+                  QStringLiteral("flatpak remote-add --user --if-not-exists flathub \"$0\" && "
+                                 "exec flatpak install --user -y --noninteractive flathub \"$1\""),
+                  QStringLiteral("/etc/flatpak/remotes.d/flathub.flatpakrepo"), m_current});
     });
     check->start(QStringLiteral("flatpak"), {QStringLiteral("info"), m_current});
 }

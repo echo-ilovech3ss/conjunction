@@ -1,7 +1,9 @@
 #include "software_backend.h"
 
+#include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
@@ -10,8 +12,10 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickImageProvider>
+#include <QQuickWindow>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrlQuery>
 
 static QPixmap tryLoadDirectIconPath(const QString &raw, int w, int h)
@@ -40,16 +44,21 @@ static QPixmap tryLoadFromIconDirs(const QString &name, int w, int h)
         return {};
     }
     const QString home = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
+    const QString appDir = QGuiApplication::applicationDirPath();
     const QStringList roots = {
-        QStringLiteral("/usr/share/pixmaps"),
-        QStringLiteral("/usr/share/icons/hicolor/128x128/apps"),
-        QStringLiteral("/usr/share/icons/hicolor/scalable/apps"),
-        QStringLiteral("/usr/share/icons/hicolor/64x64/apps"),
+        appDir + QStringLiteral("/../share/conjunction/software/icons"),
+        QStringLiteral("/usr/share/conjunction/software/icons"),
+        appDir + QStringLiteral("/../qml/icons"),
+        QDir::currentPath() + QStringLiteral("/conjunction-software/qml/icons"),
         QStringLiteral("/var/lib/flatpak/exports/share/icons/hicolor/128x128/apps"),
         QStringLiteral("/var/lib/flatpak/exports/share/icons/hicolor/scalable/apps"),
         home + QStringLiteral("/.local/share/flatpak/exports/share/icons/hicolor/128x128/apps"),
         home + QStringLiteral("/.local/share/flatpak/exports/share/icons/hicolor/scalable/apps"),
         home + QStringLiteral("/.local/share/icons/hicolor/128x128/apps"),
+        QStringLiteral("/usr/share/icons/hicolor/128x128/apps"),
+        QStringLiteral("/usr/share/icons/hicolor/scalable/apps"),
+        QStringLiteral("/usr/share/icons/hicolor/64x64/apps"),
+        QStringLiteral("/usr/share/pixmaps"),
     };
     for (const QString &root : roots) {
         for (const QString &ext : {QStringLiteral(".png"), QStringLiteral(".svg"), QStringLiteral(".xpm")}) {
@@ -72,7 +81,6 @@ public:
         const int h = requestedSize.height() > 0 ? requestedSize.height() : 64;
         if (size) *size = QSize(w, h);
 
-        // Parse optional ?label=DisplayName so fallbacks show a distinct per-app monogram
         QString rawNames = id;
         QString displayLabel;
         const int qIdx = id.indexOf(QLatin1Char('?'));
@@ -83,12 +91,10 @@ public:
         }
         const bool isAppRow = !displayLabel.isEmpty();
 
-        // Try direct file paths, Freedesktop/MacTahoe theme icons, and pixmap/Flatpak dirs
         const QStringList candidates = rawNames.split(QLatin1Char(','), Qt::SkipEmptyParts);
         for (const QString &rawCand : candidates) {
             const QString cand = rawCand.trimmed();
             if (cand.isEmpty()) continue;
-            // Never mask an individual app row with the generic App Store icon
             if (isAppRow && (cand == QLatin1String("system-software-install")
                              || cand == QLatin1String("applications-software")
                              || cand == QLatin1String("package-x-generic"))) {
@@ -97,17 +103,17 @@ public:
             if (QPixmap direct = tryLoadDirectIconPath(cand, w, h); !direct.isNull()) {
                 return direct;
             }
+            if (QPixmap found = tryLoadFromIconDirs(cand, w, h); !found.isNull()) {
+                return found;
+            }
             QIcon icon = QIcon::fromTheme(cand);
             if (!icon.isNull()) {
                 QPixmap pix = icon.pixmap(w, h);
                 if (!pix.isNull()) return pix;
             }
-            if (QPixmap found = tryLoadFromIconDirs(cand, w, h); !found.isNull()) {
-                return found;
-            }
         }
 
-        // Distinct deterministic macOS squircle monogram per app
+        // Distinct deterministic squircle monogram per app
         QPixmap pix(w, h);
         pix.fill(Qt::transparent);
         QPainter p(&pix);
@@ -127,7 +133,6 @@ public:
         p.setBrush(grad);
         p.setPen(QPen(QColor(255, 255, 255, 68), qMax(1.0, w * 0.02)));
         p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), w * 0.24, h * 0.24);
-        // Subtle upper Liquid Glass sheen
         QLinearGradient sheen(0, 1, 0, h * 0.52);
         sheen.setColorAt(0.0, QColor(255, 255, 255, 92));
         sheen.setColorAt(1.0, QColor(255, 255, 255, 0));
@@ -162,31 +167,77 @@ int main(int argc, char *argv[])
     QGuiApplication::setOrganizationName(QStringLiteral("Conjunction"));
     QGuiApplication::setDesktopFileName(QStringLiteral("org.conjunction.software"));
 
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QStringLiteral("Conjunction Software"));
+    parser.addHelpOption();
+    QCommandLineOption tabOpt(QStringLiteral("tab"), QStringLiteral("Initial tab"), QStringLiteral("tab"));
+    QCommandLineOption searchOpt(QStringLiteral("search"), QStringLiteral("Search query"), QStringLiteral("query"));
+    QCommandLineOption appOpt(QStringLiteral("app"), QStringLiteral("Open details for app ID"), QStringLiteral("id"));
+    QCommandLineOption advOpt(QStringLiteral("advanced"), QStringLiteral("Enable Advanced mode"));
+    QCommandLineOption darkOpt(QStringLiteral("dark"), QStringLiteral("Force dark theme"));
+    QCommandLineOption lightOpt(QStringLiteral("light"), QStringLiteral("Force light theme"));
+    QCommandLineOption widthOpt(QStringLiteral("width"), QStringLiteral("Window width"), QStringLiteral("px"), QStringLiteral("0"));
+    QCommandLineOption heightOpt(QStringLiteral("height"), QStringLiteral("Window height"), QStringLiteral("px"), QStringLiteral("0"));
+    QCommandLineOption screenshotOpt(QStringLiteral("screenshot"), QStringLiteral("Save screenshot PNG and exit"), QStringLiteral("file"));
+    QCommandLineOption timeoutOpt(QStringLiteral("timeout"), QStringLiteral("Exit after ms"), QStringLiteral("ms"));
+    parser.addOptions({tabOpt, searchOpt, appOpt, advOpt, darkOpt, lightOpt, widthOpt, heightOpt, screenshotOpt, timeoutOpt});
+    parser.process(app);
+
     SoftwareBackend backend;
+    if (parser.isSet(darkOpt)) backend.setIsDark(true);
+    else if (parser.isSet(lightOpt)) backend.setIsDark(false);
+
     if (QIcon::themeName().isEmpty() || QIcon::themeName() == QLatin1String("hicolor")) {
         QIcon::setThemeName(backend.isDark() ? QStringLiteral("MacTahoe-dark")
                                              : QStringLiteral("MacTahoe-light"));
     }
 
-    const QStringList args = app.arguments();
-    for (int i = 1; i + 1 < args.size(); ++i) {
-        if (args[i] == QLatin1String("--search")) {
-            backend.setSearchQuery(args[i + 1]);
+    if (parser.isSet(advOpt)) backend.setAdvancedMode(true);
+    if (parser.isSet(tabOpt)) {
+        const QString t = parser.value(tabOpt);
+        if (t.startsWith(QLatin1String("group:"))) {
+            backend.setActiveGroup(t.mid(6));
+        } else {
+            backend.setActiveTab(t);
         }
     }
+    if (parser.isSet(searchOpt)) backend.setSearchQuery(parser.value(searchOpt));
+    if (parser.isSet(appOpt)) backend.openAppDetails(parser.value(appOpt));
 
     QQmlApplicationEngine engine;
-    engine.addImportPath(QStringLiteral("/usr/share/conjunction/qml"));
+    const QString appDir = QGuiApplication::applicationDirPath();
     engine.addImportPath(QStringLiteral("/usr/lib64/qt6/qml"));
+    engine.addImportPath(QStringLiteral("/usr/share/conjunction/qml"));
+    engine.addImportPath(appDir + QStringLiteral("/../share/conjunction/qml"));
     engine.addImageProvider(QStringLiteral("icon"), new ThemeIconProvider());
     engine.rootContext()->setContextProperty(QStringLiteral("SoftwareBackend"), &backend);
+    engine.rootContext()->setContextProperty(QStringLiteral("initialWidth"), parser.value(widthOpt).toInt());
+    engine.rootContext()->setContextProperty(QStringLiteral("initialHeight"), parser.value(heightOpt).toInt());
 
-    const QString installedQml = QStringLiteral("/usr/share/conjunction/software/SoftwareWindow.qml");
-    const QString localQml = QDir(QGuiApplication::applicationDirPath())
-                                 .filePath(QStringLiteral("../qml/SoftwareWindow.qml"));
-    engine.load(QUrl::fromLocalFile(QFile::exists(installedQml) ? installedQml : localQml));
+    QString qmlFile = appDir + QStringLiteral("/../share/conjunction/software/SoftwareWindow.qml");
+    if (!QFile::exists(qmlFile)) qmlFile = QStringLiteral("/usr/share/conjunction/software/SoftwareWindow.qml");
+    if (!QFile::exists(qmlFile)) qmlFile = appDir + QStringLiteral("/../qml/SoftwareWindow.qml");
+    if (!QFile::exists(qmlFile)) qmlFile = QDir::currentPath() + QStringLiteral("/conjunction-software/qml/SoftwareWindow.qml");
+
+    engine.load(QUrl::fromLocalFile(qmlFile));
     if (engine.rootObjects().isEmpty()) {
         return 1;
+    }
+
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    if (parser.isSet(screenshotOpt)) {
+        const QString outPath = parser.value(screenshotOpt);
+        const int delay = parser.isSet(timeoutOpt) ? parser.value(timeoutOpt).toInt() : 900;
+        QTimer::singleShot(delay, [window, outPath]() {
+            if (window) {
+                QImage img = window->grabWindow();
+                QDir().mkpath(QFileInfo(outPath).absolutePath());
+                img.save(outPath);
+            }
+            QCoreApplication::exit(0);
+        });
+    } else if (parser.isSet(timeoutOpt)) {
+        QTimer::singleShot(parser.value(timeoutOpt).toInt(), []() { QCoreApplication::exit(0); });
     }
     return app.exec();
 }

@@ -21,6 +21,7 @@
 #include "display_backend.h"
 #include "audio_backend.h"
 #include "windows_backend.h"
+#include "updates_backend.h"
 
 class AvatarImageProvider : public QQuickImageProvider {
 public:
@@ -157,6 +158,7 @@ int main(int argc, char *argv[])
     auto *displayBackend = new DisplayBackend(&app);
     auto *audioBackend = new AudioBackend(&app);
     auto *windowsBackend = new WindowsBackend(&app);
+    auto *updatesBackend = new UpdatesBackend(&app);
 
     if (parser.isSet(darkOption)) {
         settingsMgr->setAppearanceMode("dark");
@@ -209,6 +211,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("DisplayBackend", displayBackend);
     engine.rootContext()->setContextProperty("AudioBackend", audioBackend);
     engine.rootContext()->setContextProperty("WindowsBackend", windowsBackend);
+    engine.rootContext()->setContextProperty("UpdatesBackend", updatesBackend);
     engine.rootContext()->setContextProperty("initialRtl", reqRtl);
     engine.rootContext()->setContextProperty("initialFontScale", parser.value(fontScaleOption).toDouble());
     engine.rootContext()->setContextProperty("initialStressMode", parser.isSet(stressModeOption));
@@ -234,7 +237,7 @@ int main(int argc, char *argv[])
     if (parser.isSet(auditOverflowOption)) {
         const QString reqPage = parser.value(pageOption);
         QStringList pages = (reqPage.isEmpty() || reqPage == QLatin1String("all"))
-            ? QStringList{"about", "appearance", "dock", "displays", "sound", "network", "bluetooth", "windows", "shortcuts", "default-apps", "search"}
+            ? QStringList{"about", "updates", "appearance", "dock", "displays", "sound", "network", "bluetooth", "windows", "shortcuts", "default-apps", "search"}
             : QStringList{reqPage};
         auto failures = std::make_shared<int>(0);
         auto runNext = std::make_shared<std::function<void(int)>>();

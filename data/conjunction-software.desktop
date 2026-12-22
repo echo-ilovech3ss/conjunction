@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Software
-Comment=Unified Conjunction Software Store (Linux, Flatpak, Homebrew, Windows, Android, Paired Mac)
+Comment=Find, install, and update apps and games
 Exec=conjunction-software
 Icon=system-software-install
 Categories=System;PackageManager;

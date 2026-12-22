@@ -466,16 +466,18 @@ QVariantList SettingsManager::searchResults() const { return m_searchResults; }
 QVariantList SettingsManager::pages() const
 {
     QVariantList list;
-    auto addPage = [&](const QString &id, const QString &title, const QString &section, const QString &icon) {
+    auto addPage = [&](const QString &id, const QString &title, const QString &section, const QString &icon, const QString &kcm = QString()) {
         QVariantMap p;
         p["id"] = id;
         p["title"] = title;
         p["section"] = section;
         p["icon"] = icon;
+        p["kcm"] = kcm;
         list.append(p);
     };
 
     addPage("about", "General", "System", "help-about");
+    addPage("updates", "Updates", "System", "system-software-update");
     addPage("windows", "Windows Apps", "System", "application-x-ms-dos-executable");
     addPage("appearance", "Appearance", "Personalization", "preferences-desktop-theme");
     addPage("default-apps", "Default Apps", "Personalization", "preferences-desktop-default-applications");
@@ -485,6 +487,10 @@ QVariantList SettingsManager::pages() const
     addPage("sound", "Sound", "Hardware", "audio-volume-high");
     addPage("network", "Network", "Connectivity", "network-wireless");
     addPage("bluetooth", "Bluetooth", "Connectivity", "bluetooth");
+    addPage("printers", "Printers", "More", "printer", "kcm_printer_manager");
+    addPage("users", "Users & Password", "More", "preferences-desktop-user", "kcm_users");
+    addPage("datetime", "Date & Time", "More", "preferences-system-time", "kcm_clock");
+    addPage("language", "Language & Keyboard", "More", "preferences-desktop-locale", "kcm_regionandlang");
 
     return list;
 }
@@ -493,6 +499,27 @@ void SettingsManager::navigateTo(const QString &page, const QString &settingId)
 {
     setActivePage(page);
     setHighlightedSetting(settingId);
+}
+
+void SettingsManager::openSystemModule(const QString &kcmId, const QString &title)
+{
+    if (kcmId.isEmpty()) return;
+    const QString kcmShell = QStandardPaths::findExecutable(QStringLiteral("kcmshell6"));
+    if (!kcmShell.isEmpty()) {
+        QProcess::startDetached(kcmShell, {kcmId});
+        return;
+    }
+    const QString sysSet = QStandardPaths::findExecutable(QStringLiteral("systemsettings"));
+    if (!sysSet.isEmpty()) {
+        QProcess::startDetached(sysSet, {kcmId});
+        return;
+    }
+    const QString kdialog = QStandardPaths::findExecutable(QStringLiteral("kdialog"));
+    if (!kdialog.isEmpty()) {
+        QProcess::startDetached(kdialog, {QStringLiteral("--msgbox"),
+            QStringLiteral("%1 settings aren't available on this computer yet.").arg(title),
+            QStringLiteral("--title"), title});
+    }
 }
 
 void SettingsManager::handleUrl(const QString &url)
@@ -832,7 +859,9 @@ void SettingsManager::performSearch(const QString &query)
         {"shortcuts.spotlight", "shortcuts", "Shortcuts", "Spotlight Search Shortcut", "Global keyboard shortcut to toggle Spotlight launcher", "preferences-desktop-keyboard", "shortcut key spotlight search launcher hotkey"},
         {"shortcuts.notifications", "shortcuts", "Shortcuts", "Notification Center Shortcut", "Global keyboard shortcut to toggle Notification Center", "preferences-desktop-keyboard", "shortcut key notification center drawer hotkey"},
         {"shortcuts.lock", "shortcuts", "Shortcuts", "Lock Screen Shortcut", "Global keyboard shortcut to lock the screen", "preferences-desktop-keyboard", "shortcut key lock screen lockscreen hotkey"},
-        {"general.about", "about", "System", "About Conjunction", "OS, kernel, processor, memory, and specs", "help-about", "about system kernel cpu ram specs info version"}
+        {"general.about", "about", "System", "About Conjunction", "OS version, processor, memory, and specs", "help-about", "about system cpu ram specs info version"},
+        {"system.updates", "updates", "System", "Updates & Graphics Driver", "Check for system updates, roll back, or install graphics drivers", "system-software-update", "update upgrade restart rollback previous version nvidia gpu driver graphics"},
+        {"windows.apps", "windows", "System", "Windows Apps", "Run Windows installers and adjust compatibility settings", "application-x-ms-dos-executable", "windows exe msi wine proton apps"}
     };
 
     for (const auto &item : catalog) {

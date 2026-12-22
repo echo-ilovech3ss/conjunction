@@ -1,7 +1,9 @@
+mod flatpak_store;
+
 use clap::Parser;
 use conjunction_core::android::{inspect_apk_file, probe_android_readiness};
 use conjunction_core::catalog::{
-    built_in_seed_catalog, refresh_local_catalog, CatalogCategory, CatalogIndex,
+    built_in_seed_catalog, refresh_local_catalog, CatalogCategory, CatalogIndex, StoreEntry,
 };
 use conjunction_core::homebrew::{build_brew_args, probe_homebrew};
 use conjunction_core::identity::{InstallJournal, InstallPlan, JobPhase, OfferKey};
@@ -23,9 +25,11 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static PLAN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 struct DaemonState {
     registry: AppRegistry,
@@ -178,9 +182,6 @@ fn main() -> ExitCode {
             }
         });
 
-        // One thread per connection: a Launch waits for the app to exit (clients read its
-        // exit code and output), so serving inline would freeze the daemon for every other
-        // client until that app quit.
         for stream in listener.incoming() {
             match stream {
                 Ok(sock) => {
@@ -206,7 +207,7 @@ fn main() -> ExitCode {
 }
 
 #[cfg(unix)]
-fn serve_connection(mut sock: std::os::unix::net::UnixStream, daemon: &Mutex<DaemonState>) {
+fn serve_connection(mut sock: std::os::unix::net::UnixStream, daemon: &Arc<Mutex<DaemonState>>) {
     let uid = get_effective_uid();
     if !peer_uid_matches(&sock, uid) {
         let resp = AppdResponse::err_coded(
@@ -248,6 +249,22 @@ fn serve_connection(mut sock: std::os::unix::net::UnixStream, daemon: &Mutex<Dae
             confirmed,
         }) => apply_and_spawn(daemon, uid, &plan_id, &idempotency_token, confirmed),
         Ok(AppdRequest::CatalogRefresh) => refresh_catalog_unlocked(daemon),
+        Ok(AppdRequest::CatalogSearch {
+            query,
+            category,
+            offset,
+            limit,
+        }) if category.as_deref() == Some("store_updates") => {
+            let _ = (query, offset, limit);
+            check_store_updates_unlocked(daemon)
+        }
+        Ok(AppdRequest::Remove {
+            id,
+            mode: RemovalMode::UninstallProvider,
+            confirmed,
+        }) if flatpak_store::installed_scope(&id).is_some() => {
+            remove_flatpak_unlocked(daemon, &id, confirmed)
+        }
         Ok(req) => match daemon.lock() {
             Ok(mut st) => handle_request(&mut st, uid, req),
             Err(_) => AppdResponse::err_coded(IpcErrorCode::Internal, "daemon state unavailable"),
@@ -281,15 +298,95 @@ fn launch_unlocked(daemon: &Mutex<DaemonState>, target: &str, args: &[String]) -
     }
     match snapshot.launch_captured(target, args) {
         Ok(res) => AppdResponse::ok(serde_json::to_value(res).unwrap_or_default()),
-        Err(e) => AppdResponse::err(e.to_string()),
+        Err(e) => {
+            // Fall back to direct `flatpak run` if installed on disk even if not yet in registry
+            if let Some(scope) = flatpak_store::installed_scope(target) {
+                let mut cmd = Command::new("flatpak");
+                cmd.arg("run").arg(scope).arg(target).args(args);
+                match cmd.spawn() {
+                    Ok(_) => AppdResponse::ok(serde_json::json!({
+                        "exit_code": 0,
+                        "stdout": "",
+                        "stderr": "",
+                    })),
+                    Err(fe) => {
+                        log::warn!("flatpak run {} failed: {}", target, fe);
+                        AppdResponse::err("Couldn't open this app right now. Try restarting the computer or reinstalling it.")
+                    }
+                }
+            } else {
+                AppdResponse::err(e.to_string())
+            }
+        }
     }
 }
 
-/// Atomically records an Apply job and executes the provider transaction on a worker thread
-/// OUTSIDE the DaemonState mutex so searches, shell queries, and Cancel never block.
+#[cfg(unix)]
+fn remove_flatpak_unlocked(daemon: &Mutex<DaemonState>, id: &str, confirmed: bool) -> AppdResponse {
+    if !confirmed {
+        return AppdResponse::err_coded(
+            IpcErrorCode::NotConfirmed,
+            "Please confirm before removing this app.",
+        );
+    }
+    match flatpak_store::remove(id) {
+        Ok(()) => {
+            if let Ok(mut st) = daemon.lock() {
+                let _ = st.registry.reconcile();
+            }
+            AppdResponse::ok(serde_json::json!({
+                "id": id,
+                "mode": RemovalMode::UninstallProvider,
+                "provider_uninstalled": true,
+                "documents_preserved": true
+            }))
+        }
+        Err(flatpak_store::FlatpakError::Failed(msg)) => AppdResponse::err(msg),
+        Err(flatpak_store::FlatpakError::Cancelled) => AppdResponse::err("Removal cancelled."),
+    }
+}
+
+#[cfg(unix)]
+fn check_store_updates_unlocked(daemon: &Mutex<DaemonState>) -> AppdResponse {
+    match flatpak_store::pending_updates() {
+        Ok(map) => {
+            let st = daemon.lock().ok();
+            let updates: Vec<serde_json::Value> = map
+                .into_iter()
+                .map(|(id, version)| {
+                    let entry = st.as_ref().and_then(|s| s.catalog.store_find(&id));
+                    serde_json::json!({
+                        "id": id,
+                        "version": version,
+                        "name": entry.as_ref().map(|e| e.name.clone()).unwrap_or_else(|| {
+                            id.split('.').last().unwrap_or(&id).to_string()
+                        }),
+                        "summary": entry.as_ref().map(|e| e.summary.clone()).unwrap_or_default(),
+                        "icon": entry.as_ref().map(|e| e.icon.clone()).unwrap_or_else(|| id.clone()),
+                    })
+                })
+                .collect();
+            AppdResponse::ok(serde_json::json!({
+                "updates": updates,
+                "error": serde_json::Value::Null,
+            }))
+        }
+        Err(flatpak_store::FlatpakError::Failed(msg)) => AppdResponse::ok(serde_json::json!({
+            "updates": [],
+            "error": msg,
+        })),
+        Err(flatpak_store::FlatpakError::Cancelled) => AppdResponse::ok(serde_json::json!({
+            "updates": [],
+            "error": "Update check was cancelled.",
+        })),
+    }
+}
+
+/// Atomically records an Apply job and executes the provider transaction on a background thread
+/// OUTSIDE the DaemonState mutex so searches, progress polling, and Cancel never block.
 #[cfg(unix)]
 fn apply_and_spawn(
-    daemon: &Mutex<DaemonState>,
+    daemon: &Arc<Mutex<DaemonState>>,
     caller_uid: u32,
     plan_id: &str,
     idempotency_token: &str,
@@ -301,7 +398,7 @@ fn apply_and_spawn(
             "Apply requires confirmed=true for the resolved plan",
         );
     }
-    let (job_id, created, plan, cancel_flag, _journal_path) = {
+    let (job_id, created, plan, cancel_flag) = {
         let Ok(mut st) = daemon.lock() else {
             return AppdResponse::err_coded(IpcErrorCode::Internal, "daemon state unavailable");
         };
@@ -322,20 +419,33 @@ fn apply_and_spawn(
                     .entry(job_id.clone())
                     .or_insert_with(|| Arc::new(AtomicBool::new(false)))
                     .clone();
+                if created {
+                    let msg = match plan.offer_key.provider.as_str() {
+                        "flatpak_update" => "Getting ready to update…",
+                        _ => "Getting ready to install…",
+                    };
+                    let _ = st.journal.record_event(
+                        &job_id,
+                        JobPhase::Staging,
+                        0,
+                        Some(plan.required_bytes),
+                        msg,
+                        None,
+                    );
+                }
                 let _ = st.journal.save_atomic(&st.journal_path);
-                (job_id, created, plan, flag, st.journal_path.clone())
+                (job_id, created, plan, flag)
             }
             Err(e) => return AppdResponse::err_coded(IpcErrorCode::Conflict, e),
         }
     };
 
     if created {
-        // NOTE: caller in serve_connection receives &Mutex<DaemonState>; spawn directly when
-        // Arc is available via the global helper below. Execute inline-detached on a thread using
-        // a fresh disk-backed journal + registry handoff if needed — instead, run provider job
-        // synchronously here? No: record staging and dispatch via execute_provider_job on a
-        // helper thread that updates install-journal.json atomically and calls Reconcile!
-        let _ = run_provider_job(daemon, caller_uid, &job_id, &plan, &cancel_flag);
+        let daemon_bg = Arc::clone(daemon);
+        let job_bg = job_id.clone();
+        std::thread::spawn(move || {
+            let _ = run_provider_job(&daemon_bg, caller_uid, &job_bg, &plan, &cancel_flag);
+        });
     }
 
     let phase = daemon
@@ -372,17 +482,53 @@ fn run_provider_job(
     };
 
     if cancel_flag.load(Ordering::Acquire) {
-        record(JobPhase::Cancelled, 0, "Cancelled before execution", None);
+        record(JobPhase::Cancelled, 0, "Cancelled before starting.", None);
         return Ok(());
     }
 
     let prov = plan.offer_key.provider.as_str();
     let target = plan.offer_key.upstream_id.as_str();
-    let scope_flag = if plan.offer_key.scope == "system" {
-        "--system"
-    } else {
-        "--user"
-    };
+
+    if prov == "flatpak" || prov == "flatpak_update" {
+        let is_update = prov == "flatpak_update";
+        let res = flatpak_store::transact(
+            prov,
+            target,
+            cancel_flag,
+            || record(JobPhase::Pending, 0, "Waiting for another app to finish…", None),
+            |pct| {
+                let label = if is_update {
+                    "Updating…"
+                } else {
+                    "Downloading and installing…"
+                };
+                record(JobPhase::Staging, pct as u64, label, None);
+            },
+        );
+        return match res {
+            Ok(()) => {
+                record(JobPhase::Committing, 99, "Finishing up…", None);
+                if let Ok(mut st) = daemon.lock() {
+                    let _ = st.registry.reconcile();
+                }
+                let done_msg = if is_update {
+                    "Up to date"
+                } else {
+                    "Ready to open"
+                };
+                record(JobPhase::Committed, 100, done_msg, None);
+                Ok(())
+            }
+            Err(flatpak_store::FlatpakError::Cancelled) => {
+                record(JobPhase::Cancelled, 0, "Cancelled.", None);
+                Ok(())
+            }
+            Err(flatpak_store::FlatpakError::Failed(msg)) => {
+                record(JobPhase::Failed, 0, &msg, Some(msg.clone()));
+                Err(msg)
+            }
+        };
+    }
 
     record(
         JobPhase::Staging,
@@ -392,21 +538,6 @@ fn run_provider_job(
     );
 
     let outcome: Result<String, String> = match prov {
-        "flatpak" => {
-            if !conjunction_core::desktop_entry::is_executable_available("flatpak") {
-                Err("flatpak CLI is not installed on this host".to_string())
-            } else {
-                let out = Command::new("flatpak")
-                    .args(["install", scope_flag, "-y", "--noninteractive", target])
-                    .output()
-                    .map_err(|e| format!("failed to launch flatpak: {}", e))?;
-                if out.status.success() {
-                    Ok(format!("Installed Flatpak {}", target))
-                } else {
-                    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-                }
-            }
-        }
         "homebrew" => {
             let probe = probe_homebrew(caller_uid);
             if !probe.safe_to_use {
@@ -440,24 +571,24 @@ fn run_provider_job(
         "fdroid" | "android" => {
             let path = PathBuf::from(target);
             if !path.is_file() {
-                Err("Remote F-Droid download requires network-verified APK file; select a local .apk or configure a signed F-Droid repo.".to_string())
+                Err("This Android app isn't available to download automatically yet. Open a downloaded .apk file to install it.".to_string())
             } else {
                 let info = inspect_apk_file(&path, conjunction_core::bundle::host_arch())?;
                 if !info.compatible_with_host {
                     Err(info
                         .abi_mismatch_reason
-                        .unwrap_or_else(|| "APK ABI mismatch".to_string()))
+                        .unwrap_or_else(|| "This Android app isn't compatible with this computer's processor.".to_string()))
                 } else {
                     let readiness = probe_android_readiness();
                     if !readiness.eligible {
-                        Err(readiness.blocking_reasons.join("; "))
+                        Err("Android app support isn't set up on this computer yet.".to_string())
                     } else {
                         let out = Command::new("waydroid")
                             .args(["app", "install", target])
                             .output()
                             .map_err(|e| format!("failed to launch waydroid: {}", e))?;
                         if out.status.success() {
-                            Ok(format!("Installed Android APK {}", target))
+                            Ok(format!("Installed Android app {}", target))
                         } else {
                             Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
                         }
@@ -466,24 +597,24 @@ fn run_provider_job(
             }
         }
         "mac_paired" => Err(
-            "macOS apps run on a paired eligible Mac (direct or Virtualization.framework VM), not locally on Linux."
+            "This app is made for macOS. Pair a Mac in Settings to use it from here."
                 .to_string(),
         ),
         "windows" => Err(format!(
-            "Windows offer '{}' requires a local installer (.exe/.msi) opened via conj-open or an official client (Steam/Proton).",
+            "To install '{}', download its Windows installer (.exe or .msi) and double-click it.",
             target
         )),
-        other => Err(format!("provider '{}' does not support automatic installs yet", other)),
+        other => Err(format!("Automatic install isn't supported for '{}' yet.", other)),
     };
 
     if cancel_flag.load(Ordering::Acquire) {
-        record(JobPhase::Cancelled, 0, "Cancelled", None);
+        record(JobPhase::Cancelled, 0, "Cancelled.", None);
         return Ok(());
     }
 
     match outcome {
         Ok(msg) => {
-            record(JobPhase::Committing, plan.required_bytes, "Reconciling desktop registry", None);
+            record(JobPhase::Committing, plan.required_bytes, "Finishing up…", None);
             if let Ok(mut st) = daemon.lock() {
                 let _ = st.registry.reconcile();
             }
@@ -491,7 +622,7 @@ fn run_provider_job(
             Ok(())
         }
         Err(err) => {
-            record(JobPhase::Failed, 0, "Installation failed", Some(err.clone()));
+            record(JobPhase::Failed, 0, "Couldn't install this app", Some(err.clone()));
             Err(err)
         }
     }
@@ -499,6 +630,10 @@ fn run_provider_job(
 
 #[cfg(unix)]
 fn refresh_catalog_unlocked(daemon: &Mutex<DaemonState>) -> AppdResponse {
+    let refresh_error = flatpak_store::refresh_app_list().err().map(|e| match e {
+        flatpak_store::FlatpakError::Failed(m) => m,
+        flatpak_store::FlatpakError::Cancelled => "Cancelled.".to_string(),
+    });
     let prev_gen = daemon.lock().map(|s| s.catalog.generation).unwrap_or(0);
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -507,14 +642,28 @@ fn refresh_catalog_unlocked(daemon: &Mutex<DaemonState>) -> AppdResponse {
     let fresh = refresh_local_catalog(prev_gen, now_s);
     let count = fresh.items.len();
     let gen_num = fresh.generation;
-    if let Ok(mut st) = daemon.lock() {
+    let is_live = if let Ok(mut st) = daemon.lock() {
         let _ = CatalogIndex::save_generation_atomic(&st.catalog_path, fresh.clone());
         st.catalog = CatalogIndex::build(fresh);
-    }
+        st.catalog.store_is_live()
+    } else {
+        false
+    };
     AppdResponse::ok(serde_json::json!({
         "generation": gen_num,
         "item_count": count,
+        "is_live": is_live,
+        "refresh_error": refresh_error,
     }))
+}
+
+fn store_entry_json(entry: StoreEntry) -> serde_json::Value {
+    let installed = entry.provider == "flatpak" && flatpak_store::installed_scope(&entry.id).is_some();
+    let mut v = serde_json::to_value(entry).unwrap_or_default();
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("installed".to_string(), serde_json::Value::Bool(installed));
+    }
+    v
 }
 
 fn now_ms() -> u64 {
@@ -590,6 +739,22 @@ fn handle_request(st: &mut DaemonState, caller_uid: u32, req: AppdRequest) -> Ap
             scope,
             version: _,
         } => {
+            let prov = provider.unwrap_or_else(|| "bundle".to_string());
+            if prov == "flatpak" && !conjunction_core::package::is_valid_flatpak_id(&target) {
+                return AppdResponse::err_coded(
+                    IpcErrorCode::InvalidRequest,
+                    "This app identifier isn't valid.",
+                );
+            }
+            if prov == "flatpak_update"
+                && target != flatpak_store::ALL_APPS
+                && !conjunction_core::package::is_valid_flatpak_id(&target)
+            {
+                return AppdResponse::err_coded(
+                    IpcErrorCode::InvalidRequest,
+                    "This app identifier isn't valid.",
+                );
+            }
             if !OfferKey::is_safe_id(&target) && !PathBuf::from(&target).exists() {
                 return AppdResponse::err_coded(
                     IpcErrorCode::InvalidRequest,
@@ -603,10 +768,16 @@ fn handle_request(st: &mut DaemonState, caller_uid: u32, req: AppdRequest) -> Ap
                     "scope must be 'user' or 'system'",
                 );
             }
+            let is_fp = prov == "flatpak" || prov == "flatpak_update";
             let t = now_ms();
+            let seq = PLAN_SEQ.fetch_add(1, Ordering::Relaxed);
             let offer_key = OfferKey {
-                provider: provider.unwrap_or_else(|| "bundle".to_string()),
-                origin: "local".to_string(),
+                provider: prov,
+                origin: if is_fp {
+                    "flathub".to_string()
+                } else {
+                    "local".to_string()
+                },
                 upstream_id: target
                     .chars()
                     .map(|c| {
@@ -624,14 +795,14 @@ fn handle_request(st: &mut DaemonState, caller_uid: u32, req: AppdRequest) -> Ap
             if let Err(e) = offer_key.validate() {
                 return AppdResponse::err_coded(IpcErrorCode::InvalidRequest, e);
             }
-            let plan_id = format!("plan_{}", t);
+            let plan_id = format!("plan_{}_{}", t, seq);
             let plan = InstallPlan {
                 plan_id: plan_id.clone(),
                 caller_uid,
                 offer_key,
                 target_version: "resolved".to_string(),
                 expected_sha256: None,
-                required_bytes: 0,
+                required_bytes: if is_fp { 100 } else { 0 },
                 rollback_supported: true,
                 permission_diff: vec![],
                 touched_apps: vec![],
@@ -744,7 +915,7 @@ fn handle_request(st: &mut DaemonState, caller_uid: u32, req: AppdRequest) -> Ap
         }
 
         AppdRequest::ListJobs { offset, limit } => {
-            let cap = limit.max(1).min(200);
+            let cap = limit.clamp(1, 200);
             let total = st.journal.jobs.len();
             let page: Vec<_> = st.journal.jobs.values().skip(offset).take(cap).cloned().collect();
             AppdResponse::ok(serde_json::json!({ "total": total, "jobs": page }))
@@ -772,18 +943,93 @@ fn handle_request(st: &mut DaemonState, caller_uid: u32, req: AppdRequest) -> Ap
             offset,
             limit,
         } => {
-            let cat = category.as_deref().and_then(|c| match c {
-                "apps" => Some(CatalogCategory::Apps),
-                "games" => Some(CatalogCategory::Games),
-                "cli" => Some(CatalogCategory::Cli),
-                _ => None,
-            });
-            let (total, results) = st.catalog.search(&query, cat, offset, limit);
-            AppdResponse::ok(serde_json::json!({
-                "generation": st.catalog.generation,
-                "total": total,
-                "results": results,
-            }))
+            let is_live = st.catalog.store_is_live();
+            match category.as_deref() {
+                Some("store_home") => {
+                    let groups: Vec<serde_json::Value> = st
+                        .catalog
+                        .store_home()
+                        .into_iter()
+                        .map(|(id, title, apps)| {
+                            let apps_json: Vec<serde_json::Value> =
+                                apps.into_iter().map(store_entry_json).collect();
+                            serde_json::json!({ "id": id, "title": title, "apps": apps_json })
+                        })
+                        .collect();
+                    let total: usize = groups
+                        .iter()
+                        .map(|g| g.get("apps").and_then(|a| a.as_array()).map(|a| a.len()).unwrap_or(0))
+                        .sum();
+                    AppdResponse::ok(serde_json::json!({
+                        "generation": st.catalog.generation,
+                        "is_live": is_live,
+                        "total": total,
+                        "groups": groups,
+                        "results": [],
+                    }))
+                }
+                Some("store_item") => {
+                    let item = st.catalog.store_find(&query).map(store_entry_json);
+                    AppdResponse::ok(serde_json::json!({
+                        "generation": st.catalog.generation,
+                        "is_live": is_live,
+                        "item": item,
+                    }))
+                }
+                Some("store") => {
+                    let (total, entries) =
+                        st.catalog.store_search(&query, None, false, offset, limit, false);
+                    let results: Vec<serde_json::Value> =
+                        entries.into_iter().map(store_entry_json).collect();
+                    AppdResponse::ok(serde_json::json!({
+                        "generation": st.catalog.generation,
+                        "is_live": is_live,
+                        "total": total,
+                        "results": results,
+                    }))
+                }
+                Some("store_advanced") => {
+                    let (total, entries) =
+                        st.catalog.store_search(&query, None, true, offset, limit, false);
+                    let results: Vec<serde_json::Value> =
+                        entries.into_iter().map(store_entry_json).collect();
+                    AppdResponse::ok(serde_json::json!({
+                        "generation": st.catalog.generation,
+                        "is_live": is_live,
+                        "total": total,
+                        "results": results,
+                    }))
+                }
+                Some(c) if c.starts_with("store_group:") => {
+                    let gid = c.trim_start_matches("store_group:");
+                    let (total, entries) =
+                        st.catalog.store_search(&query, Some(gid), false, offset, limit, false);
+                    let results: Vec<serde_json::Value> =
+                        entries.into_iter().map(store_entry_json).collect();
+                    AppdResponse::ok(serde_json::json!({
+                        "generation": st.catalog.generation,
+                        "is_live": is_live,
+                        "group": gid,
+                        "total": total,
+                        "results": results,
+                    }))
+                }
+                _ => {
+                    let cat = category.as_deref().and_then(|c| match c {
+                        "apps" => Some(CatalogCategory::Apps),
+                        "games" => Some(CatalogCategory::Games),
+                        "cli" => Some(CatalogCategory::Cli),
+                        _ => None,
+                    });
+                    let (total, results) = st.catalog.search(&query, cat, offset, limit);
+                    AppdResponse::ok(serde_json::json!({
+                        "generation": st.catalog.generation,
+                        "is_live": is_live,
+                        "total": total,
+                        "results": results,
+                    }))
+                }
+            }
         }
 
         AppdRequest::CatalogRefresh => {
@@ -800,6 +1046,7 @@ fn handle_request(st: &mut DaemonState, caller_uid: u32, req: AppdRequest) -> Ap
             AppdResponse::ok(serde_json::json!({
                 "generation": gen_num,
                 "item_count": count,
+                "is_live": st.catalog.store_is_live(),
             }))
         }
 

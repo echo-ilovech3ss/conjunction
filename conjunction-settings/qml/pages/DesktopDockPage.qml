@@ -271,7 +271,7 @@ ScrollView {
                     ColumnLayout {
                         Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
                         Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Minimize Windows Using"; font: Typography.headline; color: Theme.textPrimary; elide: Text.ElideRight }
-                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Genie Effect (425 ms mesh) or Scale Effect (203 ms)"; font: Typography.caption; color: Theme.textSecondary; elide: Text.ElideRight }
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Smooth swoop or simple shrink"; font: Typography.caption; color: Theme.textSecondary; elide: Text.ElideRight }
                     }
                     Controls.SegmentedControl {
                         Layout.maximumWidth: 160
