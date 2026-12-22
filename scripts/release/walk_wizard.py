@@ -78,6 +78,10 @@ class Screen:
                     return ((x - run + 1 + end) // 2, y - 16)
         return None
 
+    def on_desktop(self):
+        """The first-run window is open. A black screen or the login screen is not the desktop."""
+        return bool(self.find("Get started") or self.find("Set up later"))
+
     def press_main(self):
         at = self.main_button()
         if at:
@@ -167,9 +171,17 @@ def sign_in(s, pause):
     if pause:
         s.look("password-typed")
     s.keys("ret")
-    for wait in (1, 2, 4, 10, 15):
-        time.sleep(wait)
+    end = time.time() + 60
+    while time.time() < end:
+        time.sleep(2)
         s.look("after-login")
+        if s.on_desktop():
+            took = 60 - (end - time.time())
+            time.sleep(8)
+            s.look("desktop")
+            print(f"Desktop visible after about {took:.0f} s", flush=True)
+            return took < 20
+    return False
 
 
 def first_sign_in(work, name, pause):
@@ -184,9 +196,8 @@ def first_sign_in(work, name, pause):
         s.wait(["Test Person", "Test"], 300, "login")
         time.sleep(8)
         s.look("login-ready")
-        sign_in(s, pause)
+        ok = sign_in(s, pause)
         print(f"{name}: screen after signing in:", s.text())
-        ok = not (s.find("Test Person") and not s.find("Welcome"))
     finally:
         # A clean shutdown writes the logs to disk.
         vm.qmp(str(sock), {"execute": "system_powerdown"})

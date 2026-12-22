@@ -14,7 +14,7 @@ permissions:
 env:
   # A finished release build whose installer the wizard job clicks through.
   RELEASE_RUN: "51086383795"
-  RELEASE_TAG: v45.1-beta.5
+  RELEASE_TAG: v45.1-beta.7
 
 concurrency:
   group: installer-${{ github.ref }}

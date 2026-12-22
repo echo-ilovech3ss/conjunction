@@ -366,6 +366,9 @@ RUN set -euo pipefail; \
     systemctl disable plasmalogin.service 2>/dev/null || true; \
     rm -f /etc/systemd/system/display-manager.service; \
     systemctl enable --force sddm.service 2>/dev/null || true; \
+    # Start the desktop only after the login screen has closed (see the script).
+    sed -i 's/\r$//' /usr/libexec/conjunction-wait-for-greeter; chmod 0755 /usr/libexec/conjunction-wait-for-greeter; \
+    printf 'session     optional      pam_exec.so quiet /usr/libexec/conjunction-wait-for-greeter\n' >> /etc/pam.d/sddm; \
     systemctl --global enable conj-appd.service conj-notificationd.service conj-shelld.service; \
     mkdir -p /usr/lib/systemd/user/graphical-session.target.wants; \
     ln -sfn ../conj-appd.service /usr/lib/systemd/user/graphical-session.target.wants/conj-appd.service; \

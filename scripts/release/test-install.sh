@@ -125,7 +125,35 @@ python3 "$here/vm.py" boot.qmp type tester123; sleep 1; shot boot 7-login-typed
 python3 "$here/vm.py" boot.qmp key ret
 for t in 1 3 6 20; do sleep "$t"; shot boot "7-login-after-$t"; done
 check "signs in with a password" pgrep -x conj-shelld
-s 'loginctl --no-pager; sudo journalctl -b --no-pager -u sddm -u user@1000; sudo journalctl -b --no-pager -t sddm -t sddm-helper -t sddm-greeter-qt6 -t kwin_wayland -t audit -t unix_chkpwd; journalctl --user -b --no-pager | tail -300; cat /etc/sddm.conf.d/* /usr/lib/sddm/sddm.conf.d/*; sudo cat /var/lib/sddm/state.conf; ls /usr/share/wayland-sessions /usr/share/xsessions' > sign-in.txt 2>&1 || true
+
+# Sign out and in again several times. The desktop must be there within seconds, every time.
+sign_in_rounds() { # LABEL COUNT
+    local i t0 took slow=0
+    for i in $(seq 1 "$2"); do
+        s 'systemctl --user stop conjunction-session.target' || true
+        sleep 12
+        if s 'pgrep -x conj-shelld' >/dev/null; then echo "$1 $i: did not sign out" | tee -a sign-in-times.txt; slow=$((slow + 1)); continue; fi
+        [ "$i" = 1 ] && shot boot "8-$1-signed-out"
+        python3 "$here/vm.py" boot.qmp type tester123; python3 "$here/vm.py" boot.qmp key ret
+        t0=$(date +%s%N)
+        for _ in $(seq 1 120); do s 'pgrep -x conj-shelld' >/dev/null && break; sleep 0.3; done
+        took=$(( ($(date +%s%N) - t0) / 1000000 ))
+        echo "$1 $i: $took ms" | tee -a sign-in-times.txt
+        [ "$took" -lt 10000 ] || { slow=$((slow + 1)); shot boot "8-$1-slow-$i"; }
+        sleep 4
+    done
+    echo "$1: $slow of $2 slow" | tee -a sign-in-times.txt
+    [ "$slow" = 0 ]
+}
+waiter=usr/libexec/conjunction-wait-for-greeter
+if [ -n "${SIGN_IN_ONLY:-}" ] && ! s "test -e /$waiter"; then
+    # An image from before this fix: measure it first, then add the fix to the running system.
+    sign_in_rounds before 12 || true
+    s "sudo bootc usr-overlay && sudo tee /$waiter >/dev/null && sudo chmod 755 /$waiter && sudo restorecon /$waiter &&
+       echo 'session optional pam_exec.so quiet /$waiter' | sudo tee -a /etc/pam.d/sddm" < "$here/../../os/files/$waiter"
+fi
+if sign_in_rounds after "$([ -n "${SIGN_IN_ONLY:-}" ] && echo 12 || echo 6)"; then echo "PASS  every sign-in is quick"; else echo "FAIL  every sign-in is quick"; fail=1; fi | tee -a checks.txt
+s 'loginctl --no-pager; sudo journalctl -b --no-pager -t conjunction-login; sudo cat /etc/pam.d/sddm; sudo journalctl -b --no-pager -u sddm -u user@1000; sudo journalctl -b --no-pager -t sddm -t sddm-helper -t sddm-greeter-qt6 -t kwin_wayland -t audit -t unix_chkpwd; journalctl --user -b --no-pager | tail -300; cat /etc/sddm.conf.d/* /usr/lib/sddm/sddm.conf.d/*; sudo cat /var/lib/sddm/state.conf; ls /usr/share/wayland-sessions /usr/share/xsessions' > sign-in.txt 2>&1 || true
 s 'sudo systemctl poweroff' || true
 sleep 15; stop boot
 echo "::endgroup::"
