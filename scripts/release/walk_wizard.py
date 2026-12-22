@@ -129,14 +129,10 @@ def fill_account(s):
     s.click("Full name", right_of=250)
     vm.type_text(s.sock, "Test Person")
     s.look("account-name")
-    for label in ("Passphrase", "Password"):
-        if s.click(label, right_of=250):
-            break
+    s.keys("tab", "tab")  # past the user name, which fills itself in
     vm.type_text(s.sock, PASSWORD)
     s.look("account-password")
-    for label in ("Confirm passphrase", "Confirm password"):
-        if s.click(label, right_of=250):
-            break
+    s.keys("tab", "tab")  # past the "show" button
     vm.type_text(s.sock, PASSWORD)
     time.sleep(3)
 
