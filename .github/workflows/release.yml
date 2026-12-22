@@ -78,7 +78,7 @@ jobs:
       - name: Prepare virtual machine tools
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
-          sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso
+          sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso ffmpeg
           sudo chmod 666 /dev/kvm
       - uses: actions/download-artifact@v4
         with: { name: "${{ matrix.iso }}" }
@@ -92,6 +92,7 @@ jobs:
             vm/shots
             vm/*.log
             vm/*.txt
+            vm/*.mp4
           retention-days: 14
 
   publish:

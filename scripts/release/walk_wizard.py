@@ -19,6 +19,7 @@ import vm
 
 W, H = 1280, 800
 OVMF = Path("/usr/share/OVMF")
+MAIN_COLOUR = (0xb1, 0x4e, 0x30)  # --cj-terra in the installer theme
 PASSWORD = "sunny-harbor-42"
 
 
@@ -57,6 +58,31 @@ class Screen:
                 x0, x1 = part[0][1], part[-1][1] + part[-1][3]
                 hit = ((x0 + x1) // 2, part[0][2] + part[0][4] // 2)
         return hit
+
+    def main_button(self):
+        """Centre of the lowest button in the theme's main colour. OCR often misses
+        light text inside a rounded button, so this looks for the colour."""
+        png = sorted(self.shots.glob("*.png"))[-1]
+        raw = subprocess.run(["convert", png, "-depth", "8", "rgb:-"], capture_output=True, check=True).stdout
+        for y in range(H - 1, 0, -1):
+            run = 0
+            for x in range(W):
+                i = (y * W + x) * 3
+                near = all(abs(raw[i + c] - MAIN_COLOUR[c]) < 6 for c in range(3))
+                run = run + 1 if near else 0
+                if run >= 50:
+                    end = x
+                    while end + 1 < W and abs(raw[(y * W + end + 1) * 3] - MAIN_COLOUR[0]) < 6:
+                        end += 1
+                    return ((x - run + 1 + end) // 2, y - 16)
+        return None
+
+    def press_main(self):
+        at = self.main_button()
+        if at:
+            print(f"main button at {at}", flush=True)
+            vm.click(self.sock, *at, W, H)
+        return bool(at)
 
     def click(self, phrase, right_of=0):
         at = self.find(phrase, right_of)
@@ -116,26 +142,22 @@ def fill_account(s):
 def install(s):
     s.wait(["Welcome"], 420, "starting", every=10)
     time.sleep(5)
-    filled = False
-    for step in range(16):
+    filled, stuck = False, 0
+    for step in range(20):
         s.look(f"wizard-{step:02d}")
         if s.find("Full name", right_of=250) and not filled:
             fill_account(s)
             filled = True
             s.look("account-filled")
-        if filled and not s.find("Next", right_of=250):
-            break
-        if not s.click("Next", right_of=250):
-            raise SystemExit(f"No Next button. Screen: {s.text()}")
+        if not s.find("Review and install"):
+            break  # the step list is gone, so the install has started
+        if not s.press_main():
+            # A greyed-out button can mean the page is still loading or wants a tick.
+            stuck += 1
+            if stuck > 6:
+                raise SystemExit(f"The main button never became available. Screen: {s.text()}")
+            s.click("understand that", right_of=250)
         time.sleep(8)
-    s.look("review")
-    # The last page asks for confirmation before erasing.
-    for label in ("understand that", "Erase data and install", "Install", "Begin installation"):
-        if s.click(label, right_of=250):
-            time.sleep(4)
-            s.look("confirm")
-        if s.find("Installing") or s.find("installation progress"):
-            break
     done = s.wait(["Installation completed", "Successfully installed", "Installation failed"], 2400, "installing", every=30)
     if done == "Installation failed":
         raise SystemExit(s.text())

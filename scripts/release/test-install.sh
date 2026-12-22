@@ -13,14 +13,14 @@ qemu-img create -q -f qcow2 disk.qcow2 60G
 
 vm() { # name, extra args...
     local name="$1"; shift
-    rm -f "$name.qmp"
+    rm -f "$name.qmp" record.qmp
     qemu-system-x86_64 -name "$name" -machine q35,accel=kvm -cpu host -smp 4 -m 8G \
         -drive if=pflash,format=raw,readonly=on,file=$code -drive if=pflash,format=raw,file=vars.fd \
         -drive file=disk.qcow2,if=virtio,cache=unsafe \
         -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22 \
         -device virtio-vga,xres=1280,yres=800 -display none -device virtio-rng-pci \
         -device qemu-xhci -device usb-tablet \
-        -serial "file:$name.serial.log" -qmp "unix:$name.qmp,server,nowait" "$@" &
+        -serial "file:$name.serial.log" -qmp "unix:$name.qmp,server,nowait" -qmp "unix:record.qmp,server,nowait" "$@" &
     vm_pid=$!
 }
 shot() { python3 "$here/vm.py" "$1.qmp" shot "$PWD/shots/$2.png" || true; }
@@ -63,6 +63,7 @@ echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-test
 mkdir -p /etc/sddm.conf.d
 printf '[Autologin]\nUser=tester\nSession=conjunction\n' > /etc/sddm.conf.d/90-test.conf
 systemctl enable sshd
+${EXTRA_POST:-}
 %end
 KS
 python3 -m http.server 8099 --bind 127.0.0.1 --directory http >/dev/null 2>&1 & http_pid=$!
@@ -92,7 +93,7 @@ check "login screen service"      systemctl is-active sddm
 check "desktop shell"             pgrep -x conj-shelld
 check "app service"               systemctl --user is-active conj-appd
 check "notifications"             systemctl --user is-active conj-notificationd
-check "first-run setup opened"    pgrep -x conjunction-setup
+check "first-run setup opened"    pgrep -f ^/usr/bin/conjunction-setup
 check "Flathub is ready"          "flatpak remotes --system | grep -q flathub"
 check "audio service"             systemctl --user is-active pipewire
 check "network"                   "nmcli -t -f STATE g | grep -q '^connected'"
@@ -102,15 +103,13 @@ check "update status readable"    "conj-update status --json | python3 -m json.t
 check "hardware status readable"  "conj-hardware status --json | python3 -m json.tool"
 check "Windows support installed" "command -v wine"
 check "follows the update channel" "sudo bootc status | grep -q ghcr.io/"
-s 'pkill -x conjunction-setup; mkdir -p ~/.config/conjunction; touch ~/.config/conjunction/setup-complete' || true
+s 'pkill -f ^/usr/bin/conjunction-setup; mkdir -p ~/.config/conjunction; touch ~/.config/conjunction/setup-complete' || true
 sleep 4; shot boot 5-desktop
 gui() { s "systemd-run --user --collect --quiet $1" || true; sleep "$2"; shot boot "$3"; }
 gui "/usr/bin/conjunction-software" 45 6-store
-s 'pkill -x conjunction-software' || true
-gui "/usr/bin/conjunction-settings" 12 7-settings
-s 'pkill -x conjunction-settings' || true
-gui "/usr/bin/conjunction-files" 12 8-files
-s 'pkill -x conjunction-files' || true
+s 'pkill -f ^/usr/bin/conjunction-software' || true
+python3 "$here/desktop_tour.py" "$PWD" || true
+sed -n '/^\(PASS\|FAIL\)/p' tour.txt >> checks.txt
 check "installs an app from the store backend" "sudo flatpak install -y --noninteractive flathub org.gnome.Calculator"
 s 'journalctl -b --no-pager -p warning; journalctl --user -b --no-pager | tail -400; free -m' > journal.txt || true
 s 'sudo systemctl poweroff' || true

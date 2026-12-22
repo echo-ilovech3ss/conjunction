@@ -51,9 +51,11 @@ jobs:
       - name: Prepare tools
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
-          sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso
+          sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso ffmpeg
           sudo chmod 666 /dev/kvm
       - name: Install and boot
+        env:
+          EXTRA_POST: systemctl mask plasma-setup.service # images before v45.1-beta.5 lack this
         run: bash scripts/release/test-install.sh out/Conjunction-Installer.iso vm ghcr.io/echo-ilovech3ss/conjunction:v45.1-beta.3
       - uses: actions/upload-artifact@v4
         if: always()
@@ -63,6 +65,7 @@ jobs:
             vm/shots
             vm/*.log
             vm/*.txt
+            vm/*.mp4
 
   wizard:
     needs: installer

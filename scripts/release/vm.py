@@ -38,16 +38,20 @@ def send_keys(keys):
     return {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in keys]}}
 
 
-def click(path, x, y, width, height):
-    """Click a pixel position on the USB tablet, which uses a 0..32767 range."""
+def move(path, x, y, width, height):
     def pos(axis, value, size):
         return {"type": "abs", "data": {"axis": axis, "value": value * 32767 // size}}
 
+    qmp(path, {"execute": "input-send-event", "arguments": {"events": [pos("x", x, width), pos("y", y, height)]}})
+
+
+def click(path, x, y, width, height):
+    """Click a pixel position on the USB tablet, which uses a 0..32767 range."""
     def button(down):
         return {"execute": "input-send-event",
                 "arguments": {"events": [{"type": "btn", "data": {"button": "left", "down": down}}]}}
 
-    qmp(path, {"execute": "input-send-event", "arguments": {"events": [pos("x", x, width), pos("y", y, height)]}})
+    move(path, x, y, width, height)
     time.sleep(0.3)
     qmp(path, button(True))
     time.sleep(0.1)

@@ -14,6 +14,8 @@ if [ ! "$root/etc/os-release" -ef "$osr" ]; then cp "$osr" "$root/etc/os-release
 
 webui="$root/usr/share/cockpit/anaconda-webui"
 [ -d "$webui" ] || { echo "Web UI is missing from the installer" >&2; exit 1; }
+# Fedora's colours for the Web UI load after everything else and use !important.
+if [ -f "$root/usr/share/anaconda/pixmaps/webui.css" ]; then : > "$root/usr/share/anaconda/pixmaps/webui.css"; fi
 # Our own look, loaded after the stock styles.
 install -m 0644 "$here"/theme/* "$webui/"
 sed -i 's|</head>|    <link rel="stylesheet" href="conjunction.css">\n</head>|' "$webui/index.html"

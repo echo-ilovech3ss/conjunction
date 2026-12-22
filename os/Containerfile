@@ -359,6 +359,8 @@ RUN set -euo pipefail; \
     systemctl enable conj-sysd.service conj-rtc-mode.service conj-boot-order.service conj-update-refresh.service conj-update.timer greenboot-healthcheck.service greenboot-set-rollback-trigger.service; \
     systemctl mask bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service rpm-ostreed-automatic.timer 2>/dev/null || true; \
     systemctl disable waydroid-container.service 2>/dev/null || true; \
+    # KDE's own first-boot wizard would take over the screen; Conjunction has its own.
+    systemctl mask plasma-setup.service; \
     systemctl disable plasmalogin.service 2>/dev/null || true; \
     rm -f /etc/systemd/system/display-manager.service; \
     systemctl enable --force sddm.service 2>/dev/null || true; \
