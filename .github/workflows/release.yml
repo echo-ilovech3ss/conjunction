@@ -95,6 +95,32 @@ jobs:
             vm/*.mp4
           retention-days: 14
 
+  # Clicks through the installer like a person. Read its pictures before recommending a release.
+  wizard:
+    name: Install by mouse and keyboard
+    needs: installer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+          sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso imagemagick tesseract-ocr
+          sudo chmod 666 /dev/kvm
+      - uses: actions/download-artifact@v4
+        with: { name: Conjunction-Installer }
+      - name: Install, then sign in
+        run: python3 scripts/release/walk_wizard.py Conjunction-Installer.iso wizard "$IMAGE:$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-wizard
+          path: |
+            wizard/shots*
+            wizard/*.log
+          retention-days: 14
+
   publish:
     name: Publish release
     needs: test

@@ -9,6 +9,12 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+env:
+  # A finished release build whose installer the wizard job clicks through.
+  RELEASE_RUN: "51086383795"
+  RELEASE_TAG: v45.1-beta.5
 
 concurrency:
   group: installer-${{ github.ref }}
@@ -29,6 +35,7 @@ jobs:
           path: out
           key: installer-${{ hashFiles('os/installer/**') }}
       - name: Build the small installer
+        timeout-minutes: 45
         if: steps.iso.outputs.cache-hit != 'true'
         run: |
           mkdir -p out tmp
@@ -68,20 +75,23 @@ jobs:
             vm/*.mp4
 
   wizard:
-    needs: installer
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: Conjunction-Installer, path: out }
+        with:
+          name: Conjunction-Installer
+          path: out
+          run-id: ${{ env.RELEASE_RUN }}
+          github-token: ${{ github.token }}
       - name: Prepare tools
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
           sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso imagemagick tesseract-ocr
           sudo chmod 666 /dev/kvm
       - name: Install by mouse and keyboard, then sign in
-        run: python3 scripts/release/walk_wizard.py out/Conjunction-Installer.iso wizard ghcr.io/echo-ilovech3ss/conjunction:v45.1-beta.3
+        run: python3 scripts/release/walk_wizard.py out/Conjunction-Installer.iso wizard "ghcr.io/echo-ilovech3ss/conjunction:$RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

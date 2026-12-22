@@ -46,30 +46,30 @@ body.anaconda,
     border: 0;
 }
 
-/* Title bar */
-#anaconda-header-bar {
+/* Title bar: the first section of the page. The Web UI gives it no name of its own. */
+.anaconda .pf-v6-c-page__main-group > .pf-v6-c-page__main-section:first-child {
     background: transparent !important;
     color: #f4efe7;
     padding: 18px 40px 14px;
     border: 0 !important;
     box-shadow: none !important;
 }
-#anaconda-header-bar .logo {
+.anaconda .pf-v6-c-page__main-group > .pf-v6-c-page__main-section:first-child .logo {
     background-image: url("conjunction-logo.svg") !important;
     width: 34px;
     height: 34px;
     filter: none !important;
     mix-blend-mode: normal !important;
 }
-#anaconda-header-title h1 {
+.anaconda .pf-v6-c-page__main-group > .pf-v6-c-page__main-section:first-child h1 {
     color: #f4efe7 !important;
     font-size: 17px;
     font-weight: 600;
     letter-spacing: -0.01em;
     margin: 0;
 }
-#anaconda-header-bar .pf-v6-c-menu-toggle { --pf-v6-c-menu-toggle--Color: #f4efe7; color: #f4efe7; }
-#anaconda-header-bar .pf-v6-c-menu-toggle .pf-v6-svg { color: #f4efe7; fill: currentColor; }
+.anaconda .pf-v6-c-page__main-group > .pf-v6-c-page__main-section:first-child .pf-v6-c-menu-toggle { --pf-v6-c-menu-toggle--Color: #f4efe7; color: #f4efe7; }
+.anaconda .pf-v6-c-page__main-group > .pf-v6-c-page__main-section:first-child .pf-v6-c-menu-toggle .pf-v6-svg { color: #f4efe7; fill: currentColor; }
 
 /* The window */
 #installation-wizard,
@@ -193,7 +193,7 @@ body.anaconda,
 .anaconda-screen-progress-status-in-progress .pf-v6-c-empty-state__icon { --pf-v6-c-spinner--Color: var(--cj-terra); }
 
 @media (max-width: 62rem) {
-    #anaconda-header-bar { padding: 12px 20px; }
+    .anaconda .pf-v6-c-page__main-group > .pf-v6-c-page__main-section:first-child { padding: 12px 20px; }
     #installation-wizard,
     .anaconda-screen-progress-status { width: calc(100% - 24px); height: calc(100% - 12px); border-radius: 16px; }
     #installation-wizard .pf-v6-c-wizard__main-body { padding: 24px; }

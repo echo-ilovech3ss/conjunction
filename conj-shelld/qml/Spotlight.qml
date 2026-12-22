@@ -346,7 +346,7 @@ OverlayPanel {
                         Text {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            text: parent.parent.cur ? (parent.parent.cur.previewDetail || parent.parent.cur.subtitle || "") : ""
+                            text: parent.parent.cur ? (parent.parent.cur.previewDetail || "") : ""
                             color: Theme.secondaryLabelColor
                             font: Typography.callout
                             wrapMode: Text.Wrap
