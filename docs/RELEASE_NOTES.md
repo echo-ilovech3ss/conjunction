@@ -1,5 +1,6 @@
 **Conjunction OS is a preview.** Every release is installed and started in a virtual machine before it is
-published, but it has not been tried on many real PCs. Back up your files, and don't put it on your only computer.
+published, but it has not been tested on a real PC yet. Installing
+next to Windows and system updates are untested too. Use a spare computer, and back up your files first.
 
 ## Download
 
