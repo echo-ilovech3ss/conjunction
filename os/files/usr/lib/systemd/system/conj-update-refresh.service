@@ -1,0 +1,11 @@
+[Unit]
+Description=Conjunction: save current system version for unprivileged status
+Documentation=https://github.com/echo-ilovech3ss/conjunction
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/conj-update refresh
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,188 @@
+#!/usr/bin/python3 -I
+"""conj-update: friendly front end for bootc updates. Never restarts the PC.
+
+  status --json   no root; reads the summary saved by the last privileged run
+  check | install | rollback   root via pkexec, one JSON object per line
+  auto            conj-update.timer: quietly stage an update for the next restart
+  refresh         save the summary at boot
+"""
+import argparse
+import glob
+import json
+import os
+import subprocess
+import sys
+
+sys.path[:0] = ["/usr/lib/conjunction", os.path.dirname(os.path.realpath(__file__))]
+import conj_bootc as cb  # noqa: E402
+
+LOW_BATTERY = 40
+DOWNLOADING = "Downloading the update. You can keep using your PC."
+
+
+def withheld(state):
+    """True when the newest image is the one this PC went back from."""
+    new = cb.digest(state.get("available"))
+    return bool(new and new == cb.digest(state.get("rollback")) and new != cb.digest(state.get("booted")))
+
+
+def has_new(state):
+    new = cb.digest(state.get("available"))
+    return bool(new and not withheld(state)
+                and new not in (cb.digest(state.get("booted")), cb.digest(state.get("staged"))))
+
+
+def describe(state):
+    booted, staged, rollback = state.get("booted"), state.get("staged"), state.get("rollback")
+    queued = bool(state.get("rollback_queued"))
+    result = {
+        "state": "unknown",
+        "version": cb.label(booted),
+        "staged_version": "",
+        "can_rollback": bool(rollback and not queued),
+        "last_checked": state.get("last_checked"),
+        "message": "Conjunction has not checked for updates yet.",
+    }
+    if queued:
+        result.update(state="staged", staged_version=cb.label(rollback, booted),
+                      message="Restart to go back to the previous version.")
+    elif staged:
+        result.update(state="staged", staged_version=cb.label(staged, booted),
+                      message="An update is ready. It finishes the next time you restart.")
+    elif has_new(state):
+        result.update(state="available", message="An update is available.")
+    elif withheld(state):
+        result.update(state="up-to-date",
+                      message="You went back from the newest version. The next one will install as usual.")
+    elif booted and state.get("last_checked"):
+        result.update(state="up-to-date", message="Conjunction is up to date.")
+    return result
+
+
+def current_state():
+    if cb.is_root():
+        try:
+            return cb.refresh_state()
+        except (cb.PlainError, OSError):
+            pass
+    return cb.read_state()
+
+
+def do_check():
+    cb.progress(None, "Checking for updates.")
+    cb.require_online_origin(cb.refresh_state())
+    state = cb.check_registry()
+    cb.progress(100, describe(state)["message"])
+    return state
+
+
+def do_install(force=False):
+    state = cb.refresh_state()
+    cb.require_online_origin(state)
+    if state["rollback_queued"]:
+        raise cb.PlainError("You chose to go back to the previous version. Restart first, then update.")
+    cb.progress(None, "Checking for updates.")
+    state = cb.check_registry()
+    if has_new(state) or (force and withheld(state)):
+        cb.run_bootc(["upgrade"], DOWNLOADING)
+        state = cb.refresh_state()
+        if not state["staged"]:
+            raise cb.PlainError(cb.plain_error(""))
+    cb.progress(100, describe(state)["message"])
+    return state
+
+
+def do_rollback():
+    state = cb.refresh_state()
+    if not state["rollback_queued"]:  # a second `bootc rollback` would undo the first
+        if not state["rollback"]:
+            raise cb.PlainError("There is no previous version to go back to.")
+        cb.progress(None, "Preparing the previous version.")
+        out = subprocess.run(["bootc", "rollback"], capture_output=True, text=True)
+        if out.returncode != 0:
+            os.write(2, (out.stdout + out.stderr).encode("utf-8", "replace"))
+            raise cb.PlainError(cb.plain_error(out.stdout + out.stderr))
+        state = cb.refresh_state()
+        if not state["rollback_queued"]:
+            raise cb.PlainError(cb.plain_error(""))
+    cb.progress(100, describe(state)["message"])
+    return state
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def on_low_battery(root="/sys/class/power_supply"):
+    for path in glob.glob(os.path.join(root, "*")):
+        if _read(f"{path}/type") != "Battery" or _read(f"{path}/scope") == "Device":
+            continue
+        level = _read(f"{path}/capacity")
+        if _read(f"{path}/status") == "Discharging" and level.isdigit() and int(level) < LOW_BATTERY:
+            return True
+    return False
+
+
+def on_metered():
+    try:
+        out = subprocess.run(["busctl", "get-property", "org.freedesktop.NetworkManager",
+                              "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager",
+                              "Metered"], capture_output=True, text=True, timeout=20).stdout.split()
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return out[-1:] in (["1"], ["3"])  # yes, guess-yes
+
+
+def auto():
+    """Background run: being offline or busy is normal, so it never counts as a failure."""
+    if not cb.is_root():
+        print(cb.NOT_ROOT, file=sys.stderr)
+        return 1
+    if on_low_battery() or on_metered():
+        print("Skipped: low battery or metered connection.")
+        return 0
+    try:
+        with cb.lock():
+            state = cb.refresh_state()
+            cb.require_online_origin(state)
+            if state["rollback_queued"]:
+                return 0
+            if has_new(cb.check_registry()):
+                cb.run_bootc(["upgrade"], DOWNLOADING)
+                cb.refresh_state()
+    except cb.PlainError as err:
+        print(err)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="conj-update", description="Conjunction system updates")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("status").add_argument("--json", action="store_true")
+    sub.add_parser("install").add_argument("--force", action="store_true",
+                                           help="install even if this PC went back from this version")
+    for name in ("check", "rollback", "auto", "refresh"):
+        sub.add_parser(name)
+    args = parser.parse_args(argv)
+    if args.command == "status":
+        info = describe(current_state())
+        print(json.dumps(info) if args.json else info["message"])
+        return 0
+    if args.command == "auto":
+        return auto()
+    if args.command == "refresh":
+        try:
+            cb.refresh_state()
+        except cb.PlainError as err:
+            print(err, file=sys.stderr)
+        return 0
+    return cb.finish({"check": do_check, "rollback": do_rollback,
+                      "install": lambda: do_install(args.force)}[args.command])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

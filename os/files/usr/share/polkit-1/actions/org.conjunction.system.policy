@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Conjunction</vendor>
+  <vendor_url>https://github.com/echo-ilovech3ss/conjunction</vendor_url>
+
+  <action id="org.conjunction.system.hardware">
+    <description>Change graphics drivers</description>
+    <message>Enter your password to change the graphics driver on this computer.</message>
+    <icon_name>video-display</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/conj-hardware</annotate>
+  </action>
+
+  <action id="org.conjunction.system.update">
+    <description>Manage system updates</description>
+    <message>Enter your password to check for, install, or undo a Conjunction update.</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/conj-update</annotate>
+  </action>
+</policyconfig>

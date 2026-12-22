@@ -45,7 +45,7 @@ RUN set -euo pipefail; \
       /out/usr/share/themes \
       /out/usr/share/licenses/conjunction; \
     # Inter & Inter Display v4.1 (OFL-1.1)
-    curl -fsSL -o /tmp/Inter-4.1.zip https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip; \
+    curl --retry 5 --retry-all-errors -fsSL -o /tmp/Inter-4.1.zip https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip; \
     mkdir -p /tmp/inter-unpack; \
     unzip -q /tmp/Inter-4.1.zip -d /tmp/inter-unpack; \
     find /tmp/inter-unpack -type f \( -name 'InterVariable*.ttf' -o -path '*/extras/ttf/*.ttf' \) ! -path '*/hinted/*' \
@@ -59,9 +59,9 @@ RUN set -euo pipefail; \
     [ -n "${LICENSE_INTER}" ] && install -Dm644 "${LICENSE_INTER}" /out/usr/share/licenses/conjunction/Inter-OFL-1.1.txt; \
     rm -rf /tmp/Inter-4.1.zip /tmp/inter-unpack; \
     # Material Symbols Rounded variable font (Apache-2.0)
-    curl -fsSL -o "/out/usr/share/fonts/material-symbols/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf" \
+    curl --retry 5 --retry-all-errors -fsSL -o "/out/usr/share/fonts/material-symbols/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf" \
       "https://github.com/google/material-design-icons/raw/master/variablefont/MaterialSymbolsRounded%5BFILL%2CGRAD%2Copsz%2Cwght%5D.ttf"; \
-    curl -fsSL -o /out/usr/share/licenses/conjunction/MaterialSymbolsRounded-Apache-2.0.txt \
+    curl --retry 5 --retry-all-errors -fsSL -o /out/usr/share/licenses/conjunction/MaterialSymbolsRounded-Apache-2.0.txt \
       "https://raw.githubusercontent.com/google/material-design-icons/master/LICENSE"; \
     # MacTahoe icon theme (GPL-3.0)
     git clone --depth 1 https://github.com/vinceliuice/MacTahoe-icon-theme.git /tmp/MacTahoe-icon-theme; \
@@ -78,28 +78,28 @@ RUN set -euo pipefail; \
     rm -rf /tmp/MacTahoe-gtk-theme; \
     # Bibata Modern Cursors (GPL-3.0)
     for variant in Bibata-Modern-Classic Bibata-Modern-Ice; do \
-      curl -fsSL -o "/tmp/${variant}.tar.xz" \
+      curl --retry 5 --retry-all-errors -fsSL -o "/tmp/${variant}.tar.xz" \
         "https://github.com/ful1e5/Bibata_Cursor/releases/download/${BIBATA_VERSION}/${variant}.tar.xz"; \
       tar -xJf "/tmp/${variant}.tar.xz" -C /out/usr/share/icons; \
       rm -f "/tmp/${variant}.tar.xz"; \
     done; \
-    curl -fsSL -o /out/usr/share/licenses/conjunction/Bibata-Cursor-GPL-3.0.txt \
+    curl --retry 5 --retry-all-errors -fsSL -o /out/usr/share/licenses/conjunction/Bibata-Cursor-GPL-3.0.txt \
       "https://raw.githubusercontent.com/ful1e5/Bibata_Cursor/${BIBATA_VERSION}/LICENSE"; \
     # VKD3D-Proton (Direct3D 12 -> Vulkan DLLs for x86_64 & aarch64/FEX Windows compat, LGPL-2.1)
     mkdir -p /out/usr/share/conjunction/vkd3d-proton/x64 /out/usr/share/conjunction/vkd3d-proton/x86; \
-    curl -fsSL -o /tmp/vkd3d-proton.tar.zst \
+    curl --retry 5 --retry-all-errors -fsSL -o /tmp/vkd3d-proton.tar.zst \
       "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v${VKD3D_PROTON_VERSION}/vkd3d-proton-${VKD3D_PROTON_VERSION}.tar.zst"; \
     mkdir -p /tmp/vkd3d-unpack; \
     tar --zstd -xf /tmp/vkd3d-proton.tar.zst -C /tmp/vkd3d-unpack; \
     cp -a /tmp/vkd3d-unpack/vkd3d-proton-${VKD3D_PROTON_VERSION}/x64/*.dll /out/usr/share/conjunction/vkd3d-proton/x64/; \
     cp -a /tmp/vkd3d-unpack/vkd3d-proton-${VKD3D_PROTON_VERSION}/x86/*.dll /out/usr/share/conjunction/vkd3d-proton/x86/; \
-    curl -fsSL -o /out/usr/share/licenses/conjunction/vkd3d-proton-LGPL-2.1.txt \
+    curl --retry 5 --retry-all-errors -fsSL -o /out/usr/share/licenses/conjunction/vkd3d-proton-LGPL-2.1.txt \
       "https://raw.githubusercontent.com/HansKristian-Work/vkd3d-proton/v${VKD3D_PROTON_VERSION}/COPYING"; \
     rm -rf /tmp/vkd3d-proton.tar.zst /tmp/vkd3d-unpack; \
     # Portable x86_64 Wine-Proton WoW64 for FEX-Emu on aarch64
     if [ "$(uname -m)" = "aarch64" ]; then \
       mkdir -p /out/usr/share/conjunction/wine-x86_64 /out/usr/bin; \
-      curl -fsSL -o /tmp/wine-proton.tar.xz \
+      curl --retry 5 --retry-all-errors -fsSL -o /tmp/wine-proton.tar.xz \
         "https://github.com/Kron4ek/Wine-Builds/releases/download/${PROTON_WINE_VERSION}/wine-${PROTON_WINE_VERSION}-amd64-wow64.tar.xz"; \
       tar -xJf /tmp/wine-proton.tar.xz --strip-components=1 -C /out/usr/share/conjunction/wine-x86_64; \
       rm -f /tmp/wine-proton.tar.xz; \
@@ -182,6 +182,9 @@ RUN set -euo pipefail; \
     install -Dm755 "${R}/scripts/dual-boot/conj-reboot-windows.sh" /out/usr/bin/conj-reboot-windows; \
     install -Dm755 "${R}/scripts/dual-boot/conj_dualboot.py" /out/usr/bin/conj-dualboot; \
     install -Dm755 "${R}/scripts/dual-boot/sync-bt-keys-from-windows.py" /out/usr/bin/conj-sync-bt-keys; \
+    install -Dm644 "${R}/scripts/system/conj_bootc.py" /out/usr/lib/conjunction/conj_bootc.py; \
+    install -Dm755 "${R}/scripts/system/conj-hardware" /out/usr/bin/conj-hardware; \
+    install -Dm755 "${R}/scripts/system/conj-update" /out/usr/bin/conj-update; \
     install -Dm644 -t /out/usr/share/applications \
       "${R}/data/conjunction-files.desktop" \
       "${R}/data/conjunction-settings.desktop" \
@@ -242,7 +245,7 @@ COPY --from=builder /out/ /
 RUN set -euo pipefail; \
     export HOME=/tmp; \
     mkdir -p /etc/flatpak/remotes.d; \
-    curl -fsSL -o /etc/flatpak/remotes.d/flathub.flatpakrepo https://dl.flathub.org/repo/flathub.flatpakrepo; \
+    curl --retry 5 --retry-all-errors -fsSL -o /etc/flatpak/remotes.d/flathub.flatpakrepo https://dl.flathub.org/repo/flathub.flatpakrepo; \
     FEDORA_VER="$(rpm -E %fedora)"; \
     dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y \
       "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FEDORA_VER}.noarch.rpm" \
@@ -267,27 +270,30 @@ RUN set -euo pipefail; \
       libavcodec-freeworld \
       mesa-va-drivers-freeworld \
       gstreamer1-plugins-ugly \
-      gstreamer1-plugins-bad-freeworld; \
+      gstreamer1-plugins-bad-freeworld \
+      greenboot; \
     ARCH="$(uname -m)"; \
     # Cross-arch boot/login theming, on-demand Waydroid Android runtime (disabled at boot!),
-    # Windows compatibility helpers & metric-compatible Windows fonts
+    # Windows compatibility helpers, metric-compatible Windows fonts, and optional hardware extras
     dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --skip-unavailable \
       plymouth-plugin-script sddm sddm-wayland-plasma efibootmgr kdialog waydroid \
       icoutils 7zip p7zip-plugins liberation-fonts google-carlito-fonts google-caladea-fonts \
-      gamemode mangohud gamescope; \
+      gamemode mangohud gamescope \
+      steam-devices ifuse libimobiledevice-utils system-config-printer foomatic-db-ppds; \
     if [ "${ARCH}" = "x86_64" ]; then \
       # Fedora's own repos (the bazzite copr has no fedora-45 chroot).
       dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y \
         wine winetricks; \
-      dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --skip-unavailable \
+      dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --allowerasing --skip-unavailable \
         wine-dxvk dxvk-native libvkd3d mingw32-vkd3d umu-launcher protontricks \
-        wine-tahoma-fonts-system wine-times-new-roman-fonts-system; \
+        wine-tahoma-fonts-system wine-times-new-roman-fonts-system \
+        intel-media-driver libva-intel-driver; \
     elif [ "${ARCH}" = "aarch64" ]; then \
       # FEX-Emu (2604 in Fedora 45 main repo) + x86_64 Fedora RootFS + binfmt_misc + thunks + Box64
       # Exclude box64-binfmts weak dep so FEX exclusively owns x86/x86_64 binfmt_misc handlers.
       dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 --setopt=install_weak_deps=False install -y \
         fex-emu fex-emu-rootfs-fedora fex-emu-thunks fex-emu-utils box64; \
-      curl -fsSL -o /usr/bin/winetricks https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks; \
+      curl --retry 5 --retry-all-errors -fsSL -o /usr/bin/winetricks https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks; \
       chmod 0755 /usr/bin/winetricks; \
       # Global FEX configuration pointing to the Fedora x86_64 EROFS RootFS
       mkdir -p /usr/share/fex-emu /etc/skel/.fex-emu /etc/profile.d; \
@@ -330,7 +336,7 @@ RUN set -euo pipefail; \
     # Atomic writable /Applications backing directory
     ln -sfn var/Applications /Applications; \
     # Strip CRLF if present and fix permissions
-    sed -i 's/\r$//' /etc/xdg/plasma-workspace/env/conjunction-apps.sh /usr/bin/conj-dualboot /usr/bin/conj-reboot-windows; \
+    sed -i 's/\r$//' /etc/xdg/plasma-workspace/env/conjunction-apps.sh /usr/bin/conj-dualboot /usr/bin/conj-reboot-windows /usr/lib/conjunction/conj_bootc.py /usr/bin/conj-hardware /usr/bin/conj-update /usr/lib/greenboot/check/required.d/50-conjunction-display.sh; \
     chmod 0755 \
       /usr/bin/conjunction-session \
       /usr/bin/conjunction-session-init \
@@ -338,13 +344,18 @@ RUN set -euo pipefail; \
       /usr/bin/conj-reboot-windows \
       /usr/bin/conj-dualboot \
       /usr/bin/conj-sync-bt-keys \
+      /usr/bin/conj-hardware \
+      /usr/bin/conj-update \
+      /usr/lib/greenboot/check/required.d/50-conjunction-display.sh \
       /etc/xdg/plasma-workspace/env/conjunction-apps.sh \
       /usr/share/kio/servicemenus/conjunction-app.desktop \
       /usr/share/conjunction/Applications/Terminal.app/Contents/MacOS/conjunction-terminal; \
     chmod 0644 /etc/polkit-1/rules.d/50-conjunction-cdmg.rules; \
     # Enable system & user units (SDDM Wayland with Conjunction theme + conj-appd/shelld/notificationd)
     # Zero-idle policy: keep Waydroid container disabled at boot; started strictly on demand.
-    systemctl enable conj-sysd.service conj-rtc-mode.service conj-boot-order.service; \
+    # Staged updates only: mask auto-apply+reboot timers so the PC never restarts by surprise.
+    systemctl enable conj-sysd.service conj-rtc-mode.service conj-boot-order.service conj-update-refresh.service conj-update.timer greenboot-healthcheck.service greenboot-set-rollback-trigger.service; \
+    systemctl mask bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service rpm-ostreed-automatic.timer 2>/dev/null || true; \
     systemctl disable waydroid-container.service 2>/dev/null || true; \
     systemctl disable plasmalogin.service 2>/dev/null || true; \
     rm -f /etc/systemd/system/display-manager.service; \

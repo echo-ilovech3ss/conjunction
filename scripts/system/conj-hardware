@@ -1,0 +1,161 @@
+#!/usr/bin/python3 -I
+"""conj-hardware: graphics detection and NVIDIA driver switching. Never restarts the PC.
+
+  status --json                  no root
+  install-nvidia | use-standard  root via pkexec, one JSON object per line
+"""
+import argparse
+import glob
+import json
+import os
+import platform
+import shlex
+import subprocess
+import sys
+
+sys.path[:0] = ["/usr/lib/conjunction", os.path.dirname(os.path.realpath(__file__))]
+import conj_bootc as cb  # noqa: E402
+
+PCI_ROOT = "/sys/bus/pci/devices"
+SECURE_BOOT_VAR = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+VENDORS = {"10de": "NVIDIA", "1002": "AMD", "8086": "Intel", "1af4": "Virtual", "1234": "Virtual",
+           "15ad": "VMware", "80ee": "VirtualBox", "1414": "Microsoft"}
+# The open kernel modules start at Turing (GTX 16 / RTX 20); its first PCI id is 0x1e02.
+FIRST_TURING_ID = 0x1E00
+
+SECURE_BOOT_REASON = ("Secure Boot is on, and it blocks this NVIDIA driver. To use the driver, turn off "
+                      "Secure Boot in your PC's firmware settings first. If Windows uses BitLocker, "
+                      "have your recovery key ready.")
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def pci_name(slot):
+    try:
+        out = subprocess.run(["lspci", "-Dmm", "-s", slot], capture_output=True, text=True, timeout=10).stdout
+        fields = shlex.split(out)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return ""
+    return fields[3] if len(fields) > 3 else ""
+
+
+def find_gpus():
+    gpus = []
+    for path in sorted(glob.glob(os.path.join(PCI_ROOT, "*"))):
+        if not _read(f"{path}/class").startswith("0x03"):
+            continue
+        vendor, device = (_read(f"{path}/{key}").removeprefix("0x").lower() for key in ("vendor", "device"))
+        brand = VENDORS.get(vendor, "Unknown")
+        driver = os.path.basename(os.path.realpath(f"{path}/driver"))
+        gpus.append({"vendor": brand, "name": pci_name(os.path.basename(path)) or f"{brand} graphics",
+                     "pci_id": f"{vendor}:{device}", "_driver": driver})
+    return gpus
+
+
+def secure_boot_on():
+    try:
+        with open(SECURE_BOOT_VAR, "rb") as handle:
+            return handle.read()[-1:] == b"\x01"
+    except OSError:  # legacy BIOS, or firmware without Secure Boot
+        return False
+
+
+def is_nvidia_image(entry):
+    return "nvidia" in (entry or {}).get("image", "").rpartition(":")[2]
+
+
+def nvidia_supported(gpu):
+    try:
+        return int(gpu["pci_id"].split(":")[1], 16) >= FIRST_TURING_ID
+    except ValueError:
+        return False
+
+
+def describe(state):
+    gpus = find_gpus()
+    cards = [g for g in gpus if g["vendor"] == "NVIDIA"]
+    supported = platform.machine() == "x86_64" and any(map(nvidia_supported, cards))
+    active = any(g["_driver"] == "nvidia" for g in cards)
+    secure = secure_boot_on()
+    recommended = False
+    if not cards:
+        reason = "This PC has no NVIDIA graphics card, so no extra driver is needed."
+    elif active:
+        reason = "The NVIDIA driver is installed and working."
+    elif not supported:
+        reason = "This NVIDIA card is too old for the new driver. The built-in driver is already in use."
+    elif is_nvidia_image(state.get("staged")):
+        reason = "The NVIDIA driver is ready. Restart your PC to start using it."
+    elif secure:
+        reason = SECURE_BOOT_REASON
+    elif is_nvidia_image(state.get("booted")):
+        reason = "The NVIDIA driver is installed but did not start. You can switch back to the standard driver."
+    else:
+        recommended = True
+        reason = "Install the NVIDIA driver for better speed in games and video."
+    return {
+        "gpus": [{k: v for k, v in g.items() if not k.startswith("_")} for g in gpus],
+        "nvidia": {"present": bool(cards), "supported": supported, "driver_active": active,
+                   "secure_boot": secure, "recommended": recommended, "reason": reason},
+        "image": (state.get("booted") or {}).get("image", ""),
+        "reboot_required": cb.reboot_required(state),
+    }
+
+
+def current_state():
+    if cb.is_root():
+        try:
+            return cb.refresh_state()
+        except (cb.PlainError, OSError):
+            pass
+    return cb.read_state()
+
+
+def switch(tag, want_nvidia, message):
+    state = cb.refresh_state()
+    if state["rollback_queued"]:
+        raise cb.PlainError("You chose to go back to the previous version. Restart first, then try again.")
+    if is_nvidia_image(state["staged"] or state["booted"]) != want_nvidia:
+        cb.run_bootc(["switch", f"{cb.IMAGE}:{tag}"], message)
+        state = cb.refresh_state()
+        if is_nvidia_image(state["staged"] or state["booted"]) != want_nvidia:
+            raise cb.PlainError(cb.plain_error(""))
+    cb.progress(100, "Done. Restart when you are ready." if cb.reboot_required(state) else "Nothing to change.")
+    return state
+
+
+def install_nvidia():
+    info = describe(cb.refresh_state())["nvidia"]
+    if not info["present"] or not info["supported"]:
+        raise cb.PlainError(info["reason"])
+    if info["secure_boot"] and not info["driver_active"]:
+        raise cb.PlainError(SECURE_BOOT_REASON)
+    return switch("stable-nvidia", True, "Downloading the NVIDIA driver. You can keep using your PC.")
+
+
+def use_standard():
+    return switch("stable", False, "Downloading the standard version. You can keep using your PC.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="conj-hardware", description="Conjunction graphics drivers")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("status").add_argument("--json", action="store_true")
+    sub.add_parser("install-nvidia")
+    sub.add_parser("use-standard")
+    args = parser.parse_args(argv)
+    if args.command == "status":
+        info = describe(current_state())
+        print(json.dumps(info) if args.json else info["nvidia"]["reason"])
+        return 0
+    return cb.finish(install_nvidia if args.command == "install-nvidia" else use_standard)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

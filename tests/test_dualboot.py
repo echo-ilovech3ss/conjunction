@@ -162,8 +162,8 @@ def test_load_config_layering(tmp_path):
     assert cfg["ENFORCE_BOOT_ORDER"] == "yes"
 
 
-def test_shipped_default_config_is_windows_first():
+def test_shipped_default_config_starts_conjunction():
     conf = pathlib.Path(__file__).resolve().parents[1] / "os/files/usr/share/conjunction/dual-boot.conf"
     cfg = db.load_config([conf])
-    assert cfg["DEFAULT_OS"] == "windows"
+    assert cfg["DEFAULT_OS"] == "conjunction"
     assert cfg["RTC_MODE"] == "auto"

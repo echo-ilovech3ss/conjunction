@@ -80,6 +80,7 @@ RUN if [ "$(uname -m)" != "x86_64" ]; then \
     fi
 
 COPY os/nvidia/usr/lib/bootc/kargs.d/05-nvidia.toml /usr/lib/bootc/kargs.d/05-nvidia.toml
+COPY os/nvidia/usr/lib/modprobe.d/conjunction-nvidia-power.conf /usr/lib/modprobe.d/conjunction-nvidia-power.conf
 COPY --from=kmod-builder /out/kmods /tmp/kmods
 
 RUN set -euo pipefail; \
@@ -89,8 +90,16 @@ RUN set -euo pipefail; \
       --exclude=akmod-nvidia \
       /tmp/kmods/kmod-nvidia-*.rpm \
       xorg-x11-drv-nvidia \
-      xorg-x11-drv-nvidia-cuda; \
+      xorg-x11-drv-nvidia-cuda \
+      xorg-x11-drv-nvidia-power \
+      libva-nvidia-driver; \
     rm -rf /tmp/kmods; \
+    # RPM presets do not fire without systemd during container builds; enable VRAM suspend/resume units explicitly.
+    systemctl enable \
+      nvidia-suspend.service \
+      nvidia-resume.service \
+      nvidia-hibernate.service \
+      nvidia-suspend-then-hibernate.service; \
     depmod -a "${KVER}"; \
     ROOTHOME="$(readlink -f /root)"; mkdir -p "${ROOTHOME}"; \
     dracut --no-hostonly --kver "${KVER}" --force "/usr/lib/modules/${KVER}/initramfs.img"; \
