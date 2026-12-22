@@ -22,3 +22,7 @@ data/conjunction-session-init text eol=lf
 *.qml text eol=lf
 qmldir text eol=lf
 *.toml text eol=lf
+*.ks text eol=lf
+*.tmpl text eol=lf
+*.yml text eol=lf
+*.cmd text eol=crlf

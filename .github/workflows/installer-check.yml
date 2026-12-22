@@ -1,0 +1,48 @@
+# Quick check of installer changes: builds the small installer, takes screenshots of the
+# wizard, then installs and boots the current published OS image in a VM.
+name: Installer check
+
+on:
+  push:
+    branches: ["feat/**", "fix/**"]
+    paths: ["os/installer/**", "scripts/release/**", ".github/workflows/installer-check.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+          sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso
+          sudo chmod 666 /dev/kvm
+      - name: Build the small installer
+        run: |
+          mkdir -p out tmp
+          sudo podman run --rm --privileged -v "$PWD:/src:ro" -v "$PWD/out:/out" -v "$PWD/tmp:/var/tmp" \
+            registry.fedoraproject.org/fedora:45 bash -euo pipefail -c "
+              dnf5 -qy install lorax xorriso isomd5sum >/dev/null
+              bash /src/os/installer/build-iso.sh /out" > build.log 2>&1 || { tail -80 build.log; exit 1; }
+          sudo chown -R "$(id -u):$(id -g)" out; ls -l out
+      - uses: actions/upload-artifact@v4
+        with: { name: Conjunction-Installer, path: out/Conjunction-Installer.iso, compression-level: 0, retention-days: 3 }
+      - name: Install and boot
+        run: bash scripts/release/test-install.sh out/Conjunction-Installer.iso vm ghcr.io/echo-ilovech3ss/conjunction:latest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-check
+          path: |
+            vm/shots
+            vm/*.log
+            vm/*.txt
+            out/*.log

@@ -1,0 +1,121 @@
+# Tag v* -> build the OS images, build both installers, install and boot them in a VM,
+# and only then move the "stable" channel and publish the GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/echo-ilovech3ss/conjunction
+
+jobs:
+  image:
+    name: Build OS images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+      - name: Log in to the registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push the standard image
+        run: |
+          sudo podman build --ignorefile os/.containerignore -f os/Containerfile \
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" -t "$IMAGE:$GITHUB_REF_NAME" .
+          sudo podman push "$IMAGE:$GITHUB_REF_NAME"
+      - name: Build and push the NVIDIA image
+        run: |
+          sudo podman build --ignorefile os/.containerignore -f os/Containerfile.nvidia \
+            --build-arg "BASE_IMAGE=$IMAGE:$GITHUB_REF_NAME" \
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" -t "$IMAGE:$GITHUB_REF_NAME-nvidia" .
+          sudo podman push "$IMAGE:$GITHUB_REF_NAME-nvidia"
+
+  installer:
+    name: Build installers
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+      - name: Build ISOs
+        run: |
+          mkdir -p out tmp
+          sudo podman run --rm --privileged -v "$PWD:/src:ro" -v "$PWD/out:/out" -v "$PWD/tmp:/var/tmp" \
+            registry.fedoraproject.org/fedora:45 bash -euo pipefail -c "
+              dnf5 -qy install lorax xorriso isomd5sum skopeo >/dev/null
+              skopeo copy --retry-times 5 docker://$IMAGE:$GITHUB_REF_NAME oci:/var/tmp/oci
+              bash /src/os/installer/build-iso.sh /out /var/tmp/oci" > build.log 2>&1 || { tail -80 build.log; exit 1; }
+          sudo chown -R "$(id -u):$(id -g)" out
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with: { name: Conjunction-Installer, path: out/Conjunction-Installer.iso, compression-level: 0, retention-days: 5 }
+      - uses: actions/upload-artifact@v4
+        with: { name: Conjunction-Offline, path: out/Conjunction-Offline.iso, compression-level: 0, retention-days: 5 }
+
+  test:
+    name: Install and boot (${{ matrix.iso }})
+    needs: installer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        iso: [Conjunction-Installer, Conjunction-Offline]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare virtual machine tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+          sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso
+          sudo chmod 666 /dev/kvm
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ matrix.iso }}" }
+      - name: Install onto a blank disk, boot, and check the desktop
+        run: bash scripts/release/test-install.sh "${{ matrix.iso }}.iso" vm "$IMAGE:$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-${{ matrix.iso }}
+          path: |
+            vm/shots
+            vm/*.log
+            vm/*.txt
+          retention-days: 14
+
+  publish:
+    name: Publish release
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: Conjunction-*, merge-multiple: true }
+      - name: Move the stable channel to the tested images
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
+          skopeo copy --all "docker://$IMAGE:$GITHUB_REF_NAME" "docker://$IMAGE:stable"
+          skopeo copy --all "docker://$IMAGE:$GITHUB_REF_NAME-nvidia" "docker://$IMAGE:stable-nvidia"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum Conjunction-Installer.iso Conjunction-Offline.iso > SHA256SUMS.txt
+          # GitHub allows at most 2 GiB per file.
+          split -b 1900M -d -a 1 --additional-suffix=.part Conjunction-Offline.iso Conjunction-Offline.iso.
+          sha256sum Conjunction-Offline.iso.*.part >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --title "Conjunction OS $GITHUB_REF_NAME" --prerelease \
+            --notes-file docs/RELEASE_NOTES.md \
+            Conjunction-Installer.iso Conjunction-Offline.iso.*.part SHA256SUMS.txt scripts/release/Get-Conjunction-Offline.cmd
