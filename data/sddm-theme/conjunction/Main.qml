@@ -816,7 +816,7 @@ Item {
             shakeAnim.restart();
         }
         function onLoginSucceeded() {
-            root.authenticating = false;
+            // Stay locked: the desktop is already starting, and a second Enter must not sign in again.
             root.errorText = "";
         }
     }
