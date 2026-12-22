@@ -2,7 +2,7 @@
 # Build the installers inside a Fedora container. Meant for CI.
 #   build-installers.sh            -> out/Conjunction-Installer.iso
 #   build-installers.sh IMAGE_REF  -> also out/Conjunction-Offline.iso, with that OS image included
-# Downloads sometimes hang on a bad mirror. Each step has a time limit and starts again when it runs out.
+# Downloads can hang on a bad mirror. Each step has a time limit and starts again when it runs out.
 set -euo pipefail
 image="${1:-}"
 mkdir -p out tmp

@@ -1,6 +1,6 @@
 #!/usr/bin/bash
 # Build the Conjunction installer ISOs. Run as root inside a privileged Fedora 45
-# container with: lorax xorriso isomd5sum skopeo.
+# container with: lorax xorriso isomd5sum skopeo procps-ng.
 #   build-iso.sh OUTDIR                 -> Conjunction-Installer.iso (downloads the OS)
 #   build-iso.sh OUTDIR OCI_IMAGE_DIR   -> also Conjunction-Offline.iso (OS included)
 # IMAGE_STANDARD / IMAGE_NVIDIA set the registry images that installed PCs follow.
@@ -14,7 +14,10 @@ rel=45
 : "${IMAGE_NVIDIA:=ghcr.io/echo-ilovech3ss/conjunction:stable-nvidia}"
 
 work="$(mktemp -d /var/tmp/conj-iso.XXXXXX)"
-trap 'rm -rf "$work"' EXIT
+# Installing GRUB's package makes it look for the boot disk of the machine doing the build. On some machines
+# that search never ends. The installer has its own boot menu, so end the search instead of waiting.
+while sleep 5; do pkill -9 -O 10 -x grub2-probe || true; done & watcher=$!
+trap 'kill "$watcher"; rm -rf "$work"' EXIT
 mkdir "$work/src"
 cp -r "$here"/. "$work/src/"
 find "$work/src" -type f -exec sed -i 's/\r$//' {} +
