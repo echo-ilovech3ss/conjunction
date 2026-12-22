@@ -402,6 +402,12 @@ RUN set -euo pipefail; \
     if [ -d /var/lib/lockdown ] && ! grep -rq '/var/lib/lockdown' /usr/lib/tmpfiles.d/ 2>/dev/null; then \
       printf 'd /var/lib/lockdown 0700 usbmuxd usbmuxd -\n' > /usr/lib/tmpfiles.d/conjunction-usbmuxd.conf; \
     fi; \
+    # Folders the Android and container packages expect on first boot
+    for dir in /var/cache/lxc /var/lib/lxc /var/lib/lxcfs /var/lib/waydroid; do \
+      if [ -d "${dir}" ] && ! grep -rqE "[[:space:]]${dir}([[:space:]]|$)" /usr/lib/tmpfiles.d/ 2>/dev/null; then \
+        printf 'd %s %s %s %s -\n' "${dir}" $(stat -c '0%a %U %G' "${dir}") >> /usr/lib/tmpfiles.d/conjunction-containers.conf; \
+      fi; \
+    done; \
     # Clean caches/logs/tmp/run (including hidden dirs like /tmp/.cache/mesa_shader_cache and /run/*) before bootc lint
     find /tmp /var/tmp -mindepth 1 -delete; \
     # The build tool keeps a few files mounted in /run; those can't be deleted and lint ignores them.
