@@ -26,21 +26,31 @@ fetches the full installer. Windows may warn you about it because it is not sign
 1. Leave the stick in and turn the PC off.
 2. Turn it on and keep tapping the boot menu key: usually **F12**, **F9** (HP), **F8** (ASUS desktop),
    **Esc** or **F2**.
-3. Choose the USB stick, then **Install Conjunction OS**.
+3. Choose the USB stick, then **Check the USB stick, then install** (it also starts by itself).
 
 ## 4. Follow the steps
 
 Pick your language, connect to Wi-Fi, check the time zone, and choose where to install:
 
-* **Whole disk** erases everything on that disk, including Windows.
-* **Free space** keeps what's there. Make room in Windows first: open *Disk Management*, right-click
-  your main drive, and choose *Shrink Volume*.
+* **Use entire disk** erases everything on that disk, including other systems.
+* **Share disk with other operating systems** keeps what's there. The installer names the systems it
+  found: Windows, Ubuntu, macOS and so on. You need free space first. In Windows, open *Disk
+  Management*, right-click your main drive, and choose *Shrink Volume*.
 
 Check the disk name and size carefully before you continue. Then choose your name and password, and start.
 
 > **Windows "dynamic" disks:** don't install onto one. Disk Management shows *Dynamic* under the disk number.
 
+> **Already have Fedora?** Install Conjunction on a different drive. Both use the same startup folder, so on
+> one drive the newer one replaces the older one in the startup menu.
+
 When it finishes, restart and remove the USB stick. A short setup helps you with the rest.
+
+## More than one system on your PC
+
+Click the **&** in the top left corner and choose *Restart into Windows*, *Restart into Debian*, or whatever
+else you have. The list fills itself in. PCs with an old-style (non-UEFI) startup don't show it: use the
+startup menu key from step 3 instead.
 
 ## If something goes wrong
 

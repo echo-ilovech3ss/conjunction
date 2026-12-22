@@ -141,9 +141,9 @@ Page {
             onToggled: function(on) { Setup.reduceTransparency = on; }
         }
         SwitchRow {
-            visible: Setup.windowsDualBootDetected
-            title: qsTr("Show “Restart in Windows” in the menu")
-            description: qsTr("Windows is also installed on this computer.")
+            visible: Setup.otherSystems !== ""
+            title: qsTr("Show your other systems in the restart menu")
+            description: qsTr("Also on this computer: %1").arg(Setup.otherSystems)
             checked: Setup.dualBootWindowsHelper
             onToggled: function(on) { Setup.dualBootWindowsHelper = on; }
         }

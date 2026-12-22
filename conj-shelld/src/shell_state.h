@@ -62,7 +62,7 @@ class ShellState : public QObject {
     Q_PROPERTY(QString accentColor READ accentColor WRITE setAccentColor NOTIFY accentColorChanged)
     Q_PROPERTY(QString desktopWallpaper READ desktopWallpaper WRITE setDesktopWallpaper NOTIFY desktopWallpaperChanged)
     Q_PROPERTY(bool notchBar READ notchBar WRITE setNotchBar NOTIFY notchBarChanged)
-    Q_PROPERTY(bool hasWindowsDualBoot READ hasWindowsDualBoot NOTIFY windowsDualBootChanged)
+    Q_PROPERTY(QVariantList otherSystems READ otherSystems NOTIFY otherSystemsChanged)
     Q_PROPERTY(bool trashFull READ trashFull NOTIFY trashFullChanged)
 
     // Search / Quick Search + Quick Look
@@ -154,7 +154,8 @@ public:
     void setDesktopWallpaper(const QString &wallpaper);
     bool notchBar() const;
     void setNotchBar(bool notch);
-    bool hasWindowsDualBoot() const;
+    QVariantList otherSystems() const;
+    Q_INVOKABLE void restartInto(const QString &entry);
     bool trashFull() const;
 
     bool spotlightVisible() const;
@@ -382,7 +383,7 @@ Q_SIGNALS:
     void accentColorChanged();
     void desktopWallpaperChanged();
     void notchBarChanged();
-    void windowsDualBootChanged();
+    void otherSystemsChanged();
     void trashFullChanged();
     void systemActionTriggered(const QString &action);
 
@@ -452,7 +453,7 @@ private:
     void syncWineThemeAsync();
     void loadQuickNote();
     void saveQuickNote();
-    void probeWindowsDualBoot();
+    void probeOtherSystems();
     void subscribeHardwareEvents();
     void watchTrashDirectory();
     void scheduleClockTick();
@@ -496,7 +497,7 @@ private:
     QString m_accentColor = "blue";
     QString m_desktopWallpaper = "cosmic-dark";
     bool m_notchBar = false;
-    bool m_windowsEfiEntryFound = false;
+    QVariantList m_otherSystems;
     bool m_windowsBootMenuEnabled = true;
     bool m_trashFull = false;
 

@@ -393,9 +393,9 @@ Item {
             { "id": -13, "label": "Sleep", "action": "suspend", "shortcut": "", "enabled": true },
             { "id": -14, "label": "Restart...", "action": "restart", "shortcut": "", "enabled": true }
         ];
-        if (ShellState.hasWindowsDualBoot) {
-            items.push({ "id": -26, "label": "Restart into Windows...", "action": "restartWindows", "shortcut": "", "enabled": true });
-        }
+        ShellState.otherSystems.forEach(function(os, i) {
+            items.push({ "id": -200 - i, "label": "Restart into " + os.name + "...", "action": "restartInto:" + os.entry, "shortcut": "", "enabled": true });
+        });
         items.push(
             { "id": -15, "label": "Shut Down...", "action": "shutdown", "shortcut": "", "enabled": true },
             { "id": -98, "separator": true },

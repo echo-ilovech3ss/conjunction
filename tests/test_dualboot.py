@@ -167,3 +167,37 @@ def test_shipped_default_config_starts_conjunction():
     cfg = db.load_config([conf])
     assert cfg["DEFAULT_OS"] == "conjunction"
     assert cfg["RTC_MODE"] == "auto"
+
+
+def test_other_systems_of_any_kind_are_found():
+    esp2 = "99999999-2222-3333-4444-555555555555"
+    st = db.parse_efibootmgr(
+        "BootCurrent: 0003\nBootOrder: 0003,0005,0000,0006,0007,0008,0009,000A,000B\n"
+        f"Boot0000* Windows Boot Manager\tHD(1,GPT,{WIN_ESP},0x800,0x32000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n"
+        f"Boot0003* Fedora\tHD(2,GPT,{HDD_ESP},0x1000,0x200000)/\\EFI\\fedora\\shimx64.efi\n"
+        f"Boot0004* Fedora\tHD(2,GPT,{HDD_ESP},0x1000,0x200000)/\\EFI\\fedora\\grubx64.efi\n"
+        f"Boot0005* ubuntu\tHD(1,GPT,{WIN_ESP},0x800,0x32000)/\\EFI\\ubuntu\\shimx64.efi\n"
+        f"Boot0006* Pop!_OS 26.04\tHD(1,GPT,{esp2},0x800,0x32000)/\\EFI\\Pop_OS-1234\\vmlinuz.efi\n"
+        f"Boot0007* UEFI OS\tHD(1,GPT,{esp2},0x800,0x32000)/\\EFI\\BOOT\\BOOTX64.EFI\n"
+        "Boot0008* UEFI PXEv4\tPciRoot(0x0)/Pci(0x1,0x0)/MAC(525400123456,1)\n"
+        f"Boot0009* OpenCore\tHD(1,GPT,{esp2},0x800,0x32000)/\\EFI\\OC\\OpenCore.efi\n"
+        "Boot000A* debian\tHD(1,GPT,00000000-dead-dead-dead-000000000000,0x800,0x32000)/\\EFI\\debian\\shimx64.efi\n"
+        f"Boot000B* Fedora\tHD(1,GPT,{esp2},0x800,0x32000)/\\EFI\\fedora\\shimx64.efi\n"
+    )
+    found = db.find_other_systems(st, db.find_conjunction_entry(st), [WIN_ESP, HDD_ESP, esp2])
+    assert [(o["entry"], o["name"]) for o in found] == [
+        ("0005", "Ubuntu or Linux Mint"),
+        ("0000", "Windows"),
+        ("0006", "Pop!_OS 26.04"),
+        ("0009", "macOS (OpenCore)"),
+        ("000B", "Fedora"),  # a real Fedora on another disk, not Conjunction itself
+    ]
+
+
+def test_reboot_to_refuses_anything_not_listed(monkeypatch, capsys):
+    monkeypatch.setattr(db, "read_efi_state", lambda: db.parse_efibootmgr(EFI_NEW))
+    monkeypatch.setattr(db, "read_partuuids", lambda: [WIN_ESP, HDD_ESP])
+    assert db.main(["reboot-to", "0000", "--dry-run"]) == 0
+    assert "Windows" in capsys.readouterr().out
+    for entry in ("0001", "0003", "FFFF"):  # USB stick, Conjunction itself, unknown
+        assert db.main(["reboot-to", entry, "--dry-run"]) == 1

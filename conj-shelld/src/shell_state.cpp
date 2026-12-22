@@ -271,7 +271,7 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     refreshTrashState();
     loadDockConfig();
     updateDockItems();
-    probeWindowsDualBoot();
+    probeOtherSystems();
     subscribeHardwareEvents();
     QTimer::singleShot(300, this, &ShellState::refreshHardwareState);
 }
@@ -921,7 +921,7 @@ bool ShellState::SetSetting(const QString &key, const QDBusVariant &dbusValue)
         if (m_windowsBootMenuEnabled != enabled) {
             m_windowsBootMenuEnabled = enabled;
             saveSetting("system.windowsBootMenu", enabled);
-            Q_EMIT windowsDualBootChanged();
+            Q_EMIT otherSystemsChanged();
         }
         return true;
     }
@@ -2141,10 +2141,7 @@ void ShellState::requestSystemAction(const QString &action)
     if (action == "lock") lockScreen();
     else if (action == "suspend" || action == "sleep") suspendSession();
     else if (action == "restart" || action == "reboot") restartSystem();
-    else if (action == "restartWindows") {
-        QProcess::startDetached(QStringLiteral("pkexec"), {QStringLiteral("/usr/bin/conj-reboot-windows")});
-        Q_EMIT systemActionTriggered("restartWindows");
-    }
+    else if (action.startsWith("restartInto:")) restartInto(action.section(QLatin1Char(':'), 1));
     else if (action == "shutdown" || action == "poweroff") shutdownSystem();
     else if (action == "logout") logoutSession();
 }
@@ -2478,24 +2475,30 @@ void ShellState::setNotchBar(bool notch)
     }
 }
 
-bool ShellState::hasWindowsDualBoot() const
+QVariantList ShellState::otherSystems() const
 {
-    return m_windowsEfiEntryFound && m_windowsBootMenuEnabled;
+    return m_windowsBootMenuEnabled ? m_otherSystems : QVariantList();
 }
 
-void ShellState::probeWindowsDualBoot()
+// Windows, another Linux, macOS...: whatever the firmware can start besides Conjunction.
+void ShellState::probeOtherSystems()
 {
-    m_windowsEfiEntryFound = false;
-    if (!QDir(QStringLiteral("/sys/firmware/efi")).exists()
-        || !QFile::exists(QStringLiteral("/usr/bin/conj-reboot-windows"))) {
-        return;
-    }
-    QProcess p;
-    p.start(QStringLiteral("/usr/bin/conj-reboot-windows"), {QStringLiteral("--check")});
-    if (p.waitForFinished(600) && p.exitCode() == 0) {
-        m_windowsEfiEntryFound = true;
-        Q_EMIT windowsDualBootChanged();
-    }
+    if (!QDir(QStringLiteral("/sys/firmware/efi")).exists()) return;
+    auto *p = new QProcess(this);
+    connect(p, &QProcess::finished, this, [this, p](int code, QProcess::ExitStatus) {
+        p->deleteLater();
+        if (code != 0) return;
+        m_otherSystems = QJsonDocument::fromJson(p->readAllStandardOutput()).array().toVariantList();
+        Q_EMIT otherSystemsChanged();
+    });
+    connect(p, &QProcess::errorOccurred, p, &QObject::deleteLater);
+    p->start(QStringLiteral("/usr/bin/conj-dualboot"), {QStringLiteral("others")});
+}
+
+void ShellState::restartInto(const QString &entry)
+{
+    QProcess::startDetached(QStringLiteral("pkexec"), {QStringLiteral("/usr/bin/conj-reboot-to"), entry});
+    Q_EMIT systemActionTriggered("restartInto");
 }
 
 bool ShellState::quickLookVisible() const { return m_quickLookVisible; }

@@ -16,6 +16,8 @@ Subcommands:
   status                         JSON summary of firmware entries + detection
   boot-order [--default OS]      show/apply BootOrder policy (--apply to write)
   reboot-windows                 BootNext -> Windows Boot Manager, then reboot
+  others                         JSON list of the other installed systems
+  reboot-to NUM                  BootNext -> one of those systems, then reboot
   rtc                            decide/write the RTC mode (/etc/adjtime)
 """
 
@@ -145,6 +147,77 @@ def _first_in_order(st: EfiState, candidates: Iterable[str]) -> Optional[str]:
     return sorted(cands)[0] if cands else None
 
 
+# Loader folder on the EFI partition -> name people know. Anything else falls back
+# to the firmware label, so systems not listed here still show up.
+OS_NAMES = {
+    "microsoft": "Windows",
+    "ubuntu": "Ubuntu or Linux Mint",  # Mint installs under the same folder and label
+    "fedora": "Fedora",
+    "debian": "Debian",
+    "opensuse": "openSUSE",
+    "arch": "Arch Linux",
+    "manjaro": "Manjaro",
+    "endeavouros": "EndeavourOS",
+    "cachyos": "CachyOS",
+    "nixos": "NixOS",
+    "nixos-boot": "NixOS",
+    "kali": "Kali Linux",
+    "zorin": "Zorin OS",
+    "elementary": "elementary OS",
+    "gentoo": "Gentoo",
+    "centos": "CentOS",
+    "redhat": "Red Hat Enterprise Linux",
+    "rocky": "Rocky Linux",
+    "almalinux": "AlmaLinux",
+    "steamos": "SteamOS",
+    "freebsd": "FreeBSD",
+    "oc": "macOS (OpenCore)",
+    "clover": "macOS (Clover)",
+    "systemd": "Linux",
+}
+# Firmware tools and generic fallbacks, not operating systems.
+NOT_AN_OS_RE = re.compile(
+    r"\\efi\\(boot|tools|memtest86|fwupd)\\|(shell(x64|aa64)?|fwupd(x64|aa64)|mm(x64|aa64)|fbx64|memtest\w*)\.efi$",
+    re.IGNORECASE,
+)
+
+
+def find_other_systems(
+    st: EfiState, conjunction: Optional[str], partuuids: Optional[Iterable[str]] = None
+) -> List[dict]:
+    """Other operating systems in the firmware boot menu, in boot order.
+
+    `partuuids` are the partitions present right now; entries left behind by a
+    removed disk are skipped. Conjunction's own entry (and duplicates of it) are
+    never listed.
+    """
+    present = None if partuuids is None else {p.lower() for p in partuuids}
+    own = st.entries.get(conjunction or "")
+    seen, found = set(), []
+    for num in st.order + sorted(set(st.entries) - set(st.order)):
+        e = st.entries.get(num)
+        if e is None or num == conjunction or not e.partuuid or not e.loader:
+            continue
+        if NOT_AN_OS_RE.search(e.loader) or (present is not None and e.partuuid not in present):
+            continue
+        parts = e.loader.lower().strip("\\").split("\\")
+        folder = parts[1] if len(parts) > 2 else ""
+        if own and own.partuuid == e.partuuid and own.loader.lower().split("\\")[2:3] == [folder]:
+            continue
+        if (e.partuuid, folder) in seen:
+            continue
+        seen.add((e.partuuid, folder))
+        generic = {"", "linux boot manager", "grub"}
+        name = OS_NAMES.get(folder) or (e.label if e.label.lower() not in generic else "Linux")
+        # Pop!_OS and friends put an ID in the folder name but a clear name in the label.
+        found.append({"entry": num, "name": name, "windows": folder == "microsoft"})
+    names = [f["name"] for f in found]
+    for f in found:
+        if names.count(f["name"]) > 1:
+            f["name"] = f"{f['name']} (Boot{f['entry']})"
+    return found
+
+
 def plan_boot_order(
     st: EfiState, default_os: str, windows: Optional[str], conjunction: Optional[str]
 ) -> Optional[List[str]]:
@@ -262,6 +335,17 @@ def read_lsblk() -> Optional[dict]:
         return None
 
 
+def read_partuuids() -> Optional[List[str]]:
+    try:
+        return os.listdir("/dev/disk/by-partuuid")
+    except OSError:
+        return None
+
+
+def _other_systems(st: EfiState) -> List[dict]:
+    return find_other_systems(st, find_conjunction_entry(st), read_partuuids())
+
+
 def _require_root() -> None:
     if os.geteuid() != 0:
         raise DualBootError("must run as root")
@@ -344,6 +428,30 @@ def cmd_reboot_windows(args: argparse.Namespace) -> int:
     return 0  # unreachable
 
 
+def cmd_others(args: argparse.Namespace) -> int:
+    try:
+        others = _other_systems(read_efi_state())
+    except DualBootError:
+        others = []  # legacy BIOS: the firmware has no list to offer
+    print(json.dumps(others))
+    return 0
+
+
+def cmd_reboot_to(args: argparse.Namespace) -> int:
+    target = args.entry.upper()
+    # Only systems we would list ourselves: this runs through polkit without a password.
+    match = next((o for o in _other_systems(read_efi_state()) if o["entry"] == target), None)
+    if not match:
+        raise DualBootError(f"Boot{target} is not another installed system")
+    if args.dry_run:
+        print(f"efibootmgr --bootnext {target} && systemctl reboot  # {match['name']}")
+        return 0
+    _require_root()
+    _run(["efibootmgr", "-q", "--bootnext", target])
+    os.execvp("systemctl", ["systemctl", "reboot"])
+    return 0  # unreachable
+
+
 def cmd_rtc(args: argparse.Namespace) -> int:
     root = Path(args.root)
     adjtime = root / "etc/adjtime"
@@ -407,6 +515,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--no-reboot", action="store_true")
     p.set_defaults(fn=cmd_reboot_windows)
+
+    p = sub.add_parser("others")
+    p.set_defaults(fn=cmd_others)
+
+    p = sub.add_parser("reboot-to")
+    p.add_argument("entry", help="firmware entry number from `others`, e.g. 0004")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=cmd_reboot_to)
 
     p = sub.add_parser("rtc")
     p.add_argument("--mode", choices=("auto", "local", "utc"))

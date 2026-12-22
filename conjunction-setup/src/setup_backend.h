@@ -30,7 +30,7 @@ class SetupBackend : public QObject {
     Q_PROPERTY(bool dualBootWindowsHelper READ dualBootWindowsHelper WRITE setDualBootWindowsHelper NOTIFY preferencesChanged)
 
     Q_PROPERTY(bool isFirstRun READ isFirstRun CONSTANT)
-    Q_PROPERTY(bool windowsDualBootDetected READ windowsDualBootDetected CONSTANT)
+    Q_PROPERTY(QString otherSystems READ otherSystems CONSTANT)
     Q_PROPERTY(QStringList steps READ steps NOTIFY stepsChanged)
     Q_PROPERTY(QString currentStep READ currentStep NOTIFY stepIndexChanged)
     Q_PROPERTY(bool textSizeAvailable READ textSizeAvailable NOTIFY textSizeChanged)
@@ -89,7 +89,7 @@ public:
     void setDualBootWindowsHelper(bool enabled);
 
     bool isFirstRun() const { return m_isFirstRun; }
-    bool windowsDualBootDetected() const { return m_windowsDualBootDetected; }
+    QString otherSystems() const { return m_otherSystems; }
 
     int stepIndex() const { return m_stepIndex; }
     void setStepIndex(int idx);
@@ -166,7 +166,7 @@ private:
     bool m_dualBootWindowsHelper = true;
 
     bool m_isFirstRun = true;
-    bool m_windowsDualBootDetected = false;
+    QString m_otherSystems;
     int m_stepIndex = 0;
     QStringList m_steps{QStringLiteral("welcome"), QStringLiteral("wifi"), QStringLiteral("you"),
                         QStringLiteral("look"), QStringLiteral("apps"), QStringLiteral("done")};

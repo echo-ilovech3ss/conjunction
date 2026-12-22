@@ -67,17 +67,15 @@ qreal textFactor(const QString &size)
     return size == QLatin1String("largest") ? 1.5 : size == QLatin1String("larger") ? 1.25 : 1.0;
 }
 
-bool detectWindowsDualBoot()
+QString detectOtherSystems()
 {
     QProcess p;
-    p.start(QStringLiteral("efibootmgr"), {});
-    if (p.waitForFinished(700) && p.exitCode() == 0) {
-        const QString out = QString::fromUtf8(p.readAllStandardOutput());
-        if (out.contains(QLatin1String("Windows Boot Manager"), Qt::CaseInsensitive)) {
-            return true;
-        }
-    }
-    return false;
+    p.start(QStringLiteral("/usr/bin/conj-dualboot"), {QStringLiteral("others")});
+    if (!p.waitForFinished(1500) || p.exitCode() != 0) return {};
+    QStringList names;
+    const QJsonArray systems = QJsonDocument::fromJson(p.readAllStandardOutput()).array();
+    for (const QJsonValue &os : systems) names << os.toObject().value(QStringLiteral("name")).toString();
+    return names.join(QStringLiteral(", "));
 }
 
 } // namespace
@@ -113,7 +111,7 @@ void SetupBackend::probeUserAndSystem()
     m_originalName = m_displayName;
 
     m_isFirstRun = !QFile::exists(conjunctionConfigDir() + QStringLiteral("/setup-complete"));
-    m_windowsDualBootDetected = detectWindowsDualBoot();
+    m_otherSystems = detectOtherSystems();
 
     if (QFile::exists(faceIconPath())) {
         m_avatarFilePath = faceIconPath();
