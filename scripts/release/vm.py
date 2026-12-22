@@ -5,6 +5,7 @@ import json
 import socket
 import subprocess
 import sys
+import time
 
 
 def qmp(path, *commands):
@@ -23,6 +24,42 @@ def qmp(path, *commands):
                     break
 
 
+SHIFTED = {"_": "minus"}
+PLAIN = {" ": "spc", "-": "minus", ".": "dot"}
+
+
+def type_chord(c):
+    if c in SHIFTED or c.isupper():
+        return ["shift", SHIFTED.get(c, c.lower())]
+    return [PLAIN.get(c, c)]
+
+
+def send_keys(keys):
+    return {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in keys]}}
+
+
+def click(path, x, y, width, height):
+    """Click a pixel position on the USB tablet, which uses a 0..32767 range."""
+    def pos(axis, value, size):
+        return {"type": "abs", "data": {"axis": axis, "value": value * 32767 // size}}
+
+    def button(down):
+        return {"execute": "input-send-event",
+                "arguments": {"events": [{"type": "btn", "data": {"button": "left", "down": down}}]}}
+
+    qmp(path, {"execute": "input-send-event", "arguments": {"events": [pos("x", x, width), pos("y", y, height)]}})
+    time.sleep(0.3)
+    qmp(path, button(True))
+    time.sleep(0.1)
+    qmp(path, button(False))
+
+
+def type_text(path, text):
+    for c in text:
+        qmp(path, send_keys(type_chord(c)))
+        time.sleep(0.12)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("socket")
@@ -36,10 +73,7 @@ def main():
     if a.cmd == "shot":
         qmp(a.socket, {"execute": "screendump", "arguments": {"filename": a.png, "format": "png"}})
     elif a.cmd == "key":
-        qmp(a.socket, *(
-            {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in c.split("-")]}}
-            for c in a.chords
-        ))
+        qmp(a.socket, *(send_keys(c.split("-")) for c in a.chords))
     else:
         qmp(a.socket, {"execute": "quit"})
 

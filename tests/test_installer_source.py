@@ -55,6 +55,7 @@ def detect(tmp_path, vendor, device, secure_boot=None, cmdline="quiet", bundled=
 def test_image_matches_hardware(tmp_path, vendor, device, secure_boot, tag):
     ks = detect(tmp_path, vendor, device, secure_boot)
     assert f"conjunction:{tag} --transport=registry" in ks
+    assert "xconfig --startxonboot\n" in ks
 
 
 def test_boot_option_overrides_image(tmp_path):
@@ -64,6 +65,7 @@ def test_boot_option_overrides_image(tmp_path):
 def test_bundled_image_follows_registry_for_updates(tmp_path):
     ks = detect(tmp_path, "0x8086", "0x46a6", bundled=True)
     assert "--transport=oci" in ks
+    assert "xconfig --startxonboot\n" in ks
     assert "bootc switch --mutate-in-place --transport registry ghcr.io/echo-ilovech3ss/conjunction:stable\n" in ks
 
 

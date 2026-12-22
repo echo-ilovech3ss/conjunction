@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Install Conjunction through the wizard like a person, then sign in.
+
+    walk_wizard.py ISO WORKDIR IMAGE_REF
+
+Reads the screen with OCR and uses only the mouse and keyboard. Needs qemu, KVM,
+OVMF, xorriso and tesseract. Meant for CI, not a personal PC.
+"""
+import csv
+import io
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import vm
+
+W, H = 1280, 800
+OVMF = Path("/usr/share/OVMF")
+PASSWORD = "sunny-harbor-42"
+
+
+class Screen:
+    def __init__(self, sock, shots):
+        self.sock, self.shots, self.n, self.words = str(sock), shots, 0, []
+
+    def look(self, name="look"):
+        png = self.shots / f"{self.n:02d}-{name}.png"
+        self.n += 1
+        vm.qmp(self.sock, {"execute": "screendump", "arguments": {"filename": str(png), "format": "png"}})
+        big = png.with_suffix(".big.png")
+        subprocess.run(["convert", png, "-resize", "200%", big], check=True)
+        tsv = subprocess.run(["tesseract", big, "-", "--psm", "11", "tsv"],
+                             capture_output=True, text=True, check=True).stdout
+        big.unlink()
+        self.words = []
+        for r in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
+            if (r["text"] or "").strip():
+                x, y, w, h = (int(r[k]) // 2 for k in ("left", "top", "width", "height"))
+                self.words.append((r["text"].strip(), x, y, w, h))
+        return self
+
+    def text(self):
+        return " ".join(w[0] for w in self.words)
+
+    def find(self, phrase, right_of=0):
+        """Centre of the last place the phrase appears, or None."""
+        want = phrase.lower().split()
+        hit = None
+        for i in range(len(self.words) - len(want) + 1):
+            part = self.words[i:i + len(want)]
+            if part[0][1] < right_of or any(abs(p[2] - part[0][2]) > 12 for p in part):
+                continue
+            if [re.sub(r"[^\w]", "", p[0].lower()) for p in part] == want:
+                x0, x1 = part[0][1], part[-1][1] + part[-1][3]
+                hit = ((x0 + x1) // 2, part[0][2] + part[0][4] // 2)
+        return hit
+
+    def click(self, phrase, right_of=0):
+        at = self.find(phrase, right_of)
+        if at:
+            print(f"click {phrase!r} at {at}", flush=True)
+            vm.click(self.sock, *at, W, H)
+        return bool(at)
+
+    def keys(self, *chords):
+        for c in chords:
+            vm.qmp(self.sock, vm.send_keys(c.split("-")))
+            time.sleep(0.3)
+
+    def wait(self, phrases, timeout, name, every=5):
+        end = time.time() + timeout
+        while time.time() < end:
+            self.look(name)
+            for p in phrases:
+                if self.find(p):
+                    return p
+            time.sleep(every)
+        raise SystemExit(f"Never saw any of {phrases}. Last screen: {self.text()}")
+
+
+def start(work, name, *extra):
+    sock = work / f"{name}.qmp"
+    sock.unlink(missing_ok=True)
+    proc = subprocess.Popen([
+        "qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", "8G",
+        "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd",
+        "-drive", f"if=pflash,format=raw,file={work}/vars.fd",
+        "-drive", f"file={work}/disk.qcow2,if=virtio,cache=unsafe",
+        "-nic", "user,model=virtio-net-pci", "-device", f"virtio-vga,xres={W},yres={H}", "-display", "none",
+        "-device", "virtio-rng-pci", "-device", "qemu-xhci", "-device", "usb-tablet",
+        "-serial", f"file:{work}/{name}.serial.log", "-qmp", f"unix:{sock},server,nowait", *extra])
+    while not sock.exists():
+        time.sleep(0.5)
+    return proc, sock
+
+
+def fill_account(s):
+    s.click("Full name", right_of=250)
+    vm.type_text(s.sock, "Test Person")
+    s.look("account-name")
+    for label in ("Passphrase", "Password"):
+        if s.click(label, right_of=250):
+            break
+    vm.type_text(s.sock, PASSWORD)
+    s.look("account-password")
+    for label in ("Confirm passphrase", "Confirm password"):
+        if s.click(label, right_of=250):
+            break
+    vm.type_text(s.sock, PASSWORD)
+    time.sleep(3)
+
+
+def install(s):
+    s.wait(["Welcome"], 420, "starting", every=10)
+    time.sleep(5)
+    filled = False
+    for step in range(16):
+        s.look(f"wizard-{step:02d}")
+        if s.find("Full name", right_of=250) and not filled:
+            fill_account(s)
+            filled = True
+            s.look("account-filled")
+        if filled and not s.find("Next", right_of=250):
+            break
+        if not s.click("Next", right_of=250):
+            raise SystemExit(f"No Next button. Screen: {s.text()}")
+        time.sleep(8)
+    s.look("review")
+    # The last page asks for confirmation before erasing.
+    for label in ("I understand", "Erase data and install", "Install", "Begin installation"):
+        if s.click(label, right_of=250):
+            time.sleep(4)
+            s.look("confirm")
+        if s.find("Installing") or s.find("installation progress"):
+            break
+    s.wait(["Reboot to installed system", "Successfully installed", "Reboot system"], 2400, "installing", every=30)
+
+
+def main():
+    iso, work, image = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3]
+    shots = work / "shots"
+    shots.mkdir(parents=True, exist_ok=True)
+    shutil.copy(OVMF / "OVMF_VARS_4M.fd", work / "vars.fd")
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", work / "disk.qcow2", "60G"], check=True)
+    subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/images/pxeboot", work / "pxeboot"],
+                   check=True, stderr=subprocess.DEVNULL)
+    proc, sock = start(work, "wizard", "-cdrom", str(iso),
+                       "-kernel", str(work / "pxeboot/vmlinuz"), "-initrd", str(work / "pxeboot/initrd.img"),
+                       "-append", f"inst.stage2=hd:LABEL=CONJUNCTION conj.image={image} "
+                                  "quiet rhgb systemd.show_status=false")
+    try:
+        install(Screen(sock, shots))
+    finally:
+        vm.qmp(str(sock), {"execute": "quit"})
+        proc.wait()
+
+    shots2 = work / "shots-desktop"
+    shots2.mkdir(exist_ok=True)
+    proc, sock = start(work, "desktop")
+    try:
+        s = Screen(sock, shots2)
+        s.wait(["Test Person", "Test"], 300, "login")
+        time.sleep(8)
+        s.look("login-ready")
+        vm.type_text(s.sock, PASSWORD)
+        s.keys("ret")
+        for wait in (15, 20, 30):
+            time.sleep(wait)
+            s.look("after-login")
+        print("First screen after signing in:", s.text())
+        if s.find("Test Person") and not s.find("Welcome"):
+            raise SystemExit("Still on the login screen")
+    finally:
+        vm.qmp(str(sock), {"execute": "quit"})
+        proc.wait()
+
+
+if __name__ == "__main__":
+    main()

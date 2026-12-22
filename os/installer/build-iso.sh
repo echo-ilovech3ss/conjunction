@@ -19,15 +19,26 @@ mkdir "$work/src"
 for f in "$here"/*; do sed 's/\r$//' "$f" > "$work/src/$(basename "$f")"; done
 printf 'IMAGE_STANDARD=%s\nIMAGE_NVIDIA=%s\n' "$IMAGE_STANDARD" "$IMAGE_NVIDIA" > "$work/src/conjunction.env"
 # Used only if hardware detection cannot run.
-echo "ostreecontainer --url=$IMAGE_STANDARD --transport=registry --no-signature-verification" > "$work/src/conjunction-source.ks"
+printf 'xconfig --startxonboot\n%s\n' "ostreecontainer --url=$IMAGE_STANDARD --transport=registry --no-signature-verification" > "$work/src/conjunction-source.ks"
 
 # Nearby mirrors are far faster than dl.fedoraproject.org. The HTTPS metalink pins the repository
 # checksums and gpgcheck verifies packages, so an untrusted mirror can't slip anything in.
 for repo in "fedora-$rel" "updates-released-f$rel"; do
-    printf '[%s]\nname=%s\nmetalink=https://mirrors.fedoraproject.org/metalink?repo=%s&arch=%s\nenabled=1\ngpgcheck=1\ngpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-%s-%s\n\n' \
+    printf '[%s]\nname=%s\nmetalink=https://mirrors.fedoraproject.org/metalink?repo=%s&arch=%s\nenabled=1\ngpgcheck=1\nminrate=100k\ntimeout=15\ngpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-%s-%s\n\n' \
         "$repo" "$repo" "$repo" "$arch" "$rel" "$arch" > "$work/$repo.repo"
 done
-lorax --product "Conjunction OS" --version "$rel" --release "$rel" --volid CONJUNCTION --isfinal \
+# Show a splash screen instead of scrolling boot messages (Esc still shows them).
+cp -a /usr/share/lorax "$work/share"
+menus=("$work"/share/templates.d/99-generic/config_files/x86/*.cfg)
+sed -i -e '/inst.rescue/!s/ quiet$/ quiet rhgb systemd.show_status=false/' \
+    -e 's/^set timeout=60/set timeout=10/' \
+    -e "s/'Install @PRODUCT@ @VERSION@'/'Install @PRODUCT@'/" \
+    -e "s/'Test this media & install @PRODUCT@ @VERSION@'/'Check the USB stick, then install @PRODUCT@ (recommended)'/" \
+    -e "s/'Install @PRODUCT@ @VERSION@ in basic graphics mode'/'Install in safe graphics mode (if the screen stays black)'/" \
+    -e "s/'Troubleshooting -->'/'Having trouble?'/" "${menus[@]}"
+grep -q 'quiet rhgb' "$work/share/templates.d/99-generic/config_files/x86/grub2-efi.cfg"
+
+lorax --product "Conjunction OS" --version "$rel" --release "$rel" --volid CONJUNCTION --isfinal --sharedir "$work/share" \
     --bugurl https://github.com/echo-ilovech3ss/conjunction/issues \
     --repo "$work/fedora-$rel.repo" --repo "$work/updates-released-f$rel.repo" \
     --installpkgs anaconda-webui --installpkgs firefox \

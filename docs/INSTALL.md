@@ -44,7 +44,7 @@ When it finishes, restart and remove the USB stick. A short setup helps you with
 
 ## If something goes wrong
 
-* **Black screen when starting the installer:** choose *Troubleshooting*, then *basic graphics mode*.
+* **Black screen when starting the installer:** choose *Having trouble?*, then *safe graphics mode*.
 * **NVIDIA card with Secure Boot on:** the basic driver is used. Turn Secure Boot off in the PC's setup
   screen to be offered the faster one.
 * **An update caused a problem:** open *Settings > Updates* and choose *Go back to previous version*.

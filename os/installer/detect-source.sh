@@ -61,4 +61,6 @@ KS
 else
     echo "ostreecontainer --url=$target --transport=registry --no-signature-verification" > "$out"
 fi
+# Always start the desktop. Anaconda picks a text login after a text-mode install.
+sed -i '1i xconfig --startxonboot' "$out"
 echo "Selected:"; cat "$out"
