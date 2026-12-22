@@ -198,3 +198,6 @@ body.anaconda,
     .anaconda-screen-progress-status { width: calc(100% - 24px); height: calc(100% - 12px); border-radius: 16px; }
     #installation-wizard .pf-v6-c-wizard__main-body { padding: 24px; }
 }
+
+/* Fedora asks for feedback here; reports about Conjunction belong on our own page. */
+.feedback-section { display: none !important; }

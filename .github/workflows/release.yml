@@ -44,7 +44,7 @@ jobs:
     name: Build installers
     needs: image
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space
@@ -52,11 +52,17 @@ jobs:
       - name: Build ISOs
         run: |
           mkdir -p out tmp
-          sudo podman run --rm --privileged -v "$PWD:/src:ro" -v "$PWD/out:/out" -v "$PWD/tmp:/var/tmp" \
-            registry.fedoraproject.org/fedora:45 bash -euo pipefail -c "
-              dnf5 -qy install lorax xorriso isomd5sum skopeo >/dev/null
-              skopeo copy --retry-times 5 docker://$IMAGE:$GITHUB_REF_NAME oci:/var/tmp/oci
-              bash /src/os/installer/build-iso.sh /out /var/tmp/oci" > build.log 2>&1 || { tail -80 build.log; exit 1; }
+          # A slow or stuck mirror must not eat the whole job: give up on it and try again with others.
+          retry() {
+            local limit="$1"; shift
+            timeout -k 30 "$limit" "$@" && return
+            echo "::warning::Trying again: $*"; sudo podman restart -t 5 build; timeout -k 30 "$limit" "$@"
+          }
+          sudo podman run -d --name build --privileged -e "IMAGE=$IMAGE" -v "$PWD:/src:ro" -v "$PWD/out:/out" -v "$PWD/tmp:/var/tmp" \
+            registry.fedoraproject.org/fedora:45 sleep infinity
+          retry 8m sudo podman exec build dnf5 -y --setopt=minrate=200k --setopt=timeout=15 install lorax xorriso isomd5sum skopeo
+          retry 15m sudo podman exec build bash -c "rm -rf /var/tmp/oci; skopeo copy --retry-times 5 docker://$IMAGE:$GITHUB_REF_NAME oci:/var/tmp/oci"
+          retry 35m sudo podman exec build bash -c "rm -rf /var/tmp/conj-iso.* /out/*; bash /src/os/installer/build-iso.sh /out /var/tmp/oci"
           sudo chown -R "$(id -u):$(id -g)" out
           ls -l out
       - uses: actions/upload-artifact@v4

@@ -161,6 +161,31 @@ def install(s):
         raise SystemExit(s.text())
 
 
+def sign_in(s):
+    vm.type_text(s.sock, PASSWORD)
+    s.look("password-typed")
+    s.keys("ret")
+    for wait in (1, 2, 4, 10, 25):
+        time.sleep(wait)
+        s.look("after-login")
+
+
+def save_journal(work):
+    """Copy the installed system's log out of the virtual disk, to explain a failed sign-in."""
+    script = r"""
+        cd "$1"; qemu-img convert -O raw disk.qcow2 disk.raw
+        loop=$(sudo losetup -rfP --show disk.raw); mkdir -p mnt
+        for part in "$loop"p*; do
+            sudo mount -o ro "$part" mnt 2>/dev/null || continue
+            dir=$(sudo find mnt -maxdepth 8 -type d -path "*log/journal" 2>/dev/null | head -1)
+            [ -z "$dir" ] || sudo journalctl -D "$dir" --no-pager -o short-precise > desktop.journal.log
+            sudo umount mnt
+        done
+        sudo losetup -d "$loop"; rm -f disk.raw; ls -l desktop.journal.log
+    """
+    subprocess.run(["bash", "-c", script, "_", str(work)], check=False)
+
+
 def main():
     iso, work, image = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3]
     shots = work / "shots"
@@ -182,22 +207,29 @@ def main():
     shots2 = work / "shots-desktop"
     shots2.mkdir(exist_ok=True)
     proc, sock = start(work, "desktop")
+    passed = True
     try:
         s = Screen(sock, shots2)
         s.wait(["Test Person", "Test"], 300, "login")
         time.sleep(8)
         s.look("login-ready")
-        vm.type_text(s.sock, PASSWORD)
-        s.keys("ret")
-        for wait in (15, 20, 30):
-            time.sleep(wait)
-            s.look("after-login")
-        print("First screen after signing in:", s.text())
+        sign_in(s)
         if s.find("Test Person") and not s.find("Welcome"):
-            raise SystemExit("Still on the login screen")
+            print("Still on the login screen, trying once more")
+            sign_in(s)
+            passed = False
+        print("First screen after signing in:", s.text())
+        if not passed or (s.find("Test Person") and not s.find("Welcome")):
+            raise SystemExit("The first sign-in did not reach the desktop")
     finally:
-        vm.qmp(str(sock), {"execute": "quit"})
-        proc.wait()
+        # A clean shutdown writes the logs to disk.
+        vm.qmp(str(sock), {"execute": "system_powerdown"})
+        try:
+            proc.wait(60)
+        except subprocess.TimeoutExpired:
+            vm.qmp(str(sock), {"execute": "quit"})
+            proc.wait()
+        save_journal(work)
 
 
 if __name__ == "__main__":
