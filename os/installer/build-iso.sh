@@ -24,7 +24,7 @@ echo "ostreecontainer --url=$IMAGE_STANDARD --transport=registry --no-signature-
 # Nearby mirrors are far faster than dl.fedoraproject.org. The HTTPS metalink pins the repository
 # checksums and gpgcheck verifies packages, so an untrusted mirror can't slip anything in.
 for repo in "fedora-$rel" "updates-released-f$rel"; do
-    printf '[%s]\nname=%s\nmetalink=https://mirrors.fedoraproject.org/metalink?repo=%s&arch=%s\nenabled=1\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-%s-%s\n\n' \
+    printf '[%s]\nname=%s\nmetalink=https://mirrors.fedoraproject.org/metalink?repo=%s&arch=%s\nenabled=1\ngpgcheck=1\ngpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-%s-%s\n\n' \
         "$repo" "$repo" "$repo" "$arch" "$rel" "$arch" > "$work/$repo.repo"
 done
 lorax --product "Conjunction OS" --version "$rel" --release "$rel" --volid CONJUNCTION --isfinal \
