@@ -361,6 +361,8 @@ RUN set -euo pipefail; \
     systemctl disable waydroid-container.service 2>/dev/null || true; \
     # KDE's own first-boot wizard would take over the screen; Conjunction has its own.
     systemctl mask plasma-setup.service; \
+    # Same for the "Welcome to Plasma" window that opens at the first sign-in.
+    rm -f /usr/lib64/qt6/plugins/kf6/kded/kded_plasma_welcome.so; \
     systemctl disable plasmalogin.service 2>/dev/null || true; \
     rm -f /etc/systemd/system/display-manager.service; \
     systemctl enable --force sddm.service 2>/dev/null || true; \
