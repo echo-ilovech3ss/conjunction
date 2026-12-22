@@ -1,3 +1,5 @@
+![Conjunction: simple & familiar & yours](assets/conjunction-banner.svg)
+
 # Conjunction OS
 
 Conjunction is a desktop operating system built as a multi-arch (`x86_64` / `aarch64`) **Fedora Atomic (`bootc`) KDE Plasma 6** OCI image (`quay.io/fedora/fedora-kinoite:45`) with custom Rust and C++/Qt6/KF6 components, `.app` bundle & `.cdmg` disk image support, and installable media generated via `bootc-image-builder`.

@@ -16,7 +16,8 @@ rel=45
 work="$(mktemp -d /var/tmp/conj-iso.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/src"
-for f in "$here"/*; do sed 's/\r$//' "$f" > "$work/src/$(basename "$f")"; done
+cp -r "$here"/. "$work/src/"
+find "$work/src" -type f -exec sed -i 's/\r$//' {} +
 printf 'IMAGE_STANDARD=%s\nIMAGE_NVIDIA=%s\n' "$IMAGE_STANDARD" "$IMAGE_NVIDIA" > "$work/src/conjunction.env"
 # Used only if hardware detection cannot run.
 printf 'xconfig --startxonboot\n%s\n' "ostreecontainer --url=$IMAGE_STANDARD --transport=registry --no-signature-verification" > "$work/src/conjunction-source.ks"

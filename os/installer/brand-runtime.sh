@@ -2,6 +2,7 @@
 # Replace the visible Fedora name in the installer runtime.
 set -euo pipefail
 root="${1:?runtime root}"
+here="$(cd "$(dirname "$0")" && pwd)"
 osr="$root/usr/lib/os-release"
 sed -i \
     -e 's/^NAME=.*/NAME="Conjunction"/' \
@@ -13,6 +14,11 @@ if [ ! "$root/etc/os-release" -ef "$osr" ]; then cp "$osr" "$root/etc/os-release
 
 webui="$root/usr/share/cockpit/anaconda-webui"
 [ -d "$webui" ] || { echo "Web UI is missing from the installer" >&2; exit 1; }
+# Our own look, loaded after the stock styles.
+install -m 0644 "$here"/theme/* "$webui/"
+sed -i 's|</head>|    <link rel="stylesheet" href="conjunction.css">\n</head>|' "$webui/index.html"
+grep -q conjunction.css "$webui/index.html"
+
 find "$webui" -name '*.js.gz' -print0 | while IFS= read -r -d '' f; do
     if zcat "$f" | grep -q 'Fedora Linux'; then
         zcat "$f" | sed 's/Fedora Linux/Conjunction OS/g' | gzip -9n > "$f.new"

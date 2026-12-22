@@ -29,3 +29,5 @@ qmldir text eol=lf
 Containerfile text eol=lf
 Containerfile.* text eol=lf
 scripts/system/* text eol=lf
+*.svg text eol=lf
+*.css text eol=lf

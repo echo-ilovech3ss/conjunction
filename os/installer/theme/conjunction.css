@@ -1,0 +1,196 @@
+/* Conjunction look for the Anaconda Web UI, loaded after its own stylesheet.
+ * One floating window (Mac), a big obvious button bottom right (Windows),
+ * nothing hidden (Linux). Colours come from the logo. */
+:root {
+    --cj-ink: #1f1d1b;
+    --cj-paper: #fbf8f3;
+    --cj-side: #f1eae0;
+    --cj-line: #e2d8ca;
+    --cj-muted: #6b6259;
+    --cj-terra: #b14e30;
+    --cj-terra-dark: #8f3c23;
+    --cj-sand: #e3b778;
+    --cj-sage: #4f7259;
+
+    --pf-t--global--color--brand--default: var(--cj-terra);
+    --pf-t--global--color--brand--hover: var(--cj-terra-dark);
+    --pf-t--global--color--brand--clicked: var(--cj-terra-dark);
+    --pf-t--global--text--color--brand--default: var(--cj-terra);
+    --pf-t--global--text--color--brand--hover: var(--cj-terra-dark);
+    --pf-t--global--text--color--link--default: var(--cj-terra);
+    --pf-t--global--text--color--link--hover: var(--cj-terra-dark);
+    --pf-t--global--border--color--brand--default: var(--cj-terra);
+    --pf-t--global--border--color--brand--hover: var(--cj-terra-dark);
+    --pf-t--global--border--color--brand--clicked: var(--cj-terra-dark);
+    --pf-t--global--border--color--clicked: var(--cj-terra);
+    --pf-t--global--icon--color--brand--default: var(--cj-terra);
+    --pf-t--global--icon--color--status--success--default: var(--cj-sage);
+    --pf-t--global--text--color--regular: var(--cj-ink);
+    --pf-t--global--text--color--subtle: var(--cj-muted);
+    --pf-t--global--background--color--primary--default: var(--cj-paper);
+    --pf-t--global--border--radius--small: 10px;
+}
+
+/* Desk: the logo's strokes, huge and cropped, behind the window. */
+body.anaconda,
+.anaconda .pf-v6-c-page {
+    background: var(--cj-ink) url("conjunction-desk.svg") center / cover no-repeat;
+}
+.anaconda .pf-v6-c-page__main-container,
+.anaconda .pf-v6-c-page__main,
+.anaconda .pf-v6-c-page__main-wizard,
+.anaconda .pf-v6-c-page__main-section {
+    background: transparent;
+    border: 0;
+}
+
+/* Title bar */
+#anaconda-header-bar {
+    background: transparent !important;
+    color: #f4efe7;
+    padding: 18px 40px 14px;
+    border: 0 !important;
+    box-shadow: none !important;
+}
+#anaconda-header-bar .logo {
+    background-image: url("conjunction-logo.svg") !important;
+    width: 34px;
+    height: 34px;
+    filter: none !important;
+    mix-blend-mode: normal !important;
+}
+#anaconda-header-title h1 {
+    color: #f4efe7 !important;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin: 0;
+}
+#anaconda-header-bar .pf-v6-c-menu-toggle { --pf-v6-c-menu-toggle--Color: #f4efe7; color: #f4efe7; }
+#anaconda-header-bar .pf-v6-c-menu-toggle .pf-v6-svg { color: #f4efe7; fill: currentColor; }
+
+/* The window */
+#installation-wizard,
+.anaconda-screen-progress-status {
+    width: min(1120px, calc(100% - 64px));
+    height: min(720px, calc(100% - 32px));
+    min-height: 0;
+    flex: 0 1 auto !important;
+    margin: auto;
+    border-radius: 22px;
+    overflow: hidden;
+    background: var(--cj-paper);
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 35%), 0 30px 80px rgb(0 0 0 / 45%);
+}
+#installation-wizard .pf-v6-c-wizard__outer-wrap,
+#installation-wizard .pf-v6-c-wizard__main,
+#installation-wizard .pf-v6-c-wizard__footer { background: var(--cj-paper); }
+#installation-wizard .pf-v6-c-wizard__main-body { padding: 36px 44px; }
+
+/* Steps */
+#installation-wizard .pf-v6-c-wizard__nav {
+    background: var(--cj-side);
+    border-color: var(--cj-line);
+}
+#installation-wizard .pf-v6-c-wizard__nav-list { padding: 28px 16px; gap: 4px; }
+#installation-wizard .pf-v6-c-wizard__nav-item { margin: 0; }
+#installation-wizard .pf-v6-c-wizard__nav-link {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--cj-ink);
+    font-weight: 500;
+}
+#installation-wizard .pf-v6-c-wizard__nav-link::before {
+    position: static;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    line-height: 24px;
+    border-radius: 50%;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 700;
+    transform: none;
+    inset: auto;
+    translate: none;
+    background: #d9e2d6;
+    color: #345440;
+}
+#installation-wizard .pf-v6-c-wizard__nav-link-main { padding: 0; background: transparent; color: inherit; border: 0; }
+#installation-wizard .pf-v6-c-wizard__nav-link::after,
+#installation-wizard .pf-v6-c-wizard__nav-link-main::before,
+#installation-wizard .pf-v6-c-wizard__nav-link-main::after { display: none; }
+/* Finished steps get a tick, so progress is visible at a glance. */
+#installation-wizard .pf-v6-c-wizard__nav-link:not(.pf-m-current, .pf-m-disabled, :disabled, [aria-disabled="true"])::before { content: "✓"; }
+#installation-wizard .pf-v6-c-wizard__nav-link.pf-m-current { background: var(--cj-ink); color: #f4efe7; }
+#installation-wizard .pf-v6-c-wizard__nav-link.pf-m-current::before { background: var(--cj-sand); color: var(--cj-ink); }
+#installation-wizard .pf-v6-c-wizard__nav-link:is(.pf-m-disabled, :disabled, [aria-disabled="true"]):not(.pf-m-current) { color: #756b60; }
+#installation-wizard .pf-v6-c-wizard__nav-link:is(.pf-m-disabled, :disabled, [aria-disabled="true"]):not(.pf-m-current)::before { background: #e4dacb; color: #675d52; }
+
+/* Page titles */
+#installation-wizard .pf-v6-c-wizard__main-body > .pf-v6-l-stack > .pf-v6-l-stack__item > h2,
+#installation-wizard .pf-v6-c-wizard__main-body h2.pf-v6-c-title:first-child {
+    font-size: 30px;
+    line-height: 1.15;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    margin-bottom: 6px;
+}
+/* The motto is only shown where the interface is in English. */
+.anaconda-wizard-step-anaconda-screen-language .pf-v6-c-wizard__main-body:lang(en)::before {
+    content: "Simple & familiar & yours";
+    display: block;
+    margin-bottom: 8px;
+    color: var(--cj-terra);
+    font-size: 15px;
+    font-weight: 600;
+}
+
+/* Fields and choices */
+.anaconda .pf-v6-c-form-control,
+.anaconda .pf-v6-c-text-input-group,
+.anaconda .pf-v6-c-menu { --pf-v6-c-menu--BoxShadow: none; background: #fff; }
+.anaconda .pf-v6-c-menu__item-select-icon { color: var(--cj-terra); }
+.anaconda-screen-method-scenario-group .pf-v6-c-radio {
+    padding: 16px 18px;
+    border: 1px solid var(--cj-line);
+    border-radius: 14px;
+    background: #fff;
+}
+.anaconda-screen-method-scenario-group .pf-v6-c-radio:has(input:checked) {
+    border-color: var(--cj-terra);
+    box-shadow: inset 0 0 0 1px var(--cj-terra);
+}
+.anaconda-screen-method-scenario-group .pf-v6-c-radio__label { font-weight: 600; }
+.anaconda input[type="radio"],
+.anaconda input[type="checkbox"] { accent-color: var(--cj-terra); }
+
+/* Buttons: the next thing to do is always bottom right. */
+#installation-wizard .pf-v6-c-wizard__footer {
+    padding: 16px 28px;
+    border-block-start: 1px solid var(--cj-line);
+}
+#installation-wizard .pf-v6-c-wizard__footer .pf-v6-c-action-list {
+    flex-direction: row-reverse;
+    justify-content: space-between;
+}
+#installation-wizard .pf-v6-c-wizard__footer .pf-v6-c-button { padding: 10px 26px; font-weight: 600; }
+#installation-wizard #installation-next-btn { min-width: 132px; }
+#installation-wizard #installation-quit-btn { padding-inline: 12px; color: var(--cj-muted); }
+.anaconda :focus-visible { outline: 3px solid var(--cj-sand); outline-offset: 2px; }
+
+/* Installing and finished */
+.anaconda-screen-progress-status { padding: 24px; }
+.anaconda-screen-progress-status .pf-v6-c-empty-state__title-text { font-size: 32px; font-weight: 600; letter-spacing: -0.02em; }
+.anaconda-screen-progress-status-in-progress .pf-v6-c-empty-state__icon { --pf-v6-c-spinner--Color: var(--cj-terra); }
+
+@media (max-width: 62rem) {
+    #anaconda-header-bar { padding: 12px 20px; }
+    #installation-wizard,
+    .anaconda-screen-progress-status { width: calc(100% - 24px); height: calc(100% - 12px); border-radius: 16px; }
+    #installation-wizard .pf-v6-c-wizard__main-body { padding: 24px; }
+}
