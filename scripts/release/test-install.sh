@@ -26,11 +26,13 @@ vm() { # name, extra args...
 shot() { python3 "$here/vm.py" "$1.qmp" shot "$PWD/shots/$2.png" || true; }
 stop() { python3 "$here/vm.py" "$1.qmp" quit 2>/dev/null || true; wait "$vm_pid" 2>/dev/null || true; }
 
+if [ -z "${SIGN_IN_ONLY:-}" ]; then
 echo "::group::Installer wizard as a person sees it"
 vm wizard -cdrom "$iso" -boot d
 for i in $(seq 1 14); do sleep 15; shot wizard "1-wizard-$(printf %02d "$i")"; done
 stop wizard
 echo "::endgroup::"
+fi
 
 echo "::group::Unattended install"
 xorriso -osirrox on -indev "$iso" -extract /images/pxeboot pxeboot 2>/dev/null
@@ -89,6 +91,7 @@ s 'sudo bootc status; systemctl --failed --no-pager; systemctl --user --failed -
 fail=0
 check() { local label="$1"; shift; if s "$@" >/dev/null 2>&1; then echo "PASS  $label"; else echo "FAIL  $label"; fail=1; fi | tee -a checks.txt; }
 : > checks.txt
+if [ -z "${SIGN_IN_ONLY:-}" ]; then
 check "login screen service"      systemctl is-active sddm
 check "desktop shell"             pgrep -x conj-shelld
 check "app service"               systemctl --user is-active conj-appd
@@ -112,6 +115,17 @@ python3 "$here/desktop_tour.py" "$PWD" || true
 sed -n '/^\(PASS\|FAIL\)/p' tour.txt >> checks.txt
 check "installs an app from the store backend" "sudo flatpak install -y --noninteractive flathub org.gnome.Calculator"
 s 'journalctl -b --no-pager -p warning; journalctl --user -b --no-pager | tail -400; free -m' > journal.txt || true
+fi
+
+# Everything above signed in automatically. People type a password, so restart and do that.
+# Nothing connects over SSH until afterwards, because that would already start part of the session.
+s 'sudo rm -f /etc/sddm.conf.d/90-test.conf; sudo systemctl reboot' || true
+sleep 75; shot boot 7-login
+python3 "$here/vm.py" boot.qmp type tester123; sleep 1; shot boot 7-login-typed
+python3 "$here/vm.py" boot.qmp key ret
+for t in 1 3 6 20; do sleep "$t"; shot boot "7-login-after-$t"; done
+check "signs in with a password" pgrep -x conj-shelld
+s 'loginctl --no-pager; sudo journalctl -b --no-pager -u sddm -u user@1000; sudo journalctl -b --no-pager -t sddm -t sddm-helper -t sddm-greeter-qt6 -t kwin_wayland -t audit -t unix_chkpwd; journalctl --user -b --no-pager | tail -300; cat /etc/sddm.conf.d/* /usr/lib/sddm/sddm.conf.d/*; sudo cat /var/lib/sddm/state.conf; ls /usr/share/wayland-sessions /usr/share/xsessions' > sign-in.txt 2>&1 || true
 s 'sudo systemctl poweroff' || true
 sleep 15; stop boot
 echo "::endgroup::"

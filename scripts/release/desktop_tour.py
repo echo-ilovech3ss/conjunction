@@ -212,8 +212,9 @@ def tour(t):
     r = t.ssh("cd ~/Downloads && url=$(curl -fsSL --retry 3 "
               "https://api.github.com/repos/obsidianmd/obsidian-releases/releases/latest | "
               "grep -oE 'https://[^\"]+/Obsidian-[0-9.]+\\.AppImage' | head -1) && "
+              # Files asks KDE for the type. xdg-mime over SSH only guesses "an executable".
               "curl -fsSL --retry 3 -o Obsidian.AppImage \"$url\" && xdg-mime query default "
-              "$(xdg-mime query filetype Obsidian.AppImage)", 180)
+              "$(kmimetypefinder Obsidian.AppImage)", 180)
     t.check("double-click opens AppImages", "conjunction-open" in r.stdout, r.stdout + r.stderr)
     t.launch("/usr/bin/conj-open /var/home/tester/Downloads/Obsidian.AppImage")
     t.shot("appimage-question", 4)

@@ -72,12 +72,16 @@ def main():
     shot.add_argument("png")
     key = sub.add_parser("key", help="one chord per argument, e.g. ret alt-f4")
     key.add_argument("chords", nargs="+")
+    typ = sub.add_parser("type")
+    typ.add_argument("text")
     sub.add_parser("quit")
     a = p.parse_args()
     if a.cmd == "shot":
         qmp(a.socket, {"execute": "screendump", "arguments": {"filename": a.png, "format": "png"}})
     elif a.cmd == "key":
         qmp(a.socket, *(send_keys(c.split("-")) for c in a.chords))
+    elif a.cmd == "type":
+        type_text(a.socket, a.text)
     else:
         qmp(a.socket, {"execute": "quit"})
 
