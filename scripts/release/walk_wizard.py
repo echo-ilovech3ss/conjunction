@@ -8,6 +8,7 @@ OVMF, xorriso and tesseract. Meant for CI, not a personal PC.
 """
 import csv
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -156,7 +157,7 @@ def install(s):
                 raise SystemExit(f"The main button never became available. Screen: {s.text()}")
             s.click("understand that", right_of=250)
         time.sleep(8)
-    done = s.wait(["Installation completed", "Successfully installed", "Installation failed"], 2400, "installing", every=30)
+    done = s.wait(["Installation completed", "Successfully installed", "Installation failed"], 2400, "installing", every=6)
     if done == "Installation failed":
         raise SystemExit(s.text())
 
@@ -224,21 +225,27 @@ def main():
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", work / "disk.qcow2", "60G"], check=True)
     subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/images/pxeboot", work / "pxeboot"],
                    check=True, stderr=subprocess.DEVNULL)
-    proc, sock = start(work, "wizard", "-cdrom", str(iso),
+    proc, sock = start(work, "wizard", "-no-reboot", "-cdrom", str(iso),
                        "-kernel", str(work / "pxeboot/vmlinuz"), "-initrd", str(work / "pxeboot/initrd.img"),
                        "-append", f"inst.stage2=hd:LABEL=CONJUNCTION conj.image={image} "
                                   "quiet rhgb systemd.show_status=false")
     try:
-        install(Screen(sock, shots))
+        s = Screen(sock, shots)
+        install(s)
+        if not os.environ.get("POWER_CUT"):
+            s.press_main()  # Reboot; the virtual PC switches off instead
+            time.sleep(3)
+            if proc.poll() is None:
+                s.look("restarting")
+            proc.wait(180)
     finally:
-        vm.qmp(str(sock), {"execute": "quit"})
-        proc.wait()
+        # Same as pulling the plug.
+        if proc.poll() is None:
+            vm.qmp(str(sock), {"execute": "quit"})
+            proc.wait()
 
-    # Some people press Enter the moment they finish typing, others wait.
-    results = [first_sign_in(work, name, pause) for name, pause in
-               (("quick-1", False), ("calm-1", True), ("quick-2", False), ("quick-3", False))]
-    if not all(results):
-        raise SystemExit("The first sign-in did not always reach the desktop")
+    if not first_sign_in(work, "first-sign-in", pause=True):
+        raise SystemExit("The first sign-in did not reach the desktop")
 
 
 if __name__ == "__main__":

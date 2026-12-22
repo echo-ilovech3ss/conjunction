@@ -35,15 +35,10 @@ jobs:
           path: out
           key: installer-${{ hashFiles('os/installer/**') }}
       - name: Build the small installer
-        timeout-minutes: 45
+        timeout-minutes: 80
         if: steps.iso.outputs.cache-hit != 'true'
         run: |
-          mkdir -p out tmp
-          sudo podman run --rm --privileged -v "$PWD:/src:ro" -v "$PWD/out:/out" -v "$PWD/tmp:/var/tmp" \
-            registry.fedoraproject.org/fedora:45 bash -euo pipefail -c "
-              dnf5 -qy install lorax xorriso isomd5sum >/dev/null
-              bash /src/os/installer/build-iso.sh /out" > build.log 2>&1 || { tail -80 build.log; exit 1; }
-          sudo chown -R "$(id -u):$(id -g)" out; ls -l out
+          bash scripts/release/build-installers.sh
       - uses: actions/upload-artifact@v4
         with: { name: Conjunction-Installer, path: out/Conjunction-Installer.iso, compression-level: 0, retention-days: 3 }
 

@@ -51,20 +51,7 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
       - name: Build ISOs
         run: |
-          mkdir -p out tmp
-          # A slow or stuck mirror must not eat the whole job: give up on it and try again with others.
-          retry() {
-            local limit="$1"; shift
-            timeout -k 30 "$limit" "$@" && return
-            echo "::warning::Trying again: $*"; sudo podman restart -t 5 build; timeout -k 30 "$limit" "$@"
-          }
-          sudo podman run -d --name build --privileged -e "IMAGE=$IMAGE" -v "$PWD:/src:ro" -v "$PWD/out:/out" -v "$PWD/tmp:/var/tmp" \
-            registry.fedoraproject.org/fedora:45 sleep infinity
-          retry 8m sudo podman exec build dnf5 -y --setopt=minrate=200k --setopt=timeout=15 install lorax xorriso isomd5sum skopeo
-          retry 15m sudo podman exec build bash -c "rm -rf /var/tmp/oci; skopeo copy --retry-times 5 docker://$IMAGE:$GITHUB_REF_NAME oci:/var/tmp/oci"
-          retry 35m sudo podman exec build bash -c "rm -rf /var/tmp/conj-iso.* /out/*; bash /src/os/installer/build-iso.sh /out /var/tmp/oci"
-          sudo chown -R "$(id -u):$(id -g)" out
-          ls -l out
+          bash scripts/release/build-installers.sh "$IMAGE:$GITHUB_REF_NAME"
       - uses: actions/upload-artifact@v4
         with: { name: Conjunction-Installer, path: out/Conjunction-Installer.iso, compression-level: 0, retention-days: 5 }
       - uses: actions/upload-artifact@v4
@@ -101,12 +88,19 @@ jobs:
             vm/*.mp4
           retention-days: 14
 
-  # Clicks through the installer like a person. Read its pictures before recommending a release.
+  # Clicks through the installer like a person, then ends with the Reboot button or by pulling the plug.
+  # Read its pictures before recommending a release.
   wizard:
-    name: Install by mouse and keyboard
+    name: Install by mouse and keyboard (${{ matrix.ending }})
     needs: installer
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ending: reboot, power_cut: "" }
+          - { ending: power-cut, power_cut: "1" }
     steps:
       - uses: actions/checkout@v4
       - name: Prepare tools
@@ -117,11 +111,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: Conjunction-Installer }
       - name: Install, then sign in
+        env:
+          POWER_CUT: ${{ matrix.power_cut }}
         run: python3 scripts/release/walk_wizard.py Conjunction-Installer.iso wizard "$IMAGE:$GITHUB_REF_NAME"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: test-wizard
+          name: test-wizard-${{ matrix.ending }}
           path: |
             wizard/shots*
             wizard/*.log
@@ -129,7 +125,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: test
+    needs: [test, wizard]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
