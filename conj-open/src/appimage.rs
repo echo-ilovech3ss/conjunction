@@ -30,6 +30,8 @@ pub struct AppInfo {
     pub name: String,
     pub id: String,
     pub version: String,
+    /// What the app's windows call themselves, so the Dock can match them to it.
+    pub window_class: String,
 }
 
 fn slug(s: &str) -> String {
@@ -53,13 +55,14 @@ fn folder_name(s: &str) -> String {
 /// Reads name and version from the app's own menu entry; falls back to the file name.
 pub fn app_info(desktop: Option<&str>, file_stem: &str) -> AppInfo {
     let mut in_entry = false;
-    let (mut name, mut version) = (String::new(), String::new());
+    let (mut name, mut version, mut window_class) = (String::new(), String::new(), String::new());
     for line in desktop.unwrap_or("").lines().map(str::trim) {
         if line.starts_with('[') {
             in_entry = line == "[Desktop Entry]";
         } else if let (true, Some((key, value))) = (in_entry, line.split_once('=')) {
             match key.trim() {
                 "Name" => name = folder_name(value),
+                "StartupWMClass" => window_class = value.trim().chars().filter(|c| !c.is_control()).collect(),
                 "X-AppImage-Version" => version = value.trim().chars().filter(|c| !c.is_control()).collect(),
                 _ => {}
             }
@@ -77,7 +80,7 @@ pub fn app_info(desktop: Option<&str>, file_stem: &str) -> AppInfo {
     if tail.is_empty() {
         tail = "app".into();
     }
-    AppInfo { id: format!("appimage.{tail}"), name, version: if version.is_empty() { "1.0".into() } else { version } }
+    AppInfo { id: format!("appimage.{tail}"), name, version: if version.is_empty() { "1.0".into() } else { version }, window_class }
 }
 
 /// Finds the app's picture inside an extracted AppImage, never following links out of it.
@@ -101,6 +104,28 @@ fn find_icon(root: &Path) -> Option<(PathBuf, &'static str)> {
     })
 }
 
+/// Where dangling links at the top of an extracted AppImage point, as paths inside it.
+fn missing_link_targets(root: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| !p.exists())
+        .filter_map(|p| {
+            let mut target = fs::read_link(p).ok()?;
+            while let Ok(next) = fs::read_link(root.join(&target)) {
+                target = target.parent()?.join(next);
+            }
+            let plain = target.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+            plain.then(|| target.to_str().map(String::from)).flatten()
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
 fn toml_str(s: &str) -> String {
     let clean: String = s.chars().filter(|c| !c.is_control()).collect();
     format!("\"{}\"", clean.replace('\\', "\\\\").replace('"', "\\\""))
@@ -119,12 +144,13 @@ fn write_bundle(stage: &Path, info: &AppInfo, extracted: &Path) -> Result<(), St
     };
     let toml = format!(
         "bundle_format = \"conjunction.app/2\"\nid = {}\nname = {}\nversion = {}\nexecutable = \"{PAYLOAD}\"\n\
-         architectures = [{}]\nruntime = \"appimage\"\n{icon}\n[appimage]\npayload = \"{PAYLOAD}\"\n\
+         architectures = [{}]\nruntime = \"appimage\"\nwindow_class = {}\n{icon}\n[appimage]\npayload = \"{PAYLOAD}\"\n\
          extract_and_run_fallback = true\n",
         toml_str(&info.id),
         toml_str(&info.name),
         toml_str(&info.version),
         toml_str(host_arch()),
+        toml_str(&info.window_class),
     );
     fs::write(stage.join("Contents/Info.toml"), toml).map_err(|e| e.to_string())
 }
@@ -151,7 +177,7 @@ fn stage_and_move(source: &Path, applications: &Path, stage: &Path) -> Result<Pa
 
     // AppImages can unpack parts of themselves; that needs no FUSE. A failure only costs us the
     // nice name and picture.
-    for pattern in ["*.desktop", ".DirIcon", "*.png", "*.svg"] {
+    let unpack = |pattern: &str| {
         let _ = Command::new(&payload)
             .args(["--appimage-extract", pattern])
             .current_dir(stage)
@@ -159,8 +185,17 @@ fn stage_and_move(source: &Path, applications: &Path, stage: &Path) -> Result<Pa
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+    };
+    for pattern in ["*.desktop", ".DirIcon", "*.png", "*.svg"] {
+        unpack(pattern);
     }
     let extracted = stage.join("squashfs-root");
+    // The picture is often a link to usr/share/icons/..., sometimes through a second link.
+    for _ in 0..2 {
+        for target in missing_link_targets(&extracted) {
+            unpack(&target);
+        }
+    }
     let desktop = fs::read_dir(&extracted).ok().and_then(|dir| {
         dir.flatten()
             .map(|e| e.path())
@@ -212,9 +247,9 @@ mod tests {
 
     #[test]
     fn reads_the_name_from_the_menu_entry() {
-        let entry = "[Desktop Entry]\nName=Cool App\nName[de]=Kühl\nX-AppImage-Version=2.1\n[Desktop Action new]\nName=New Window\n";
+        let entry = "[Desktop Entry]\nName=Cool App\nName[de]=Kühl\nX-AppImage-Version=2.1\nStartupWMClass=cool\n[Desktop Action new]\nName=New Window\n";
         let info = app_info(Some(entry), "whatever");
-        assert_eq!(info, AppInfo { name: "Cool App".into(), id: "appimage.cool-app".into(), version: "2.1".into() });
+        assert_eq!(info, AppInfo { name: "Cool App".into(), id: "appimage.cool-app".into(), version: "2.1".into(), window_class: "cool".into() });
     }
 
     #[test]
@@ -231,7 +266,10 @@ mod tests {
         let script = format!(
             "#!/bin/sh\n[ \"$1\" = --appimage-extract ] || exit 0\nmkdir -p squashfs-root\n\
              printf '[Desktop Entry]\\nName=Fake App\\nX-AppImage-Version={version}\\n' > squashfs-root/fake.desktop\n\
-             printf '<svg/>' > squashfs-root/fake.svg\nln -sf fake.svg squashfs-root/.DirIcon\n"
+             case \"$2\" in\n\
+             .DirIcon) ln -sf usr/share/icons/fake.svg squashfs-root/.DirIcon;;\n\
+             usr/share/icons/fake.svg) mkdir -p squashfs-root/usr/share/icons; printf '<svg/>' > squashfs-root/$2;;\n\
+             esac\n"
         );
         fs::write(&p, script).unwrap();
         p

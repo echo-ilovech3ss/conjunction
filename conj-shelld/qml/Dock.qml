@@ -591,7 +591,7 @@ Item {
         Slot {
             id: launcherSlot
             startPitch: 0
-            title: "App Launcher"
+            title: "All Apps"
 
             Item {
                 width: root.baseTileSize

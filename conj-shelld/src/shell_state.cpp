@@ -1,4 +1,5 @@
 #include "shell_state.h"
+#include <QSet>
 #include <QStandardPaths>
 #include <QDir>
 #include <QDirIterator>
@@ -266,6 +267,7 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     loadSettings();
     loadQuickNote();
     reloadKnownApps();
+    watchAppFolders();
     refreshMountedVolumes();
     watchTrashDirectory();
     refreshTrashState();
@@ -483,6 +485,7 @@ void ShellState::setOverviewActive(bool active)
 
 void ShellState::toggleSpotlight()
 {
+    if (!m_spotlightVisible) setSearchQuery(QString()); // start fresh, not with last time's text
     setSpotlightVisible(!m_spotlightVisible);
 }
 
@@ -1043,7 +1046,9 @@ void ShellState::loadDockConfig()
             QJsonArray arr = doc.object().value("pinned_apps").toArray();
             m_pinnedApps.clear();
             for (const auto &val : arr) {
-                const QString id = canonicalAppId(val.toString());
+                QString id = canonicalAppId(val.toString());
+                // Earlier versions pinned KDE's store; ours replaces it.
+                if (id == QLatin1String("org.kde.discover")) id = QStringLiteral("org.conjunction.software");
                 if (!id.isEmpty() && !m_pinnedApps.contains(id)) {
                     m_pinnedApps.append(id);
                 }
@@ -1064,7 +1069,7 @@ void ShellState::loadDockConfig()
             "org.conjunction.files",
             "org.mozilla.firefox",
             "org.conjunction.terminal",
-            "org.kde.discover",
+            "org.conjunction.software",
             "org.conjunction.settings"
         };
     }
@@ -1155,12 +1160,23 @@ void AppCatalog::scanDesktopDir(const QString &dirPath, bool recursive, bool isW
         QString execRaw = getField(QStringLiteral("Exec"));
         QString execBin = execRaw.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts).value(0);
         execBin.remove('"');
-        const QString execBase = QFileInfo(execBin).fileName().toLower();
+        QString execBase = QFileInfo(execBin).fileName().toLower();
+        // These start many different apps, so they say nothing about which app this is.
+        static const QSet<QString> launchers = {
+            QStringLiteral("flatpak"), QStringLiteral("conj-open"), QStringLiteral("wine"), QStringLiteral("steam"),
+            QStringLiteral("env"), QStringLiteral("sh"), QStringLiteral("bash"), QStringLiteral("python3"),
+            QStringLiteral("java"), QStringLiteral("waydroid"), QStringLiteral("pkexec"), QStringLiteral("gapplication")};
+        if (launchers.contains(execBase)) execBase.clear();
         const QString wmClass = getField(QStringLiteral("StartupWMClass"));
 
         // Deduplicate against built-in Conjunction apps / already aliased desktop files
         QString canon = base;
-        if (aliases.contains(base.toLower())) {
+        // conj-appd writes "conj-<id>.desktop" for .app bundles, which are already in the catalog
+        // under their real id. Launching the prefixed id fails.
+        const QString bundleId = getField(QStringLiteral("X-Conjunction-AppId"));
+        if (!bundleId.isEmpty() && apps.contains(bundleId)) {
+            canon = bundleId;
+        } else if (aliases.contains(base.toLower())) {
             canon = aliases.value(base.toLower());
         } else if (!execBase.isEmpty() && aliases.contains(execBase)) {
             canon = aliases.value(execBase);
@@ -1223,10 +1239,8 @@ AppCatalog::AppCatalog()
                {"conjunction-terminal", "terminal"});
     regBuiltin("org.conjunction.settings", "System Settings", "settings", "/usr/bin/conjunction-settings", "System",
                {"conjunction-settings", "settings"});
-    regBuiltin("dev.conjunction.gallery", "Conjunction Gallery", "gallery", "/usr/bin/conjunction-design-gallery", "Development",
-               {"conjunction-design-gallery"});
-    regBuiltin("dev.conjunction.reference", "Desktop Reference", "desktop", "/usr/bin/conjunction-reference-app", "Utilities",
-               {"conjunction-reference-app"});
+    regBuiltin("org.conjunction.software", "Software", "conjunction-software", "/usr/bin/conjunction-software", "System",
+               {"conjunction-software", "software"});
 
     // Canonical aliases for common system apps so pinned Dock items never duplicate in Recents
     aliases.insert(QStringLiteral("firefox"), QStringLiteral("org.mozilla.firefox"));
@@ -1270,6 +1284,8 @@ AppCatalog::AppCatalog()
             app.icon = parseTomlString(content, "icon");
             if (app.icon.isEmpty()) {
                 app.icon = QStringLiteral("applications");
+            } else if (!app.icon.startsWith('/') && QFile::exists(fi.absoluteFilePath() + "/" + app.icon)) {
+                app.icon = fi.absoluteFilePath() + "/" + app.icon; // "Contents/Resources/icon.png", as documented
             } else if (!app.icon.startsWith('/') && QFile::exists(fi.absoluteFilePath() + "/Contents/Resources/" + app.icon)) {
                 app.icon = fi.absoluteFilePath() + "/Contents/Resources/" + app.icon;
             }
@@ -1284,6 +1300,13 @@ AppCatalog::AppCatalog()
             }
             apps.insert(app.id, app);
             aliases.insert(app.id.toLower(), app.id);
+            // Its windows report the app's own class, not our id. Without this the Dock would
+            // show the running app as an unknown one.
+            QStringList classes = {parseTomlString(content, "window_class").toLower()};
+            if (app.id.startsWith(QLatin1String("appimage."))) classes << app.id.mid(9).toLower() << app.name.toLower();
+            for (const QString &windowClass : std::as_const(classes)) {
+                if (!windowClass.isEmpty() && !aliases.contains(windowClass)) aliases.insert(windowClass, app.id);
+            }
         }
     }
 
@@ -1343,6 +1366,39 @@ AppCatalog::AppCatalog()
 
 } // namespace
 
+// An app that was just added or removed shows up in search, All Apps and the Dock straight away.
+void ShellState::watchAppFolders()
+{
+    if (!m_appWatcher) {
+        m_appRescan = new QTimer(this);
+        m_appRescan->setSingleShot(true);
+        m_appRescan->setInterval(700); // an app arrives as a burst of file changes
+        connect(m_appRescan, &QTimer::timeout, this, [this] {
+            watchAppFolders();
+            // A scan already running may have started before the last change.
+            if (m_appScanPending) m_appRescan->start();
+            else reloadKnownApps();
+        });
+        m_appWatcher = new QFileSystemWatcher(this);
+        connect(m_appWatcher, &QFileSystemWatcher::directoryChanged, m_appRescan, qOverload<>(&QTimer::start));
+    }
+    const QString home = QDir::homePath();
+    QDir().mkpath(home + QStringLiteral("/Applications"));
+    QStringList folders = {
+        QStringLiteral("/Applications"),
+        QStringLiteral("/var/Applications"),
+        home + QStringLiteral("/Applications"),
+        home + QStringLiteral("/.local/share/flatpak/exports/share/applications"),
+        QStringLiteral("/var/lib/flatpak/exports/share/applications"),
+    };
+    folders += QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation);
+    folders.removeDuplicates();
+    const QStringList watched = m_appWatcher->directories();
+    for (const QString &folder : std::as_const(folders)) {
+        if (!watched.contains(folder) && QDir(folder).exists()) m_appWatcher->addPath(folder);
+    }
+}
+
 void ShellState::reloadKnownApps()
 {
     auto apply = [this](AppCatalog catalog) {
@@ -1401,6 +1457,8 @@ void ShellState::updateDockItems()
     QMap<QString, QList<ShellWindowEntry>> appWindows;
 
     for (const auto &win : allWindows) {
+        // A question box belongs to whatever asked it; it is not an app of its own.
+        if (win.appId.contains(QLatin1String("kdialog"), Qt::CaseInsensitive)) continue;
         RegisteredAppInfo app = resolveApp(win);
         appWindows[app.id].append(win);
     }
@@ -1797,7 +1855,7 @@ void ShellState::performSearch(const QString &query)
             "org.mozilla.firefox",
             "org.conjunction.terminal",
             "org.conjunction.settings",
-            "org.kde.discover"
+            "org.conjunction.software"
         };
         for (const auto &appId : defaultAppIds) {
             if (m_knownApps.contains(appId)) {
@@ -1838,14 +1896,12 @@ void ShellState::performSearch(const QString &query)
             QVariantMap item;
             item["id"] = app.id;
             item["title"] = app.name;
-            item["subtitle"] = app.isBundle
-                ? (QStringLiteral("App Bundle • ") + app.bundlePath)
-                : (QStringLiteral("Application • ") + app.id);
+            item["subtitle"] = app.isWindows ? QStringLiteral("Windows app") : QStringLiteral("App");
             item["category"] = "Apps";
             item["icon"] = app.icon;
-            item["previewDetail"] = app.isBundle
-                ? QStringLiteral("Bundle: %1\nID: %2\nCategory: %3\nExecutable: %4").arg(app.bundlePath, app.id, app.category, app.executablePath)
-                : QStringLiteral("Application ID: %1\nExecutable: %2").arg(app.id, app.executablePath);
+            // Paths and identifiers mean nothing to most people; Get Info in Files has them.
+            item["previewDetail"] = app.bundlePath.startsWith(QDir::homePath())
+                ? QStringLiteral("In your Applications folder") : QString();
             item["actionData"] = app.isBundle ? ("bundle:" + app.bundlePath) : ("app:" + app.id);
             results.append(item);
         }
@@ -1928,9 +1984,9 @@ void ShellState::performSearch(const QString &query)
         QVariantMap swItem;
         swItem["id"] = QStringLiteral("software.search");
         swItem["title"] = QStringLiteral("Find \"%1\" in Software").arg(query.trimmed());
-        swItem["subtitle"] = QStringLiteral("Search Flatpak, Homebrew, Windows, Android, and Paired Mac offers");
+        swItem["subtitle"] = QStringLiteral("Look for apps and games to install");
         swItem["category"] = QStringLiteral("Software");
-        swItem["icon"] = QStringLiteral("system-software-install");
+        swItem["icon"] = QStringLiteral("conjunction-software");
         swItem["actionData"] = QStringLiteral("software:") + query.trimmed();
         results.append(swItem);
     }

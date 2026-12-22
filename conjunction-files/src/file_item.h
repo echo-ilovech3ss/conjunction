@@ -26,6 +26,7 @@ public:
     QString bundleExecutable;
     QString mimeType;
     QString iconName;
+    QString kind;
     bool canShowPackageContents = false;
 
     QVariantMap toMap() const;

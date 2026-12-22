@@ -10,13 +10,20 @@ Item {
     property var selectedItem: (FilesModel.count > 0 && currentIndex >= 0 && currentIndex < FilesModel.count)
         ? FilesModel.get(currentIndex) : null
 
+    // Photos show themselves; everything else shows its icon.
+    function picture(item) {
+        if (item.bundleIcon) return "file://" + item.bundleIcon;
+        if ((item.mimeType || "").indexOf("image/") === 0) return "file://" + encodeURI(item.path).replace(/#/g, "%23").replace(/\?/g, "%3F");
+        return "image://icon/" + (item.iconName || "text-x-generic");
+    }
+
     signal openRequested(var item)
     signal getInfoRequested(var item)
     signal quickLookRequested(var item)
 
     Rectangle {
         anchors.fill: parent
-        color: isDarkTheme ? "#1E1E1E" : "#FFFFFF"
+        color: "transparent"
     }
 
     ColumnLayout {
@@ -33,10 +40,7 @@ Item {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - 40, 420)
                 height: Math.min(parent.height - 20, 320)
-                radius: 16
-                color: isDarkTheme ? Qt.rgba(1, 1, 1, 0.05) : Qt.rgba(0, 0, 0, 0.03)
-                border.width: 1
-                border.color: Theme.separatorColor
+                color: "transparent"
 
                 ColumnLayout {
                     anchors.centerIn: parent
@@ -45,17 +49,17 @@ Item {
 
                     Image {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: 112
-                        Layout.preferredHeight: 112
-                        sourceSize: Qt.size(128, 128)
-                        source: root.selectedItem ? ("image://icon/" + (root.selectedItem.iconName || "text-x-generic")) : ""
+                        Layout.preferredWidth: 192
+                        Layout.preferredHeight: 192
+                        sourceSize: Qt.size(384, 384)
+                        source: !root.selectedItem ? "" : root.picture(root.selectedItem)
                         fillMode: Image.PreserveAspectFit
                     }
 
                     Text {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.fillWidth: true
-                        text: root.selectedItem ? root.selectedItem.name : "Empty Folder"
+                        text: root.selectedItem ? (root.selectedItem.isAppBundle ? root.selectedItem.name.replace(/\.app$/i, "") : root.selectedItem.name) : ""
                         color: Theme.labelColor
                         font: Typography.title2Bold
                         horizontalAlignment: Text.AlignHCenter
@@ -69,8 +73,7 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         elide: Text.ElideRight
                         text: root.selectedItem
-                            ? ((root.selectedItem.isAppBundle ? "Application Bundle" : (root.selectedItem.mimeType || ""))
-                               + " • " + (root.selectedItem.sizeFormatted || ""))
+                            ? root.selectedItem.kind + (root.selectedItem.isDir ? "" : " · " + (root.selectedItem.sizeFormatted || ""))
                             : ""
                         color: Theme.secondaryLabelColor
                         font: Typography.callout
@@ -89,9 +92,7 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: 74
             radius: 12
-            color: isDarkTheme ? Qt.rgba(1, 1, 1, 0.04) : Qt.rgba(0, 0, 0, 0.03)
-            border.width: 1
-            border.color: Theme.separatorColor
+            color: Theme.controlFill
 
             ListView {
                 id: strip
@@ -108,12 +109,13 @@ Item {
                     readonly property bool active: index === root.currentIndex
                     Rectangle {
                         anchors.fill: parent; radius: 10
-                        color: active ? Theme.systemBlue : (isDarkTheme ? Qt.rgba(1,1,1,0.08) : Qt.rgba(0,0,0,0.05))
+                        color: active ? (Theme.isDark ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0, 0, 0, 0.14)) : "transparent"
                     }
                     Image {
                         anchors.centerIn: parent
                         width: 40; height: 40
-                        source: "image://icon/" + model.iconName
+                        sourceSize: Qt.size(80, 80)
+                        source: root.picture(model)
                         fillMode: Image.PreserveAspectFit
                     }
                     MouseArea {

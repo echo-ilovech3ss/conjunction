@@ -258,6 +258,7 @@ public:
     void loadDockConfig();
     void saveDockConfig();
     void reloadKnownApps();
+    void watchAppFolders();
     void refreshMountedVolumes();
     void refreshTrashState();
 
@@ -468,6 +469,8 @@ private:
     QTimer *m_clockTimer;
     QTimer *m_hwDebounceTimer = nullptr;
     QFileSystemWatcher *m_trashWatcher = nullptr;
+    QFileSystemWatcher *m_appWatcher = nullptr;
+    QTimer *m_appRescan = nullptr;
     bool m_hwEventsSubscribed = false;
     bool m_showClockSeconds = false;
 

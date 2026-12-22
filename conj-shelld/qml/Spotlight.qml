@@ -239,7 +239,13 @@ OverlayPanel {
                             id: rowHover
                             anchors.fill: parent
                             hoverEnabled: true
-                            onEntered: root.currentIndex = index
+                            // Results appearing under a still pointer must not steal the selection.
+                            property point last: Qt.point(-1, -1)
+                            onPositionChanged: (mouse) => {
+                                const p = mapToGlobal(mouse.x, mouse.y);
+                                if (last.x >= 0 && (p.x !== last.x || p.y !== last.y)) root.currentIndex = index;
+                                last = p;
+                            }
                             onClicked: {
                                 root.currentIndex = index;
                                 var origIdx = root.displayedModel.indexOf(modelData);

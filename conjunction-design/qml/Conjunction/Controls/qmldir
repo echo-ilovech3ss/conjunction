@@ -36,3 +36,4 @@ Dialog 1.0 Dialog.qml
 Sheet 1.0 Sheet.qml
 Alert 1.0 Alert.qml
 ScrollBar 1.0 ScrollBar.qml
+WindowButtons 1.0 WindowButtons.qml

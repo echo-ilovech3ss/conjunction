@@ -1,9 +1,13 @@
 #include "file_item.h"
 #include <QDir>
+#include <QDateTime>
 #include <QFile>
+#include <QIcon>
+#include <QLocale>
 #include <QMimeDatabase>
 #include <QMimeType>
 #include <QRegularExpression>
+#include <QStandardPaths>
 
 FileItem::FileItem() {}
 
@@ -56,6 +60,11 @@ QString FileItem::resolveIconName(const QString &mimeType, bool isDir, bool isAp
     if (mimeType == QLatin1String("application/x-ms-shortcut")) {
         return QStringLiteral("emblem-symbolic-link");
     }
+    // The icon theme draws many file types by name (AppImage, spreadsheets, e-books...).
+    const QString own = QString(mimeType).replace(QLatin1Char('/'), QLatin1Char('-'));
+    if (QIcon::hasThemeIcon(own)) {
+        return own;
+    }
     if (mimeType.startsWith("image/")) {
         return QStringLiteral("image-x-generic");
     }
@@ -77,6 +86,41 @@ QString FileItem::resolveIconName(const QString &mimeType, bool isDir, bool isAp
     return QStringLiteral("text-x-generic");
 }
 
+static QString friendlyDate(const QDateTime &when)
+{
+    const QDate today = QDate::currentDate();
+    const QString time = QLocale().toString(when.time(), QLocale::ShortFormat);
+    if (when.date() == today) return QStringLiteral("Today, ") + time;
+    if (when.date() == today.addDays(-1)) return QStringLiteral("Yesterday, ") + time;
+    return QLocale().toString(when.date(), when.date().year() == today.year()
+        ? QStringLiteral("d MMM") : QStringLiteral("d MMM yyyy")) + QStringLiteral(", ") + time;
+}
+
+// The person's own folders carry the picture of what belongs in them.
+static QString personalFolderIcon(const QString &path)
+{
+    static const QHash<QString, QString> icons = [] {
+        const QList<QPair<QStandardPaths::StandardLocation, QString>> known = {
+            {QStandardPaths::DesktopLocation, QStringLiteral("folder-desktop")},
+            {QStandardPaths::DocumentsLocation, QStringLiteral("folder-documents")},
+            {QStandardPaths::DownloadLocation, QStringLiteral("folder-download")},
+            {QStandardPaths::MusicLocation, QStringLiteral("folder-music")},
+            {QStandardPaths::PicturesLocation, QStringLiteral("folder-pictures")},
+            {QStandardPaths::MoviesLocation, QStringLiteral("folder-videos")},
+            {QStandardPaths::PublicShareLocation, QStringLiteral("folder-publicshare")},
+            {QStandardPaths::TemplatesLocation, QStringLiteral("folder-templates")},
+        };
+        QHash<QString, QString> map;
+        for (const auto &entry : known)
+            map.insert(QStandardPaths::writableLocation(entry.first), entry.second);
+        map.insert(QDir::homePath() + QStringLiteral("/Projects"), QStringLiteral("folder-projects"));
+        map.insert(QDir::homePath() + QStringLiteral("/Applications"), QStringLiteral("conjunction-folder-applications"));
+        map.remove(QDir::homePath());
+        return map;
+    }();
+    return icons.value(path);
+}
+
 FileItem FileItem::fromPath(const QString &filePath)
 {
     FileItem item;
@@ -89,8 +133,9 @@ FileItem FileItem::fromPath(const QString &filePath)
     item.sizeBytes = item.isDir ? 0 : info.size();
     item.sizeFormatted = formatSize(item.sizeBytes, item.isDir);
     item.modifiedTimestamp = info.lastModified().toSecsSinceEpoch();
-    item.modifiedFormatted = info.lastModified().toString("yyyy-MM-dd HH:mm");
+    item.modifiedFormatted = friendlyDate(info.lastModified());
 
+    QString themeIcon;
     // Check for .app bundle
     if (item.isDir && item.name.endsWith(".app")) {
         QString infoTomlPath = item.path + "/Contents/Info.toml";
@@ -127,6 +172,10 @@ FileItem FileItem::fromPath(const QString &filePath)
                     QString resIcon = item.path + "/Contents/Resources/" + iconVal;
                     if (QFile::exists(resIcon)) {
                         item.bundleIcon = resIcon;
+                    } else if (QFile::exists(item.path + "/" + iconVal) && !iconVal.isEmpty()) {
+                        item.bundleIcon = item.path + "/" + iconVal;
+                    } else if (QIcon::hasThemeIcon(iconVal)) {
+                        themeIcon = iconVal;
                     }
                 }
             }
@@ -183,7 +232,16 @@ FileItem FileItem::fromPath(const QString &filePath)
         }
     }
 
+    if (item.isAppBundle) item.kind = QStringLiteral("App");
+    else if (item.isDir) item.kind = QStringLiteral("Folder");
+    else item.kind = QMimeDatabase().mimeTypeForName(item.mimeType).comment();
+    if (item.kind.isEmpty()) item.kind = QStringLiteral("File");
     item.iconName = resolveIconName(item.mimeType, item.isDir, item.isAppBundle);
+    if (!themeIcon.isEmpty()) item.iconName = themeIcon;
+    if (item.isDir && !item.isAppBundle) {
+        const QString own = personalFolderIcon(item.path);
+        if (!own.isEmpty()) item.iconName = own;
+    }
     return item;
 }
 
@@ -206,6 +264,7 @@ QVariantMap FileItem::toMap() const
     map["bundleExecutable"] = bundleExecutable;
     map["mimeType"] = mimeType;
     map["iconName"] = iconName;
+    map["kind"] = kind;
     map["canShowPackageContents"] = canShowPackageContents;
     return map;
 }

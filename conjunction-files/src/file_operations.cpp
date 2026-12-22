@@ -1,4 +1,6 @@
 #include "file_operations.h"
+#include <QLocale>
+#include <QStorageInfo>
 #include "file_item.h"
 
 #include <QDir>
@@ -442,6 +444,13 @@ bool FileOperations::removeApplication(const QString &appPathOrId, bool removeDa
 
     emit operationFinished(success, success ? QStringLiteral("Application removed") : QStringLiteral("Failed to remove application"));
     return success;
+}
+
+QString FileOperations::freeSpace(const QString &path) const
+{
+    const QStorageInfo disk(path);
+    if (!disk.isValid() || disk.bytesAvailable() < 0) return QString();
+    return tr("%1 available").arg(QLocale().formattedDataSize(disk.bytesAvailable(), 0, QLocale::DataSizeSIFormat));
 }
 
 QVariantMap FileOperations::getFileInfo(const QString &filePath)

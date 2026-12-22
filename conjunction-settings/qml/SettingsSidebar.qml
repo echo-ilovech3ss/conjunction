@@ -9,11 +9,9 @@ import Conjunction.Controls as Controls
 Item {
     id: root
 
-    GlassSurface {
+    Rectangle {
         anchors.fill: parent
-        variant: "regular"
-        cornerRadius: 0
-        shadowPreset: "none"
+        color: Theme.sidebarColor
     }
 
     ColumnLayout {

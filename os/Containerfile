@@ -258,7 +258,7 @@ RUN set -euo pipefail; \
       squashfuse \
       erofs-utils \
       erofs-fuse \
-      fuse3 fuse-libs \
+      fuse3 fuse fuse-libs \
       desktop-file-utils \
       shared-mime-info \
       openssl \
@@ -383,6 +383,20 @@ RUN set -euo pipefail; \
     install -Dm644 /usr/share/conjunction/assets/icons/conjunction-48.png /usr/share/plymouth/themes/spinner/watermark.png; \
     install -Dm644 /usr/share/conjunction/assets/icons/conjunction-128.png /usr/share/anaconda/pixmaps/sidebar-logo.png; \
     install -Dm644 /usr/share/conjunction/assets/icons/conjunction-128.png /usr/share/anaconda/pixmaps/silverblue/sidebar-logo.png; \
+    install -Dm644 /usr/share/conjunction/assets/icons/conjunction-software.svg /usr/share/icons/hicolor/scalable/apps/conjunction-software.svg; \
+    install -Dm644 /usr/share/conjunction/assets/icons/conjunction-folder-applications.svg /usr/share/icons/hicolor/scalable/apps/conjunction-folder-applications.svg; \
+    # Keep technical tools and duplicates of our own apps out of the app list. They stay installed.
+    # Restarting into another system lives in the main menu.
+    for app in org.kde.discover org.kde.dolphin org.kde.konsole org.kde.drkonqi.coredump.gui org.kde.kcharselect \
+      org.kde.kdebugsettings org.kde.kdeconnect.nonplasma org.kde.kdeconnect.sms org.kde.kfind org.kde.khelpcenter \
+      org.kde.kinfocenter org.kde.kjournaldbrowser org.kde.kmenuedit org.kde.kwalletmanager org.kde.krfb \
+      org.kde.krfb.virtualmonitor org.kde.plasma-welcome org.kde.plasma-interactiveconsole org.kde.kcolorschemeeditor \
+      org.freedesktop.IBus.Setup systemsettings kdesystemsettings firewall-config org.dosbox-staging.dosbox-staging \
+      conjunction-restart-windows winetricks wine wine-notepad wine-oleview wine-regedit wine-uninstaller wine-wineboot \
+      wine-winecfg wine-winefile wine-winemine wine-winhelp wine-wordpad; do \
+      f="/usr/share/applications/${app}.desktop"; [ -f "${f}" ] || continue; \
+      sed -i -e '/^NoDisplay=/d' -e '/^\[Desktop Entry\]/a NoDisplay=true' "${f}"; \
+    done; \
     # Refresh MIME, desktop, dconf, font, and icon caches
     update-mime-database /usr/share/mime; \
     update-desktop-database /usr/share/applications; \

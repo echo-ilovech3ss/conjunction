@@ -385,9 +385,9 @@ Item {
             { "id": -10, "label": "About This Computer", "action": "about", "shortcut": "", "enabled": true },
             { "id": -97, "separator": true },
             { "id": -11, "label": "System Settings...", "action": "settings", "shortcut": "", "enabled": true },
-            { "id": -18, "label": "App Store...", "action": "appstore", "shortcut": "", "enabled": true },
+            { "id": -18, "label": "Software...", "action": "appstore", "shortcut": "", "enabled": true },
             { "id": -99, "separator": true },
-            { "id": -12, "label": "App Launcher...", "action": "launcher", "shortcut": "", "enabled": true },
+            { "id": -12, "label": "All Apps...", "action": "launcher", "shortcut": "", "enabled": true },
             { "id": -19, "label": "Force Quit...", "action": "forcequit", "shortcut": "⌥⌘⎋", "enabled": true },
             { "id": -96, "separator": true },
             { "id": -13, "label": "Sleep", "action": "suspend", "shortcut": "", "enabled": true },
@@ -537,7 +537,7 @@ Item {
                             // Dispatch before dismissal, which may destroy this delegate immediately.
                             if (act === "settings") ShellState.OpenSetting("");
                             else if (act === "launcher") ShellState.toggleAppLauncher();
-                            else if (act === "appstore") ShellState.focusApp("org.kde.discover");
+                            else if (act === "appstore") ShellState.focusApp("org.conjunction.software");
                             else if (act === "forcequit") ShellState.toggleForceQuit();
                             else if (act === "about") ShellState.OpenSetting("about");
                             else if (act === "aboutApp") ShellState.aboutCurrentApp();

@@ -23,22 +23,22 @@ Item {
         Rectangle {
             id: headerBar
             Layout.fillWidth: true
-            Layout.preferredHeight: 26
-            height: 26
-            color: isDarkTheme ? "#222225" : "#E4E4E8"
+            Layout.preferredHeight: 28
+            height: 28
+            color: "transparent"
 
             Rectangle {
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
                 anchors.right: parent.right
                 height: 1
-                color: isDarkTheme ? "#333336" : "#D1D1D6"
+                color: Theme.separatorColor
             }
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
                 spacing: 8
 
                 // Name Column
@@ -56,15 +56,14 @@ Item {
                             Layout.minimumWidth: 0
                             elide: Text.ElideRight
                             text: "Name"
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                            color: isDarkTheme ? "#A1A1A6" : "#6E6E73"
+                            font: Typography.subheadline
+                            color: Theme.secondaryLabelColor
                         }
                         Text {
                             visible: FilesModel.sortRole === "name"
                             text: FilesModel.sortOrder === Qt.AscendingOrder ? "▲" : "▼"
                             font.pixelSize: 8
-                            color: "#007AFF"
+                            color: Theme.accent
                         }
                     }
                     MouseArea {
@@ -92,15 +91,14 @@ Item {
                             Layout.minimumWidth: 0
                             elide: Text.ElideRight
                             text: "Date Modified"
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                            color: isDarkTheme ? "#A1A1A6" : "#6E6E73"
+                            font: Typography.subheadline
+                            color: Theme.secondaryLabelColor
                         }
                         Text {
                             visible: FilesModel.sortRole === "date"
                             text: FilesModel.sortOrder === Qt.AscendingOrder ? "▲" : "▼"
                             font.pixelSize: 8
-                            color: "#007AFF"
+                            color: Theme.accent
                         }
                     }
                     MouseArea {
@@ -128,15 +126,14 @@ Item {
                             Layout.minimumWidth: 0
                             elide: Text.ElideRight
                             text: "Size"
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                            color: isDarkTheme ? "#A1A1A6" : "#6E6E73"
+                            font: Typography.subheadline
+                            color: Theme.secondaryLabelColor
                         }
                         Text {
                             visible: FilesModel.sortRole === "size"
                             text: FilesModel.sortOrder === Qt.AscendingOrder ? "▲" : "▼"
                             font.pixelSize: 8
-                            color: "#007AFF"
+                            color: Theme.accent
                         }
                     }
                     MouseArea {
@@ -164,15 +161,14 @@ Item {
                             Layout.minimumWidth: 0
                             elide: Text.ElideRight
                             text: "Kind"
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                            color: isDarkTheme ? "#A1A1A6" : "#6E6E73"
+                            font: Typography.subheadline
+                            color: Theme.secondaryLabelColor
                         }
                         Text {
                             visible: FilesModel.sortRole === "kind"
                             text: FilesModel.sortOrder === Qt.AscendingOrder ? "▲" : "▼"
                             font.pixelSize: 8
-                            color: "#007AFF"
+                            color: Theme.accent
                         }
                     }
                     MouseArea {
@@ -196,25 +192,26 @@ Item {
             model: FilesModel
             clip: true
             focus: true
+            topMargin: 4
 
             delegate: Rectangle {
                 id: rowDelegate
-                width: listView.width
-                height: 28
+                x: 10
+                width: listView.width - 20
+                height: 32
 
                 property bool isSelected: (root.selectedIndex === index)
                 property bool isHovered: rowMouse.containsMouse
 
                 color: isSelected
-                       ? (isDarkTheme ? "#0058D0" : "#007AFF")
-                       : (index % 2 === 1
-                          ? (isDarkTheme ? "#1E1E20" : "#F7F7F8")
-                          : (isDarkTheme ? "#19191B" : "#FFFFFF"))
+                       ? Theme.accent
+                       : (isHovered ? Theme.controlFill : "transparent")
+                radius: 7
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
                     spacing: 8
 
                     // Name + Icon
@@ -225,11 +222,9 @@ Item {
                         spacing: 8
 
                         Image {
-                            Layout.preferredWidth: 16
-                            Layout.preferredHeight: 16
-                            width: 16
-                            height: 16
-                            sourceSize: Qt.size(32, 32)
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                            sourceSize: Qt.size(44, 44)
                             clip: true
                             fillMode: Image.PreserveAspectFit
                             source: (model.bundleIcon && model.bundleIcon !== "")
@@ -240,41 +235,41 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            text: model.name
-                            font.pixelSize: 12
+                            text: model.isAppBundle ? model.name.replace(/\.app$/i, "") : model.name
+                            font: Typography.body
                             elide: Text.ElideRight
-                            color: rowDelegate.isSelected ? "#FFFFFF" : (isDarkTheme ? "#E5E5EA" : "#1D1D1F")
+                            color: rowDelegate.isSelected ? "#FFFFFF" : Theme.labelColor
                         }
                     }
 
                     // Date Modified
                     Text {
-                        Layout.preferredWidth: Math.min(150, Math.round(rowDelegate.width * 0.22))
+                        Layout.preferredWidth: Math.min(150, Math.round((rowDelegate.width + 20) * 0.22))
                         Layout.minimumWidth: 60
                         text: model.modifiedFormatted
-                        font.pixelSize: 11
+                        font: Typography.callout
                         elide: Text.ElideRight
-                        color: rowDelegate.isSelected ? "#FFFFFF" : (isDarkTheme ? "#8E8E93" : "#6E6E73")
+                        color: rowDelegate.isSelected ? "#FFFFFF" : Theme.secondaryLabelColor
                     }
 
                     // Size
                     Text {
-                        Layout.preferredWidth: Math.min(90, Math.round(rowDelegate.width * 0.14))
+                        Layout.preferredWidth: Math.min(90, Math.round((rowDelegate.width + 20) * 0.14))
                         Layout.minimumWidth: 48
                         text: model.sizeFormatted
-                        font.pixelSize: 11
+                        font: Typography.callout
                         elide: Text.ElideRight
-                        color: rowDelegate.isSelected ? "#FFFFFF" : (isDarkTheme ? "#8E8E93" : "#6E6E73")
+                        color: rowDelegate.isSelected ? "#FFFFFF" : Theme.secondaryLabelColor
                     }
 
                     // Kind
                     Text {
-                        Layout.preferredWidth: Math.min(140, Math.round(rowDelegate.width * 0.20))
+                        Layout.preferredWidth: Math.min(140, Math.round((rowDelegate.width + 20) * 0.20))
                         Layout.minimumWidth: 54
-                        text: model.isAppBundle ? "Application" : (model.isDir ? "Folder" : model.mimeType)
-                        font.pixelSize: 11
+                        text: model.isAppBundle ? "App" : (model.isDir ? "Folder" : model.kind)
+                        font: Typography.callout
                         elide: Text.ElideRight
-                        color: rowDelegate.isSelected ? "#FFFFFF" : (isDarkTheme ? "#8E8E93" : "#6E6E73")
+                        color: rowDelegate.isSelected ? "#FFFFFF" : Theme.secondaryLabelColor
                     }
                 }
 

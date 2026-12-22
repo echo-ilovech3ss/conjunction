@@ -551,7 +551,8 @@ fn find_wine_binary() -> Option<&'static str> {
 
 fn fuse_device_usable() -> bool {
     let p = Path::new("/dev/fuse");
-    if !p.exists() {
+    // The AppImage runtime mounts itself through this helper; without it the app never starts.
+    if !p.exists() || !is_executable_available("fusermount") {
         return false;
     }
     fs::OpenOptions::new().read(true).write(true).open(p).is_ok()

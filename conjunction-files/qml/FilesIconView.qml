@@ -18,87 +18,104 @@ Item {
     GridView {
         id: grid
         anchors.fill: parent
-        anchors.margins: 16
-        cellWidth: 104
-        cellHeight: 114
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        topMargin: 12
+        bottomMargin: 12
+        // Columns share the width evenly, so there is never a wide gap on one side.
+        cellWidth: Math.floor(width / Math.max(1, Math.floor(width / 122)))
+        cellHeight: 126
         model: FilesModel
         clip: true
         focus: true
 
-        delegate: Rectangle {
+        // Clicking empty space clears the selection; right-clicking it offers a new folder.
+        MouseArea {
+            anchors.fill: parent
+            z: -1
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onClicked: (mouse) => {
+                root.selectedIndex = -1;
+                grid.forceActiveFocus();
+                if (mouse.button === Qt.RightButton) emptyMenu.popup();
+            }
+        }
+        QQC2.Menu {
+            id: emptyMenu
+            QQC2.MenuItem {
+                text: "New Folder"
+                onTriggered: FileOps.createFolder(FilesModel.currentPath, "untitled folder")
+            }
+            QQC2.MenuItem {
+                text: FilesModel.showHidden ? "Hide Hidden Files" : "Show Hidden Files"
+                onTriggered: FilesModel.showHidden = !FilesModel.showHidden
+            }
+        }
+
+        delegate: Item {
             id: delegateRoot
-            width: 96
-            height: 106
-            radius: 6
+            width: grid.cellWidth
+            height: grid.cellHeight
 
-            property bool isSelected: (root.selectedIndex === index)
-            property bool isHovered: mouseArea.containsMouse
+            readonly property bool isSelected: root.selectedIndex === index
+            readonly property bool isHovered: mouseArea.containsMouse
 
-            color: isSelected
-                   ? (isDarkTheme ? "#2A4B7C" : "#CCE4FF")
-                   : (isHovered ? (isDarkTheme ? "#262629" : "#EFEFEF") : "transparent")
-            border.color: isSelected ? (isDarkTheme ? "#3880FF" : "#007AFF") : "transparent"
-            border.width: 1
+            Rectangle {
+                id: tile
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 4
+                width: 84
+                height: 80
+                radius: 12
+                color: delegateRoot.isSelected
+                       ? (Theme.isDark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.09))
+                       : (delegateRoot.isHovered ? Theme.controlFill : "transparent")
 
-            Column {
-                anchors.centerIn: parent
-                spacing: 6
-                width: parent.width - 8
-
-                // Icon / Thumbnail
-                Item {
-                    width: 56
-                    height: 56
-                    anchors.horizontalCenter: parent.horizontalCenter
-
-                    Image {
-                        id: itemIcon
-                        anchors.fill: parent
-                        sourceSize: Qt.size(56, 56)
-                        clip: true
-                        fillMode: Image.PreserveAspectFit
-                        source: (model.bundleIcon && model.bundleIcon !== "")
-                                ? ("file://" + model.bundleIcon)
-                                : ("image://icon/" + model.iconName)
-                        smooth: true
-                    }
-
-                    // App bundle badge indicator
-                    Rectangle {
-                        visible: model.isAppBundle
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        width: 14
-                        height: 14
-                        radius: 7
-                        color: "#007AFF"
-                        border.color: "#FFFFFF"
-                        border.width: 1
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "A"
-                            font.pixelSize: 8
-                            font.bold: true
-                            color: "#FFFFFF"
-                        }
+                Image {
+                    anchors.centerIn: parent
+                    width: 68
+                    height: 68
+                    // Rendered for the screen's real pixels, so icons stay sharp when scaled.
+                    sourceSize: Qt.size(68 * Screen.devicePixelRatio, 68 * Screen.devicePixelRatio)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                    asynchronous: isPhoto
+                    // Photos show themselves; if one can't be read it falls back to its icon.
+                    readonly property bool isPhoto: (model.mimeType || "").indexOf("image/") === 0
+                    property bool unreadable: false
+                    onStatusChanged: if (status === Image.Error && isPhoto) unreadable = true
+                    source: {
+                        if (model.bundleIcon) return "file://" + model.bundleIcon;
+                        if (isPhoto && !unreadable) return "file://" + encodeURI(model.path).replace(/#/g, "%23").replace(/\?/g, "%3F");
+                        return "image://icon/" + model.iconName;
                     }
                 }
+            }
 
-                // Name label
-                Text {
-                    id: nameLabel
-                    width: parent.width
-                    text: model.name
-                    font.pixelSize: 11
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                    maximumLineCount: 2
-                    elide: Text.ElideMiddle
-                    color: isSelected
-                           ? (isDarkTheme ? "#FFFFFF" : "#004085")
-                           : (isDarkTheme ? "#E5E5EA" : "#1D1D1F")
-                }
+            Rectangle {
+                anchors.centerIn: nameLabel
+                width: Math.min(nameLabel.width, nameLabel.contentWidth) + 12
+                height: nameLabel.contentHeight + 4
+                radius: 6
+                visible: delegateRoot.isSelected
+                color: Theme.accent
+            }
+
+            Text {
+                id: nameLabel
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: tile.bottom
+                anchors.topMargin: 2
+                width: parent.width - 16
+                // Apps are shown by name; ".app" means nothing to the person using them.
+                text: model.isAppBundle ? model.name.replace(/\.app$/i, "") : model.name
+                font: Typography.callout
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                color: delegateRoot.isSelected ? "#FFFFFF" : Theme.labelColor
             }
 
             MouseArea {

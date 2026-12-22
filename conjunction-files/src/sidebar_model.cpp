@@ -90,12 +90,9 @@ void SidebarModel::populate()
     QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
 
-    // Applications folder
-    QString appsPath = QStringLiteral("/Applications");
-    if (!QDir(appsPath).exists()) {
-        appsPath = home + QStringLiteral("/Applications");
-        QDir().mkpath(appsPath);
-    }
+    // The model also lists /Applications and /var/Applications under this folder.
+    const QString appsPath = home + QStringLiteral("/Applications");
+    QDir().mkpath(appsPath);
 
     // Standard Trash
     QString trashPath = home + QStringLiteral("/.local/share/Trash/files");
@@ -103,17 +100,26 @@ void SidebarModel::populate()
 
     // Favorites section
     m_items.append({QStringLiteral("Home"), home, QStringLiteral("user-home"), QStringLiteral("Favorites"), false});
+    m_items.append({QStringLiteral("Applications"), appsPath, QStringLiteral("applications-other"), QStringLiteral("Favorites"), false});
     if (QDir(desktop).exists())
         m_items.append({QStringLiteral("Desktop"), desktop, QStringLiteral("user-desktop"), QStringLiteral("Favorites"), false});
     if (QDir(documents).exists())
         m_items.append({QStringLiteral("Documents"), documents, QStringLiteral("folder-documents"), QStringLiteral("Favorites"), false});
     if (QDir(downloads).exists())
         m_items.append({QStringLiteral("Downloads"), downloads, QStringLiteral("folder-download"), QStringLiteral("Favorites"), false});
-    m_items.append({QStringLiteral("Applications"), appsPath, QStringLiteral("applications-other"), QStringLiteral("Favorites"), false});
-    m_items.append({QStringLiteral("Trash"), trashPath, QStringLiteral("user-trash"), QStringLiteral("Favorites"), true});
+    const QList<QPair<QStandardPaths::StandardLocation, QStringList>> media = {
+        {QStandardPaths::PicturesLocation, {QStringLiteral("Pictures"), QStringLiteral("folder-pictures")}},
+        {QStandardPaths::MusicLocation, {QStringLiteral("Music"), QStringLiteral("folder-music")}},
+        {QStandardPaths::MoviesLocation, {QStringLiteral("Videos"), QStringLiteral("folder-videos")}},
+    };
+    for (const auto &entry : media) {
+        const QString folder = QStandardPaths::writableLocation(entry.first);
+        if (folder != home && QDir(folder).exists())
+            m_items.append({entry.second.at(0), folder, entry.second.at(1), QStringLiteral("Favorites"), false});
+    }
 
     // Locations section
-    m_items.append({QStringLiteral("Conjunction"), QStringLiteral("/"), QStringLiteral("drive-harddisk"), QStringLiteral("Locations"), false, false});
+    m_items.append({QStringLiteral("Computer"), QStringLiteral("/"), QStringLiteral("drive-harddisk"), QStringLiteral("Locations"), false, false});
 
     // Removable media and mounted .cdmg images
     QStringList mountRoots = {
@@ -129,4 +135,6 @@ void SidebarModel::populate()
             m_items.append({m.fileName(), m.absoluteFilePath(), QStringLiteral("media-removable"), QStringLiteral("Locations"), false, true});
         }
     }
+
+    m_items.append({QStringLiteral("Trash"), trashPath, QStringLiteral("user-trash"), QStringLiteral("Locations"), true});
 }
