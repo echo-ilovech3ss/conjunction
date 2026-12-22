@@ -130,13 +130,15 @@ def install(s):
         time.sleep(8)
     s.look("review")
     # The last page asks for confirmation before erasing.
-    for label in ("I understand", "Erase data and install", "Install", "Begin installation"):
+    for label in ("understand that", "Erase data and install", "Install", "Begin installation"):
         if s.click(label, right_of=250):
             time.sleep(4)
             s.look("confirm")
         if s.find("Installing") or s.find("installation progress"):
             break
-    s.wait(["Reboot to installed system", "Successfully installed", "Reboot system"], 2400, "installing", every=30)
+    done = s.wait(["Installation completed", "Successfully installed", "Installation failed"], 2400, "installing", every=30)
+    if done == "Installation failed":
+        raise SystemExit(s.text())
 
 
 def main():
