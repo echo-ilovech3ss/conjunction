@@ -116,6 +116,7 @@ jobs:
           split -b 1900M -d -a 1 --additional-suffix=.part Conjunction-Offline.iso Conjunction-Offline.iso.
           sha256sum Conjunction-Offline.iso.*.part >> SHA256SUMS.txt
           cat SHA256SUMS.txt
+          sed -i "s/@TAG@/$GITHUB_REF_NAME/g" docs/RELEASE_NOTES.md
           gh release create "$GITHUB_REF_NAME" --title "Conjunction OS $GITHUB_REF_NAME" --prerelease \
             --notes-file docs/RELEASE_NOTES.md \
             Conjunction-Installer.iso Conjunction-Offline.iso.*.part SHA256SUMS.txt scripts/release/Get-Conjunction-Offline.cmd
