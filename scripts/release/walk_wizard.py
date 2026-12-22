@@ -20,6 +20,7 @@ import vm
 
 W, H = 1280, 800
 OVMF = Path("/usr/share/OVMF")
+TOP = 70
 MAIN_COLOUR = (0xb1, 0x4e, 0x30)  # --cj-terra in the installer theme
 PASSWORD = "sunny-harbor-42"
 
@@ -33,7 +34,8 @@ class Screen:
         self.n += 1
         vm.qmp(self.sock, {"execute": "screendump", "arguments": {"filename": str(png), "format": "png"}})
         big = png.with_suffix(".big.png")
-        subprocess.run(["convert", png, "-resize", "200%", big], check=True)
+        # The dark bar at the top confuses the text recognition of everything below it, so leave it out.
+        subprocess.run(["convert", png, "-crop", f"{W}x{H - TOP}+0+{TOP}", "+repage", "-resize", "200%", big], check=True)
         tsv = subprocess.run(["tesseract", big, "-", "--psm", "11", "tsv"],
                              capture_output=True, text=True, check=True).stdout
         big.unlink()
@@ -41,7 +43,7 @@ class Screen:
         for r in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
             if (r["text"] or "").strip():
                 x, y, w, h = (int(r[k]) // 2 for k in ("left", "top", "width", "height"))
-                self.words.append((r["text"].strip(), x, y, w, h))
+                self.words.append((r["text"].strip(), x, y + TOP, w, h))
         return self
 
     def text(self):
@@ -152,8 +154,8 @@ def install(s):
             fill_account(s)
             filled = True
             s.look("account-filled")
-        if not s.find("Review and install"):
-            break  # the step list is gone, so the install has started
+        if not s.find("Review and install") and not s.main_button():
+            break  # the step list and the Next button are gone, so the install has started
         if not s.press_main():
             # A greyed-out button can mean the page is still loading or wants a tick.
             stuck += 1
