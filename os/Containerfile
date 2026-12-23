@@ -449,6 +449,7 @@ RUN set -euo pipefail; \
     # power-profiles-daemon does the work of tuned (two Python programs, about 50 MB of memory).
     dnf5 swap -y --setopt=install_weak_deps=False tuned-ppd power-profiles-daemon; \
     systemctl enable power-profiles-daemon.service; \
+    printf 'd /var/lib/power-profiles-daemon 0755 root root - -\n' > /usr/lib/tmpfiles.d/conjunction-power-profiles.conf; \
     # A database server for a mail program we don't ship, KDE's wallpapers, KDE's store (ours replaces it) with its
     # web engine, a DOS emulator with a sound bank, developer tools and an emoji dictionary.
     for pkg in tuned akonadi-server mariadb-server mariadb mariadb-backup plasma-workspace-wallpapers dosbox-staging \

@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
-# push-image.sh LOCAL REMOTE VERSION : pack a built image as small as possible and upload it.
+# push-image.sh LOCAL REMOTE VERSION : pack a built image as small as possible and upload it (run as root).
 # Files removed in our build steps still sit in Fedora's layers underneath. Repacking leaves them out,
 # and groups files by package so an update only downloads the groups that changed.
 set -euo pipefail
 local=$1 remote=$2 version=$3
+work=$(mktemp -d /var/tmp/pack.XXXXXX)
+trap 'rm -rf "$work"' EXIT
 
-podman run --rm --privileged -v /var/lib/containers:/var/lib/containers -v /var/tmp:/var/tmp \
-    --entrypoint /usr/bin/rpm-ostree "$local" \
-    compose build-chunked-oci --bootc --format-version 2 --max-layers 96 --from "$local" \
-    --label "org.opencontainers.image.version=$version" --output containers-storage:localhost/packed
-podman inspect localhost/packed --format '{{json .Labels}}' | tee /dev/stderr | grep -q "$version"
-for try in 1 2 3; do
-    podman push --compression-format zstd --compression-level 19 --force-compression localhost/packed "$remote" && break
-    [ "$try" -lt 3 ]
-done
-podman rmi localhost/packed
-skopeo inspect --raw "docker://$remote" \
-    | python3 -c 'import json,sys; l=json.load(sys.stdin)["layers"]; print(f"Download size: {sum(x["size"] for x in l)/1e9:.2f} GB in {len(l)} parts")'
+# The image brings its own, current tools; Ubuntu's are older.
+tool() {
+    podman run --rm --privileged --net=host -v /var/lib/containers:/var/lib/containers -v "$work:/var/tmp" \
+        -v "${REGISTRY_AUTH_FILE:-/run/containers/0/auth.json}:/auth.json:ro" --entrypoint "$1" "$local" "${@:2}"
+}
+
+tool /usr/bin/rpm-ostree compose build-chunked-oci --bootc --format-version 2 --max-layers 96 --from "$local" \
+    --label "org.opencontainers.image.version=$version" --output oci:/var/tmp/packed
+tool /usr/bin/skopeo inspect --config oci:/var/tmp/packed | grep "\"org.opencontainers.image.version\": \"$version\""
+tool /usr/bin/skopeo copy --retry-times 5 --authfile /auth.json --dest-compress-format zstd --dest-compress-level 19 \
+    --dest-force-compress-format oci:/var/tmp/packed "docker://$remote"
+tool /usr/bin/skopeo inspect --raw --authfile /auth.json "docker://$remote" \
+    | python3 -c 'import json, sys
+layers = json.load(sys.stdin)["layers"]
+print("Download size: %.2f GB in %d parts, %s" % (sum(x["size"] for x in layers) / 1e9, len(layers), layers[0]["mediaType"]))'
