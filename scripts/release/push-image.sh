@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# push-image.sh LOCAL REMOTE VERSION : pack a built image as small as possible and upload it (run as root).
+# push-image.sh LOCAL REMOTE VERSION : pack a built image as small as possible and upload it (run as root,
+# signed in with podman login --authfile /root/ghcr-auth.json).
 # Files removed in our build steps still sit in Fedora's layers underneath. Repacking leaves them out,
 # and groups files by package so an update only downloads the groups that changed.
 set -euo pipefail
@@ -10,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 # The image brings its own, current tools; Ubuntu's are older.
 tool() {
     podman run --rm --privileged --net=host -v /var/lib/containers:/var/lib/containers -v "$work:/var/tmp" \
-        -v "${REGISTRY_AUTH_FILE:-/run/containers/0/auth.json}:/auth.json:ro" --entrypoint "$1" "$local" "${@:2}"
+        -v "/root/ghcr-auth.json:/auth.json:ro" --entrypoint "$1" "$local" "${@:2}"
 }
 
 tool /usr/bin/rpm-ostree compose build-chunked-oci --bootc --format-version 2 --max-layers 96 --from "$local" \

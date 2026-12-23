@@ -27,7 +27,7 @@ jobs:
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
       - name: Log in to the registry
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | sudo podman login --authfile /root/ghcr-auth.json ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Build and push the standard image
         run: |
           sudo podman build --ignorefile os/.containerignore -f os/Containerfile \
