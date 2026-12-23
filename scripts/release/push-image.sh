@@ -6,7 +6,7 @@
 set -euo pipefail
 local=$1 remote=$2 version=$3
 work=$(mktemp -d /var/tmp/pack.XXXXXX)
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work"; podman rmi -f localhost/packed >/dev/null 2>&1 || true' EXIT
 
 # The image brings its own, current tools; Ubuntu's are older.
 tool() {
@@ -15,10 +15,10 @@ tool() {
 }
 
 tool /usr/bin/rpm-ostree compose build-chunked-oci --bootc --format-version 2 --max-layers 96 --from "$local" \
-    --label "org.opencontainers.image.version=$version" --output oci:/var/tmp/packed
-tool /usr/bin/skopeo inspect --config oci:/var/tmp/packed | grep "\"org.opencontainers.image.version\": \"$version\""
+    --label "org.opencontainers.image.version=$version" --output containers-storage:localhost/packed
+podman inspect localhost/packed | grep "\"org.opencontainers.image.version\": \"$version\""
 tool /usr/bin/skopeo copy --retry-times 5 --authfile /auth.json --dest-compress-format zstd --dest-compress-level 19 \
-    --dest-force-compress-format oci:/var/tmp/packed "docker://$remote"
+    --dest-force-compress-format containers-storage:localhost/packed "docker://$remote"
 tool /usr/bin/skopeo inspect --raw --authfile /auth.json "docker://$remote" \
     | python3 -c 'import json, sys
 layers = json.load(sys.stdin)["layers"]
