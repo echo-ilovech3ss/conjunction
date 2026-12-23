@@ -28,3 +28,10 @@ find "$webui" -name '*.js.gz' -print0 | while IFS= read -r -d '' f; do
     fi
 done
 find "$webui" -name '*.js' -exec sed -i 's/Fedora Linux/Conjunction OS/g' {} +
+
+# Firmware for routers, phones and data centres. None of it is in a PC, and it is in the download twice.
+# Graphics firmware stays: some cards show nothing at all without it.
+fw="$root/usr/lib/firmware"
+rm -rf "$fw"/{qed,cxgb4,dpaa2,intel/ish,intel/vpu,dell/ish} "$fw"/mediatek/mt79{81,86,87,88,96}* \
+    "$fw"/ath1{1,2}k/{IPQ*,QCN*,WCN6750} "$fw"/ath10k/WCN3990
+test -d "$fw/ath12k/WCN7850" -a -d "$fw/nvidia"

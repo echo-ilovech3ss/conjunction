@@ -40,6 +40,8 @@ Pick your language, connect to Wi-Fi, check the time zone, and choose where to i
 Check the disk name and size carefully before you continue. Then choose your name and password, and start.
 
 > **Windows "dynamic" disks:** don't install onto one. Disk Management shows *Dynamic* under the disk number.
+> The one exception is a disk that already has Linux on it: choose **Replace Linux next to Windows (advanced)** in the
+> USB stick's first menu. It erases only that Linux, shows you what is erased and what is kept, and asks twice.
 
 > **Already have Fedora?** Install Conjunction on a different drive. Both use the same startup folder, so on
 > one drive the newer one replaces the older one in the startup menu.

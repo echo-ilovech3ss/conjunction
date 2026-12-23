@@ -44,7 +44,9 @@ sed -i -e '/inst.rescue/!s/ quiet$/ quiet rhgb systemd.show_status=false/' \
     -e "s/'Troubleshooting -->'/'Having trouble?'/" "${menus[@]}"
 grep -q 'quiet rhgb' "$work/share/templates.d/99-generic/config_files/x86/grub2-efi.cfg"
 
-lorax --product "Conjunction OS" --version "$rel" --release "$rel" --volid CONJUNCTION --isfinal --sharedir "$work/share" \
+# Bigger blocks compress better: about 40 MB less to download.
+printf '[compression]\ntype = xz\nargs = -b 1M -Xdict-size 1M\nbcj = on\n' > "$work/lorax.conf"
+lorax --config "$work/lorax.conf" --product "Conjunction OS" --version "$rel" --release "$rel" --volid CONJUNCTION --isfinal --sharedir "$work/share" \
     --bugurl https://github.com/echo-ilovech3ss/conjunction/issues \
     --repo "$work/fedora-$rel.repo" --repo "$work/updates-released-f$rel.repo" \
     --installpkgs anaconda-webui --installpkgs firefox \

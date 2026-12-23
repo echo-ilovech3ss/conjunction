@@ -14,6 +14,13 @@ Then follow the [step-by-step install guide](https://github.com/echo-ilovech3ss/
 The `.part` files are pieces of the offline installer, and `SHA256SUMS.txt` lets you check downloads. You can ignore both.
 On Linux or a Mac, join the pieces with `cat Conjunction-Offline.iso.*.part > Conjunction-Offline.iso`.
 
+## New in this version
+
+* The desktop needs less memory, and the system is a much smaller download.
+* **Lite Mode** for older PCs: solid panels instead of glass. It turns itself on with 4 GB of memory or less, and there
+  is a switch in *Settings > Appearance*.
+* The USB stick can replace a Linux that shares a disk with Windows, even on Windows "dynamic" disks.
+
 ## Good to know
 
 * Works on PCs with Intel or AMD processors. Not on Macs, phones or ARM laptops.

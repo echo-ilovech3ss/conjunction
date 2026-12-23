@@ -31,14 +31,16 @@ jobs:
       - name: Build and push the standard image
         run: |
           sudo podman build --ignorefile os/.containerignore -f os/Containerfile \
-            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" -t "$IMAGE:$GITHUB_REF_NAME" .
-          sudo podman push "$IMAGE:$GITHUB_REF_NAME"
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" -t localhost/standard .
+          sudo podman image prune -f
+          sudo scripts/release/push-image.sh localhost/standard "$IMAGE:$GITHUB_REF_NAME" "$GITHUB_REF_NAME"
       - name: Build and push the NVIDIA image
         run: |
           sudo podman build --ignorefile os/.containerignore -f os/Containerfile.nvidia \
-            --build-arg "BASE_IMAGE=$IMAGE:$GITHUB_REF_NAME" \
-            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" -t "$IMAGE:$GITHUB_REF_NAME-nvidia" .
-          sudo podman push "$IMAGE:$GITHUB_REF_NAME-nvidia"
+            --build-arg "BASE_IMAGE=localhost/standard" \
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" -t localhost/nvidia .
+          sudo podman image prune -f
+          sudo scripts/release/push-image.sh localhost/nvidia "$IMAGE:$GITHUB_REF_NAME-nvidia" "$GITHUB_REF_NAME"
 
   installer:
     name: Build installers
@@ -121,6 +123,33 @@ jobs:
           path: |
             wizard/shots*
             wizard/*.log
+          retention-days: 14
+
+  # For information: does not hold up a release.
+  memory:
+    name: Measure memory use
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+          sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf podman
+      - name: Measure
+        run: sudo python3 scripts/release/measure_memory.py "$IMAGE:$GITHUB_REF_NAME" memory
+      - if: always()
+        run: sudo chmod -R a+rX memory
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memory
+          path: |
+            memory/*.txt
+            memory/*.log
+            memory/*.png
           retention-days: 14
 
   publish:

@@ -1,4 +1,6 @@
 #include "shell_state.h"
+#include "../../conjunction-design/common/lite_mode.h"
+#include <malloc.h>
 #include <QSet>
 #include <QStandardPaths>
 #include <QDir>
@@ -276,6 +278,9 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     probeOtherSystems();
     subscribeHardwareEvents();
     QTimer::singleShot(300, this, &ShellState::refreshHardwareState);
+    QTimer::singleShot(0, this, &ShellState::applyLiteMode);
+    // Starting up needs far more memory than running. Give the rest back to the system.
+    QTimer::singleShot(20000, this, [] { malloc_trim(0); });
 }
 
 ShellState::~ShellState() = default;
@@ -823,6 +828,7 @@ void ShellState::loadSettings()
     if (s.contains("Accessibility/increaseContrast")) {
         m_increaseContrast = s.value("Accessibility/increaseContrast", false).toBool();
     }
+    m_liteMode = LiteMode::load(s);
 }
 
 void ShellState::saveSetting(const QString &key, const QVariant &val)
@@ -859,6 +865,8 @@ void ShellState::saveSetting(const QString &key, const QVariant &val)
         s.setValue("Accessibility/reduceTransparency", val.toBool());
     } else if (key == "accessibility.increaseContrast" || key == "Accessibility/increaseContrast") {
         s.setValue("Accessibility/increaseContrast", val.toBool());
+    } else if (key == "performance.liteMode") {
+        s.setValue("Performance/liteMode", val.toBool());
     } else if (key == "sound.volume") {
         s.setValue("Sound/volume", val.toInt());
     } else if (key == "network.wifi.enabled") {
@@ -892,6 +900,7 @@ QDBusVariant ShellState::GetSetting(const QString &key) const
     if (key == "accessibility.reducedMotion" || key == "Accessibility/reducedMotion") return QDBusVariant(m_reducedMotion);
     if (key == "accessibility.reduceTransparency" || key == "Accessibility/reduceTransparency") return QDBusVariant(m_reduceTransparency);
     if (key == "accessibility.increaseContrast" || key == "Accessibility/increaseContrast") return QDBusVariant(m_increaseContrast);
+    if (key == "performance.liteMode") return QDBusVariant(m_liteMode);
 
     QString path = settingsFilePath();
     QSettings s(path, QSettings::IniFormat);
@@ -992,6 +1001,11 @@ bool ShellState::SetSetting(const QString &key, const QDBusVariant &dbusValue)
         setIncreaseContrast(value.toBool());
         return true;
     }
+    if (key == "performance.liteMode") {
+        if (!value.canConvert<bool>()) return false;
+        setLiteMode(value.toBool());
+        return true;
+    }
 
     saveSetting(key, value);
     return true;
@@ -1018,6 +1032,7 @@ QVariantMap ShellState::GetAllSettings() const
     map["accessibility.reducedMotion"] = m_reducedMotion;
     map["accessibility.reduceTransparency"] = m_reduceTransparency;
     map["accessibility.increaseContrast"] = m_increaseContrast;
+    map["performance.liteMode"] = m_liteMode;
     return map;
 }
 
@@ -2801,6 +2816,30 @@ void ShellState::setIncreaseContrast(bool ic)
         saveSetting("accessibility.increaseContrast", ic);
         Q_EMIT increaseContrastChanged();
     }
+}
+
+bool ShellState::liteMode() const { return m_liteMode; }
+void ShellState::setLiteMode(bool on)
+{
+    if (m_liteMode == on) return;
+    m_liteMode = on;
+    saveSetting("performance.liteMode", on);
+    applyLiteMode();
+    Q_EMIT liteModeChanged();
+}
+
+// The window manager's glass effect works on every frame. Without it the panels are drawn solid.
+void ShellState::applyLiteMode()
+{
+    QSettings kwin(QDir::homePath() + QStringLiteral("/.config/kwinrc"), QSettings::IniFormat);
+    const QString key = QStringLiteral("Plugins/conjunctionglassEnabled");
+    if (kwin.value(key, true).toBool() == !m_liteMode) return;
+    kwin.setValue(key, !m_liteMode);
+    kwin.sync();
+    QDBusMessage call = QDBusMessage::createMethodCall(QStringLiteral("org.kde.KWin"), QStringLiteral("/Effects"),
+        QStringLiteral("org.kde.kwin.Effects"), m_liteMode ? QStringLiteral("unloadEffect") : QStringLiteral("loadEffect"));
+    call << QStringLiteral("conjunctionglass");
+    QDBusConnection::sessionBus().asyncCall(call);
 }
 
 bool ShellState::layerShellMode() const { return m_layerShellMode; }
