@@ -244,6 +244,11 @@ def tour(t):
     windows = t.ssh("journalctl --user -b --no-pager -t conj-shelld | grep 'Window added'").stdout
     t.check("a real Windows program shows its window", re.search(r'"[^"]*Notepad\+\+[^"]*"', windows), windows[-600:])
     t.check("no Wine questions on the way", "Wine Mono" not in windows and "Wine Gecko" not in windows)
+    # Many installers are 32-bit, and those need more from the system than Notepad++ does.
+    r = t.ssh("DISPLAY=:0 WINEPREFIX=~/.wine-check WINEDEBUG=-all WINEDLLOVERRIDES=mscoree= timeout 100 "
+              "wine 'C:\\windows\\syswow64\\cmd.exe' /c 'echo works %PROCESSOR_ARCHITECTURE%'; "
+              "rm -rf ~/.wine-check; sudo ausearch --input-logs -m avc -ts boot | grep execmod", 130)
+    t.check("32-bit Windows programs run", "works x86" in r.stdout, r.stdout + r.stderr)
     vm.type_text(t.sock, "Hello from Windows")
     t.shot("windows-program-typed", 2)
 

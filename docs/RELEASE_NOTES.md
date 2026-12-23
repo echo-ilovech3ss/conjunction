@@ -19,4 +19,3 @@ On Linux or a Mac, join the pieces with `cat Conjunction-Offline.iso.*.part > Co
 * Works on PCs with Intel or AMD processors. Not on Macs, phones or ARM laptops.
 * Newer NVIDIA cards (GTX 16, RTX 20 and later) get the right driver automatically if Secure Boot is off.
 * Some Windows apps and most games with kernel anti-cheat don't work.
-* The first time you open a Windows app, a box about "Wine Mono" may appear. Choose *Install* and wait for it to finish.

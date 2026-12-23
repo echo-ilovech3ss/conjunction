@@ -329,6 +329,20 @@ RUN set -euo pipefail; \
       echo "Unsupported architecture: ${ARCH}" >&2; \
       exit 1; \
     fi; \
+    # Wine rewrites parts of its Windows files while loading them. SELinux allows that only for files labelled
+    # textrel_shlib_t (on the read-only system the user's own permission does not count). Fedora labels
+    # /usr/lib/wine but not the folders below, and then no 32-bit Windows program starts.
+    # Rules say /usr/lib because the policy treats /usr/lib64 as the same folder.
+    printf 'fcontext -a -f f -t textrel_shlib_t "%s"\n' \
+      '/usr/lib/wine-wow64/wine/.+-windows/.+' \
+      '/usr/share/wine/mono/.+\.(exe|dll)' \
+      '/usr/share/conjunction/vkd3d-proton/.+\.dll' \
+      '/usr/share/conjunction/wine-x86_64/lib/wine/.+-windows/.+' \
+      > /tmp/wine.semanage; \
+    semanage import -N -f /tmp/wine.semanage; \
+    rm -f /tmp/wine.semanage; \
+    matchpathcon /usr/lib64/wine-wow64/wine/i386-windows/ntdll.dll | grep -q textrel_shlib_t; \
+    if [ "${ARCH}" = "x86_64" ]; then test -f /usr/lib64/wine-wow64/wine/i386-windows/ntdll.dll; fi; \
     dnf5 clean all
 
 # Finalize rootfs symlinks, units, branding (icons/Plymouth/Anaconda), caches, initramfs, and bootc lint
