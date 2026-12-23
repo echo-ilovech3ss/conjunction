@@ -475,5 +475,6 @@ RUN set -euo pipefail; \
     find /tmp /var/tmp -mindepth 1 -delete; \
     # The build tool keeps a few files mounted in /run; those can't be deleted and lint ignores them.
     find /run -mindepth 1 -delete 2>/dev/null || true; \
+    find /var/cache/ibus -type f -delete 2>/dev/null || true; \
     rm -rf /var/cache/libdnf5 /var/cache/dnf /var/cache/ldconfig /var/lib/dnf /var/log/*; \
     bootc container lint --fatal-warnings
