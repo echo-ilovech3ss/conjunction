@@ -54,27 +54,13 @@ Item {
 
     readonly property bool hasLiveBackdrop: backdropItem !== null && !reduceTransparency && width > 1 && height > 1
 
-    // Map root's bounds into backdropItem coordinates expanded by captureMargin
-    function computeCaptureRect() {
-        if (!backdropItem || width <= 0 || height <= 0) {
-            return Qt.rect(0, 0, 1, 1);
-        }
-        var pt = root.mapToItem(backdropItem, 0, 0);
-        return Qt.rect(pt.x - captureMargin, pt.y - captureMargin, width + 2.0 * captureMargin, height + 2.0 * captureMargin);
-    }
-
-    readonly property rect captureRect: {
-        // Trigger re-evaluation cleanly on geometry/position changes
-        var _w = root.width;
-        var _h = root.height;
-        var _x = root.x;
-        var _y = root.y;
-        return computeCaptureRect();
-    }
-
-    // Half-res blur target dims (1 texel = 2 pt -> stepPt = 2.0 pt)
-    readonly property int blurTexW: Math.max(4, Math.round(captureRect.width * 0.5))
-    readonly property int blurTexH: Math.max(4, Math.round(captureRect.height * 0.5))
+    // The texture and shader use local points. Only the sampled rectangle
+    // changes when a parent moves or scales, so the blur targets stay allocated.
+    readonly property real captureWidth: width + 2 * captureMargin
+    readonly property real captureHeight: height + 2 * captureMargin
+    property rect captureRect: Qt.rect(0, 0, 1, 1)
+    readonly property int blurTexW: Math.max(4, Math.round(captureWidth * 0.5))
+    readonly property int blurTexH: Math.max(4, Math.round(captureHeight * 0.5))
 
     // SPEC §2.5 Outer Drop Shadow layers
     readonly property real shadowScale: shadowPreset === "inactiveWindow" ? 0.52 : 1.0
@@ -175,46 +161,78 @@ Item {
         readonly property vector4d u_tintColor: Qt.vector4d(root.tintColor.r, root.tintColor.g, root.tintColor.b, root.tintColor.a)
         readonly property vector4d u_params0: Qt.vector4d(root.isClear ? 1.0 : 0.0, root.darkMode ? 1.0 : 0.0, root.reduceTransparency ? 1.0 : 0.0, root.highContrast ? 1.0 : 0.0)
         readonly property vector4d u_geom: Qt.vector4d(root.width, root.height, root.cornerRadius, root.captureMargin)
-        readonly property vector4d u_bgInfo: Qt.vector4d(root.captureRect.width, root.captureRect.height, root.scrollPocketMode === "hard" ? 2.0 : (root.scrollPocketMode === "soft" ? 1.0 : 0.0), root.pocketHeight)
+        readonly property vector4d u_bgInfo: Qt.vector4d(root.captureWidth, root.captureHeight, root.scrollPocketMode === "hard" ? 2.0 : (root.scrollPocketMode === "soft" ? 1.0 : 0.0), root.pocketHeight)
         readonly property vector4d u_extra: Qt.vector4d(root.hasLiveBackdrop ? 1.0 : (root.compositorGlass ? 2.0 : 0.0), 0.5, root.rimIntensityScale, root.pocketAtTop ? 1.0 : 0.0)
 
         vertexShader: Qt.resolvedUrl("shaders/liquid_glass.vert.qsb")
         fragmentShader: Qt.resolvedUrl("shaders/liquid_glass.frag.qsb")
     }
 
-    // Report exact window-local geometry to KWin LiquidGlassEffect via ShellState when in compositorGlass mode
-    function syncCompositorRegion() {
-        if (root.compositorWindowTag === "" || typeof ShellState === "undefined") return;
-        var rid = root.compositorRegionId !== "" ? root.compositorRegionId : (root.compositorWindowTag + ":" + Math.round(root.x) + "," + Math.round(root.y));
-        if (!root.compositorGlass || !root.visible || root.width < 2 || root.height < 2) {
-            ShellState.unregisterGlassRegion(root.compositorWindowTag, rid);
-            return;
-        }
-        var pt = root.mapToItem(null, 0, 0);
-        ShellState.registerGlassRegion(
-            root.compositorWindowTag,
-            rid,
-            pt.x, pt.y, root.width, root.height,
-            root.cornerRadius, root.isClear, root.cornerMode,
-            root.tintColor.a > 0.001 ? root.tintColor.toString() : ""
-        );
+    // mapToItem does not subscribe to ancestor transforms. Sample after Qt
+    // advances animations, before the scene is synchronized. This signal does
+    // not schedule frames. Keep hidden surfaces out of the frame callback.
+    property QtObject compositorBridge: typeof ShellState === "undefined" ? null : ShellState
+    property var registration: null
+    readonly property bool reportGlass: compositorGlass && compositorWindowTag !== "" && !!compositorBridge
+    readonly property bool trackingGlass: visible && !!Window.window && Window.window.visible
+        && (hasLiveBackdrop || reportGlass)
+
+    function unregisterRegion() {
+        const old = registration
+        if (old && old.bridge) old.bridge.unregisterGlassRegion(old.tag, old.id)
+        registration = null
     }
 
-    onVisibleChanged: syncCompositorRegion()
-    onXChanged: syncCompositorRegion()
-    onYChanged: syncCompositorRegion()
-    onWidthChanged: syncCompositorRegion()
-    onHeightChanged: syncCompositorRegion()
-    onCornerRadiusChanged: syncCompositorRegion()
-    onTintColorChanged: syncCompositorRegion()
-    onCompositorGlassChanged: syncCompositorRegion()
-    Component.onCompleted: Qt.callLater(syncCompositorRegion)
-    Component.onDestruction: {
-        if (root.compositorGlass && root.compositorWindowTag !== "" && typeof ShellState !== "undefined") {
-            var rid = root.compositorRegionId !== "" ? root.compositorRegionId : (root.compositorWindowTag + ":" + Math.round(root.x) + "," + Math.round(root.y));
-            ShellState.unregisterGlassRegion(root.compositorWindowTag, rid);
+    function syncGlass() {
+        if (!trackingGlass) return
+        if (hasLiveBackdrop) {
+            const sample = mapToItem(backdropItem, -captureMargin, -captureMargin, captureWidth, captureHeight)
+            if (sample !== captureRect) captureRect = sample
         }
+        if (!reportGlass || width < 2 || height < 2) {
+            if (registration) unregisterRegion()
+            return
+        }
+        let alpha = 1
+        for (let item = root; item; item = item.parent) alpha *= item.opacity
+        const bounds = mapToItem(null, 0, 0, width, height)
+        if (alpha <= 0 || bounds.width < 2 || bounds.height < 2) {
+            if (registration) unregisterRegion()
+            return
+        }
+        const radius = cornerRadius * Math.min(bounds.width / width, bounds.height / height)
+        const tint = tintColor.a > 0.001 ? tintColor.toString() : ""
+        const tag = compositorWindowTag
+        const id = compositorRegionId || (tag + ":" + Math.round(x) + "," + Math.round(y))
+        const old = registration
+        if (old) {
+            if (old.bridge !== compositorBridge || tag !== old.tag || id !== old.id) {
+                unregisterRegion()
+            } else if (old.bounds === bounds && old.radius === radius && old.clear === isClear
+                       && old.corners === cornerMode && old.tint === tint && old.alpha === alpha) {
+                return
+            }
+        }
+        compositorBridge.registerGlassRegion(tag, id, bounds.x, bounds.y, bounds.width, bounds.height,
+                                             radius, isClear, cornerMode, tint, alpha)
+        registration = { bridge: compositorBridge, tag, id, bounds, radius, clear: isClear,
+                         corners: cornerMode, tint, alpha }
     }
+
+    Connections {
+        target: root.trackingGlass ? root.Window.window : null
+        function onAfterAnimating() { root.syncGlass() }
+    }
+    onTrackingGlassChanged: {
+        if (trackingGlass) syncGlass()
+        else if (registration) unregisterRegion()
+    }
+    onReportGlassChanged: if (!reportGlass && registration) unregisterRegion()
+    onCompositorRegionIdChanged: if (registration) syncGlass()
+    onCompositorWindowTagChanged: if (registration) syncGlass()
+    onCompositorBridgeChanged: if (registration) syncGlass()
+    Component.onCompleted: syncGlass()
+    Component.onDestruction: if (registration) unregisterRegion()
 
     // Hidden 1x1 dummy item so sampler binding 1 is always bound cleanly when no backdrop exists
     Rectangle {

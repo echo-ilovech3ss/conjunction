@@ -28,7 +28,7 @@ RUN set -euo pipefail; \
       kf6-networkmanager-qt-devel libkscreen-devel \
       kf6-kparts-devel kf6-kxmlgui-devel kf6-kcoreaddons-devel \
       kf6-ki18n-devel kf6-kwindowsystem-devel \
-      kdecoration-devel kwin-devel libdrm-devel layer-shell-qt-devel libepoxy-devel \
+      kdecoration-devel kwin-devel libdrm-devel layer-shell-qt-devel kwayland-devel wayland-devel libepoxy-devel \
       sassc glib2-devel gtk-murrine-engine \
       git unzip curl binutils xz zstd; \
     dnf5 clean all
@@ -45,7 +45,7 @@ RUN set -euo pipefail; \
       /out/usr/share/themes \
       /out/usr/share/licenses/conjunction; \
     # Inter & Inter Display v4.1 (OFL-1.1)
-    curl -fsSL -o /tmp/Inter-4.1.zip https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip; \
+    curl --retry 5 --retry-all-errors -fsSL -o /tmp/Inter-4.1.zip https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip; \
     mkdir -p /tmp/inter-unpack; \
     unzip -q /tmp/Inter-4.1.zip -d /tmp/inter-unpack; \
     find /tmp/inter-unpack -type f \( -name 'InterVariable*.ttf' -o -path '*/extras/ttf/*.ttf' \) ! -path '*/hinted/*' \
@@ -59,9 +59,9 @@ RUN set -euo pipefail; \
     [ -n "${LICENSE_INTER}" ] && install -Dm644 "${LICENSE_INTER}" /out/usr/share/licenses/conjunction/Inter-OFL-1.1.txt; \
     rm -rf /tmp/Inter-4.1.zip /tmp/inter-unpack; \
     # Material Symbols Rounded variable font (Apache-2.0)
-    curl -fsSL -o "/out/usr/share/fonts/material-symbols/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf" \
+    curl --retry 5 --retry-all-errors -fsSL -o "/out/usr/share/fonts/material-symbols/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf" \
       "https://github.com/google/material-design-icons/raw/master/variablefont/MaterialSymbolsRounded%5BFILL%2CGRAD%2Copsz%2Cwght%5D.ttf"; \
-    curl -fsSL -o /out/usr/share/licenses/conjunction/MaterialSymbolsRounded-Apache-2.0.txt \
+    curl --retry 5 --retry-all-errors -fsSL -o /out/usr/share/licenses/conjunction/MaterialSymbolsRounded-Apache-2.0.txt \
       "https://raw.githubusercontent.com/google/material-design-icons/master/LICENSE"; \
     # MacTahoe icon theme (GPL-3.0)
     git clone --depth 1 https://github.com/vinceliuice/MacTahoe-icon-theme.git /tmp/MacTahoe-icon-theme; \
@@ -78,28 +78,28 @@ RUN set -euo pipefail; \
     rm -rf /tmp/MacTahoe-gtk-theme; \
     # Bibata Modern Cursors (GPL-3.0)
     for variant in Bibata-Modern-Classic Bibata-Modern-Ice; do \
-      curl -fsSL -o "/tmp/${variant}.tar.xz" \
+      curl --retry 5 --retry-all-errors -fsSL -o "/tmp/${variant}.tar.xz" \
         "https://github.com/ful1e5/Bibata_Cursor/releases/download/${BIBATA_VERSION}/${variant}.tar.xz"; \
       tar -xJf "/tmp/${variant}.tar.xz" -C /out/usr/share/icons; \
       rm -f "/tmp/${variant}.tar.xz"; \
     done; \
-    curl -fsSL -o /out/usr/share/licenses/conjunction/Bibata-Cursor-GPL-3.0.txt \
+    curl --retry 5 --retry-all-errors -fsSL -o /out/usr/share/licenses/conjunction/Bibata-Cursor-GPL-3.0.txt \
       "https://raw.githubusercontent.com/ful1e5/Bibata_Cursor/${BIBATA_VERSION}/LICENSE"; \
     # VKD3D-Proton (Direct3D 12 -> Vulkan DLLs for x86_64 & aarch64/FEX Windows compat, LGPL-2.1)
     mkdir -p /out/usr/share/conjunction/vkd3d-proton/x64 /out/usr/share/conjunction/vkd3d-proton/x86; \
-    curl -fsSL -o /tmp/vkd3d-proton.tar.zst \
+    curl --retry 5 --retry-all-errors -fsSL -o /tmp/vkd3d-proton.tar.zst \
       "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v${VKD3D_PROTON_VERSION}/vkd3d-proton-${VKD3D_PROTON_VERSION}.tar.zst"; \
     mkdir -p /tmp/vkd3d-unpack; \
     tar --zstd -xf /tmp/vkd3d-proton.tar.zst -C /tmp/vkd3d-unpack; \
     cp -a /tmp/vkd3d-unpack/vkd3d-proton-${VKD3D_PROTON_VERSION}/x64/*.dll /out/usr/share/conjunction/vkd3d-proton/x64/; \
     cp -a /tmp/vkd3d-unpack/vkd3d-proton-${VKD3D_PROTON_VERSION}/x86/*.dll /out/usr/share/conjunction/vkd3d-proton/x86/; \
-    curl -fsSL -o /out/usr/share/licenses/conjunction/vkd3d-proton-LGPL-2.1.txt \
+    curl --retry 5 --retry-all-errors -fsSL -o /out/usr/share/licenses/conjunction/vkd3d-proton-LGPL-2.1.txt \
       "https://raw.githubusercontent.com/HansKristian-Work/vkd3d-proton/v${VKD3D_PROTON_VERSION}/COPYING"; \
     rm -rf /tmp/vkd3d-proton.tar.zst /tmp/vkd3d-unpack; \
     # Portable x86_64 Wine-Proton WoW64 for FEX-Emu on aarch64
     if [ "$(uname -m)" = "aarch64" ]; then \
       mkdir -p /out/usr/share/conjunction/wine-x86_64 /out/usr/bin; \
-      curl -fsSL -o /tmp/wine-proton.tar.xz \
+      curl --retry 5 --retry-all-errors -fsSL -o /tmp/wine-proton.tar.xz \
         "https://github.com/Kron4ek/Wine-Builds/releases/download/${PROTON_WINE_VERSION}/wine-${PROTON_WINE_VERSION}-amd64-wow64.tar.xz"; \
       tar -xJf /tmp/wine-proton.tar.xz --strip-components=1 -C /out/usr/share/conjunction/wine-x86_64; \
       rm -f /tmp/wine-proton.tar.xz; \
@@ -109,7 +109,7 @@ RUN set -euo pipefail; \
 # 3. Copy repo in one layer, patch MacTahoe trademark icons, build Rust + C++/Qt6/KF6/KWin, and stage /out
 COPY . /src
 
-ARG CMAKE_COMPONENTS="conjunction-design conj-shelld conjunction-files conjunction-settings conjunction-terminal conjunction-setup kwin data/dolphin-plugin"
+ARG CMAKE_COMPONENTS="conjunction-design conj-shelld conjunction-files conjunction-settings conjunction-software conjunction-terminal conjunction-setup kwin data/dolphin-plugin"
 
 RUN set -euo pipefail; \
     R="/src"; \
@@ -180,10 +180,16 @@ RUN set -euo pipefail; \
     install -Dm755 "${R}/data/conjunction-session" /out/usr/bin/conjunction-session; \
     install -Dm755 "${R}/data/conjunction-session-init" /out/usr/bin/conjunction-session-init; \
     install -Dm755 "${R}/scripts/dual-boot/conj-reboot-windows.sh" /out/usr/bin/conj-reboot-windows; \
+    install -Dm755 "${R}/scripts/dual-boot/conj-reboot-to.sh" /out/usr/bin/conj-reboot-to; \
+    install -Dm755 "${R}/scripts/dual-boot/conj_dualboot.py" /out/usr/bin/conj-dualboot; \
     install -Dm755 "${R}/scripts/dual-boot/sync-bt-keys-from-windows.py" /out/usr/bin/conj-sync-bt-keys; \
+    install -Dm644 "${R}/scripts/system/conj_bootc.py" /out/usr/lib/conjunction/conj_bootc.py; \
+    install -Dm755 "${R}/scripts/system/conj-hardware" /out/usr/bin/conj-hardware; \
+    install -Dm755 "${R}/scripts/system/conj-update" /out/usr/bin/conj-update; \
     install -Dm644 -t /out/usr/share/applications \
       "${R}/data/conjunction-files.desktop" \
       "${R}/data/conjunction-settings.desktop" \
+      "${R}/data/conjunction-software.desktop" \
       "${R}/data/conjunction-terminal.desktop" \
       "${R}/data/applications/conjunction-cdmg.desktop" \
       "${R}/data/applications/conjunction-open.desktop" \
@@ -191,6 +197,7 @@ RUN set -euo pipefail; \
       "${R}/data/applications/conjunction-windows.desktop"; \
     ln -sfn conjunction-files.desktop /out/usr/share/applications/org.conjunction.files.desktop; \
     ln -sfn conjunction-settings.desktop /out/usr/share/applications/org.conjunction.settings.desktop; \
+    ln -sfn conjunction-software.desktop /out/usr/share/applications/org.conjunction.software.desktop; \
     ln -sfn conjunction-terminal.desktop /out/usr/share/applications/org.conjunction.terminal.desktop; \
     install -Dm644 "${R}/data/mime/packages/conjunction-bundles.xml" /out/usr/share/mime/packages/conjunction-bundles.xml; \
     install -Dm755 "${R}/data/kio/servicemenus/conjunction-app.desktop" /out/usr/share/kio/servicemenus/conjunction-app.desktop; \
@@ -239,7 +246,7 @@ COPY --from=builder /out/ /
 RUN set -euo pipefail; \
     export HOME=/tmp; \
     mkdir -p /etc/flatpak/remotes.d; \
-    curl -fsSL -o /etc/flatpak/remotes.d/flathub.flatpakrepo https://dl.flathub.org/repo/flathub.flatpakrepo; \
+    curl --retry 5 --retry-all-errors -fsSL -o /etc/flatpak/remotes.d/flathub.flatpakrepo https://dl.flathub.org/repo/flathub.flatpakrepo; \
     FEDORA_VER="$(rpm -E %fedora)"; \
     dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y \
       "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FEDORA_VER}.noarch.rpm" \
@@ -251,7 +258,7 @@ RUN set -euo pipefail; \
       squashfuse \
       erofs-utils \
       erofs-fuse \
-      fuse3 \
+      fuse3 fuse fuse-libs \
       desktop-file-utils \
       shared-mime-info \
       openssl \
@@ -264,26 +271,30 @@ RUN set -euo pipefail; \
       libavcodec-freeworld \
       mesa-va-drivers-freeworld \
       gstreamer1-plugins-ugly \
-      gstreamer1-plugins-bad-freeworld; \
+      gstreamer1-plugins-bad-freeworld \
+      greenboot; \
     ARCH="$(uname -m)"; \
-    # Cross-arch boot/login theming, Windows compatibility helpers & metric-compatible Windows fonts
+    # Cross-arch boot/login theming, on-demand Waydroid Android runtime (disabled at boot!),
+    # Windows compatibility helpers, metric-compatible Windows fonts, and optional hardware extras
     dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --skip-unavailable \
-      plymouth-plugin-script sddm sddm-wayland-plasma \
+      plymouth-plugin-script sddm sddm-wayland-plasma efibootmgr kdialog waydroid \
       icoutils 7zip p7zip-plugins liberation-fonts google-carlito-fonts google-caladea-fonts \
-      gamemode mangohud gamescope; \
+      gamemode mangohud gamescope \
+      steam-devices ifuse libimobiledevice-utils system-config-printer foomatic-db-ppds; \
     if [ "${ARCH}" = "x86_64" ]; then \
       # Fedora's own repos (the bazzite copr has no fedora-45 chroot).
       dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y \
         wine winetricks; \
-      dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --skip-unavailable \
+      dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 install -y --allowerasing --skip-unavailable \
         wine-dxvk dxvk-native libvkd3d mingw32-vkd3d umu-launcher protontricks \
-        wine-tahoma-fonts-system wine-times-new-roman-fonts-system; \
+        wine-tahoma-fonts-system wine-times-new-roman-fonts-system \
+        intel-media-driver libva-intel-driver; \
     elif [ "${ARCH}" = "aarch64" ]; then \
       # FEX-Emu (2604 in Fedora 45 main repo) + x86_64 Fedora RootFS + binfmt_misc + thunks + Box64
       # Exclude box64-binfmts weak dep so FEX exclusively owns x86/x86_64 binfmt_misc handlers.
       dnf5 --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 --setopt=install_weak_deps=False install -y \
         fex-emu fex-emu-rootfs-fedora fex-emu-thunks fex-emu-utils box64; \
-      curl -fsSL -o /usr/bin/winetricks https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks; \
+      curl --retry 5 --retry-all-errors -fsSL -o /usr/bin/winetricks https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks; \
       chmod 0755 /usr/bin/winetricks; \
       # Global FEX configuration pointing to the Fedora x86_64 EROFS RootFS
       mkdir -p /usr/share/fex-emu /etc/skel/.fex-emu /etc/profile.d; \
@@ -318,6 +329,20 @@ RUN set -euo pipefail; \
       echo "Unsupported architecture: ${ARCH}" >&2; \
       exit 1; \
     fi; \
+    # Wine rewrites parts of its Windows files while loading them. SELinux allows that only for files labelled
+    # textrel_shlib_t (on the read-only system the user's own permission does not count). Fedora labels
+    # /usr/lib/wine but not the folders below, and then no 32-bit Windows program starts.
+    # Rules say /usr/lib because the policy treats /usr/lib64 as the same folder.
+    printf 'fcontext -a -f f -t textrel_shlib_t "%s"\n' \
+      '/usr/lib/wine-wow64/wine/.+-windows/.+' \
+      '/usr/share/wine/mono/.+\.(exe|dll)' \
+      '/usr/share/conjunction/vkd3d-proton/.+\.dll' \
+      '/usr/share/conjunction/wine-x86_64/lib/wine/.+-windows/.+' \
+      > /tmp/wine.semanage; \
+    semanage import -N -f /tmp/wine.semanage; \
+    rm -f /tmp/wine.semanage; \
+    matchpathcon /usr/lib64/wine-wow64/wine/i386-windows/ntdll.dll | grep -q textrel_shlib_t; \
+    if [ "${ARCH}" = "x86_64" ]; then test -f /usr/lib64/wine-wow64/wine/i386-windows/ntdll.dll; fi; \
     dnf5 clean all
 
 # Finalize rootfs symlinks, units, branding (icons/Plymouth/Anaconda), caches, initramfs, and bootc lint
@@ -326,22 +351,38 @@ RUN set -euo pipefail; \
     # Atomic writable /Applications backing directory
     ln -sfn var/Applications /Applications; \
     # Strip CRLF if present and fix permissions
-    sed -i 's/\r$//' /etc/xdg/plasma-workspace/env/conjunction-apps.sh; \
+    sed -i 's/\r$//' /etc/xdg/plasma-workspace/env/conjunction-apps.sh /usr/bin/conj-dualboot /usr/bin/conj-reboot-windows /usr/bin/conj-reboot-to /usr/lib/conjunction/conj_bootc.py /usr/bin/conj-hardware /usr/bin/conj-update /usr/lib/greenboot/check/required.d/50-conjunction-display.sh; \
     chmod 0755 \
       /usr/bin/conjunction-session \
       /usr/bin/conjunction-session-init \
       /usr/bin/conjunction-setup \
       /usr/bin/conj-reboot-windows \
+      /usr/bin/conj-reboot-to \
+      /usr/bin/conj-dualboot \
       /usr/bin/conj-sync-bt-keys \
+      /usr/bin/conj-hardware \
+      /usr/bin/conj-update \
+      /usr/lib/greenboot/check/required.d/50-conjunction-display.sh \
       /etc/xdg/plasma-workspace/env/conjunction-apps.sh \
       /usr/share/kio/servicemenus/conjunction-app.desktop \
       /usr/share/conjunction/Applications/Terminal.app/Contents/MacOS/conjunction-terminal; \
     chmod 0644 /etc/polkit-1/rules.d/50-conjunction-cdmg.rules; \
     # Enable system & user units (SDDM Wayland with Conjunction theme + conj-appd/shelld/notificationd)
-    systemctl enable conj-sysd.service; \
+    # Zero-idle policy: keep Waydroid container disabled at boot; started strictly on demand.
+    # Staged updates only: mask auto-apply+reboot timers so the PC never restarts by surprise.
+    systemctl enable conj-sysd.service conj-rtc-mode.service conj-boot-order.service conj-update-refresh.service conj-update.timer greenboot-healthcheck.service greenboot-set-rollback-trigger.service; \
+    systemctl mask bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service rpm-ostreed-automatic.timer 2>/dev/null || true; \
+    systemctl disable waydroid-container.service 2>/dev/null || true; \
+    # KDE's own first-boot wizard would take over the screen; Conjunction has its own.
+    systemctl mask plasma-setup.service; \
+    # Same for the "Welcome to Plasma" window that opens at the first sign-in.
+    rm -f /usr/lib64/qt6/plugins/kf6/kded/kded_plasma_welcome.so; \
     systemctl disable plasmalogin.service 2>/dev/null || true; \
     rm -f /etc/systemd/system/display-manager.service; \
     systemctl enable --force sddm.service 2>/dev/null || true; \
+    # Start the desktop only after the login screen has closed (see the script).
+    sed -i 's/\r$//' /usr/libexec/conjunction-wait-for-greeter; chmod 0755 /usr/libexec/conjunction-wait-for-greeter; \
+    printf 'session     optional      pam_exec.so quiet /usr/libexec/conjunction-wait-for-greeter\n' >> /etc/pam.d/sddm; \
     systemctl --global enable conj-appd.service conj-notificationd.service conj-shelld.service; \
     mkdir -p /usr/lib/systemd/user/graphical-session.target.wants; \
     ln -sfn ../conj-appd.service /usr/lib/systemd/user/graphical-session.target.wants/conj-appd.service; \
@@ -359,6 +400,20 @@ RUN set -euo pipefail; \
     install -Dm644 /usr/share/conjunction/assets/icons/conjunction-48.png /usr/share/plymouth/themes/spinner/watermark.png; \
     install -Dm644 /usr/share/conjunction/assets/icons/conjunction-128.png /usr/share/anaconda/pixmaps/sidebar-logo.png; \
     install -Dm644 /usr/share/conjunction/assets/icons/conjunction-128.png /usr/share/anaconda/pixmaps/silverblue/sidebar-logo.png; \
+    install -Dm644 /usr/share/conjunction/assets/icons/conjunction-software.svg /usr/share/icons/hicolor/scalable/apps/conjunction-software.svg; \
+    install -Dm644 /usr/share/conjunction/assets/icons/conjunction-folder-applications.svg /usr/share/icons/hicolor/scalable/apps/conjunction-folder-applications.svg; \
+    # Keep technical tools and duplicates of our own apps out of the app list. They stay installed.
+    # Restarting into another system lives in the main menu.
+    for app in org.kde.discover org.kde.dolphin org.kde.konsole org.kde.drkonqi.coredump.gui org.kde.kcharselect \
+      org.kde.kdebugsettings org.kde.kdeconnect.nonplasma org.kde.kdeconnect.sms org.kde.kfind org.kde.khelpcenter \
+      org.kde.kinfocenter org.kde.kjournaldbrowser org.kde.kmenuedit org.kde.kwalletmanager org.kde.krfb \
+      org.kde.krfb.virtualmonitor org.kde.plasma-welcome org.kde.plasma-interactiveconsole org.kde.kcolorschemeeditor \
+      org.freedesktop.IBus.Setup systemsettings kdesystemsettings firewall-config org.dosbox-staging.dosbox-staging \
+      conjunction-restart-windows winetricks wine wine-notepad wine-oleview wine-regedit wine-uninstaller wine-wineboot \
+      wine-winecfg wine-winefile wine-winemine wine-winhelp wine-wordpad; do \
+      f="/usr/share/applications/${app}.desktop"; [ -f "${f}" ] || continue; \
+      sed -i -e '/^NoDisplay=/d' -e '/^\[Desktop Entry\]/a NoDisplay=true' "${f}"; \
+    done; \
     # Refresh MIME, desktop, dconf, font, and icon caches
     update-mime-database /usr/share/mime; \
     update-desktop-database /usr/share/applications; \
@@ -381,7 +436,18 @@ RUN set -euo pipefail; \
     if [ -d /var/lib/sddm ] && ! grep -rq '/var/lib/sddm' /usr/lib/tmpfiles.d/ 2>/dev/null; then \
       printf 'd /var/lib/sddm 0750 sddm sddm -\n' > /usr/lib/tmpfiles.d/conjunction-sddm.conf; \
     fi; \
-    # Clean caches/logs/tmp (including hidden dirs like /tmp/.cache/mesa_shader_cache and /run/sddm) before bootc lint
+    if [ -d /var/lib/lockdown ] && ! grep -rq '/var/lib/lockdown' /usr/lib/tmpfiles.d/ 2>/dev/null; then \
+      printf 'd /var/lib/lockdown 0700 usbmuxd usbmuxd -\n' > /usr/lib/tmpfiles.d/conjunction-usbmuxd.conf; \
+    fi; \
+    # Folders the Android and container packages expect on first boot
+    for dir in /var/cache/lxc /var/lib/lxc /var/lib/lxcfs /var/lib/waydroid; do \
+      if [ -d "${dir}" ] && ! grep -rqE "[[:space:]]${dir}([[:space:]]|$)" /usr/lib/tmpfiles.d/ 2>/dev/null; then \
+        printf 'd %s %s %s %s -\n' "${dir}" $(stat -c '0%a %U %G' "${dir}") >> /usr/lib/tmpfiles.d/conjunction-containers.conf; \
+      fi; \
+    done; \
+    # Clean caches/logs/tmp/run (including hidden dirs like /tmp/.cache/mesa_shader_cache and /run/*) before bootc lint
     find /tmp /var/tmp -mindepth 1 -delete; \
-    rm -rf /var/cache/libdnf5 /var/cache/dnf /var/cache/ldconfig /var/lib/dnf /var/log/* /run/dnf /run/sddm; \
+    # The build tool keeps a few files mounted in /run; those can't be deleted and lint ignores them.
+    find /run -mindepth 1 -delete 2>/dev/null || true; \
+    rm -rf /var/cache/libdnf5 /var/cache/dnf /var/cache/ldconfig /var/lib/dnf /var/log/*; \
     bootc container lint --fatal-warnings

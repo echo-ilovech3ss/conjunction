@@ -12,6 +12,12 @@ add_executable(conjunction-setup
     src/main.cpp
     src/setup_backend.cpp
     src/setup_backend.h
+    src/network_model.cpp
+    src/network_model.h
+    src/driver_installer.cpp
+    src/driver_installer.h
+    src/app_installer.cpp
+    src/app_installer.h
 )
 
 target_link_libraries(conjunction-setup PRIVATE

@@ -1,0 +1,9 @@
+{
+  "state": "passed",
+  "summary": "Captured real branch, local WSL/Podman/image inventory, compatibility routes, and unattached hardware gaps in docs/stock/baseline.md.",
+  "revision": "feat/stock-delusional-release",
+  "environment": "Windows host + WSL2 Ubuntu (Podman cjbuild/cjqemu Fedora 45)",
+  "commands": "git status, podman ps -a, podman images, python docs/stock/next.py check, git diff --check",
+  "observed": "Mapped Native Linux, Flatpak, Homebrew, Windows/Wine, Android/Waydroid, and macOS/DMG routes to concrete source modules; flagged unattached physical battery lab and physical Mac host.",
+  "evidence": ["baseline-check.txt"]
+}

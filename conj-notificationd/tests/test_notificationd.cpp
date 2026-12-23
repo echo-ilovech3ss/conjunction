@@ -1,6 +1,9 @@
 #include <iostream>
 #include <cassert>
 #include <QCoreApplication>
+#include <QEventLoop>
+#include <QTimer>
+#include <QTemporaryDir>
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -27,7 +30,11 @@ int runSelfTests()
 
     std::cout << "\n=== Running Conjunction Notification Daemon Unit Tests ===" << std::endl;
 
+    QTemporaryDir data;
+    if (!data.isValid()) return 1;
+    qputenv("XDG_DATA_HOME", data.path().toUtf8());
     NotificationManager mgr;
+    mgr.setDoNotDisturbOverride(false);
 
     // 1. Capabilities
     QStringList caps = mgr.GetCapabilities();
@@ -135,6 +142,42 @@ int runSelfTests()
     mgr.ClearAll();
     test("clear_all: history is empty", mgr.GetHistoryJson() == QStringLiteral("[]"));
     test("clear_all: active banners is empty", mgr.GetActiveBannersJson() == QStringLiteral("[]"));
+
+    // Timed banners leave history intact. Replacing, dismissing and clearing
+    // a notice must also cancel any previous expiry for the same ID.
+    QList<QPair<uint, uint>> closed;
+    QList<uint> removed;
+    QObject::connect(&mgr, &NotificationManager::NotificationClosed,
+                     [&](uint id, uint reason) { closed.append({id, reason}); });
+    QObject::connect(&mgr, &NotificationManager::NotificationRemoved,
+                     [&](uint id) { removed.append(id); });
+    auto notify = [&](uint id, int timeout) {
+        return mgr.Notify("Files", id, {}, "Document saved", {}, {}, {}, timeout);
+    };
+    auto waitForTimers = [] {
+        QEventLoop loop;
+        QTimer::singleShot(150, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    const uint expired = notify(0, 40);
+    const uint kept = notify(0, 40);
+    notify(kept, 0);
+    const uint dismissed = notify(0, 40);
+    mgr.Dismiss(dismissed);
+    waitForTimers();
+    test("expiry: one removal per notice", removed == QList<uint>{dismissed, expired});
+    test("expiry: distinct closed reasons", closed == QList<QPair<uint, uint>>{{dismissed, 2}, {expired, 1}});
+    auto visible = QJsonDocument::fromJson(mgr.GetActiveBannersJson().toUtf8()).array();
+    test("expiry: replacement stays visible", visible.size() == 1 && visible.first().toObject()["id"].toInt() == int(kept));
+    test("expiry: zero disables expiry", !visible.isEmpty() && visible.first().toObject()["timeoutMs"].toInt(-1) == 0);
+    test("expiry: history survives", QJsonDocument::fromJson(mgr.GetHistoryJson().toUtf8()).array().size() == 3);
+    notify(kept, 40);
+    waitForTimers();
+    test("expiry: replacement restarts timeout", removed == QList<uint>{dismissed, expired, kept});
+    const uint cleared = notify(0, 40);
+    mgr.ClearAll();
+    waitForTimers();
+    test("expiry: clear cancels pending expiry", removed == QList<uint>{dismissed, expired, kept, cleared});
 
     std::cout << "\n=== Tests Completed: " << passed << " passed, " << failed << " failed ===" << std::endl;
     return (failed == 0) ? 0 : 1;

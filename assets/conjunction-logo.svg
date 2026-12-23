@@ -1,33 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#2A2B30"/>
-      <stop offset="50%" stop-color="#15161A"/>
-      <stop offset="100%" stop-color="#0B0B0D"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="50%" y1="0%" x2="50%" y2="100%">
-      <stop offset="0%" stop-color="#FFF9F2" stop-opacity="0.42"/>
-      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.08"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.02"/>
-    </linearGradient>
-    <linearGradient id="arc1" x1="15%" y1="10%" x2="85%" y2="90%">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="55%" stop-color="#E6E1DA"/>
-      <stop offset="100%" stop-color="#ACA59C"/>
-    </linearGradient>
-    <linearGradient id="arc2" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#F2D2A9"/>
-      <stop offset="55%" stop-color="#D4A373"/>
-      <stop offset="100%" stop-color="#9A6B45"/>
-    </linearGradient>
-    <radialGradient id="core" cx="35%" cy="35%" r="65%">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="55%" stop-color="#F6DFC2"/>
-      <stop offset="100%" stop-color="#C9925D"/>
-    </radialGradient>
-  </defs>
-  <rect x="40" y="40" width="432" height="432" rx="102" fill="url(#bg)" stroke="url(#rim)" stroke-width="4"/>
-  <path d="M 326 112 A 152 152 0 1 0 326 400" fill="none" stroke="url(#arc1)" stroke-width="42" stroke-linecap="round"/>
-  <path d="M 264 160 A 96 96 0 1 1 264 352" fill="none" stroke="url(#arc2)" stroke-width="34" stroke-linecap="round"/>
-  <circle cx="256" cy="256" r="32" fill="url(#core)"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Conjunction is the word "and": three strokes, one from each world, woven into one ampersand. -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#1F1D1B"/>
+  <g transform="translate(256 256) scale(.86) translate(-262 -256)">
+    <g fill="none" stroke-width="54" stroke-linejoin="round" stroke-linecap="round">
+      <path stroke="#D9795A" d="M 219 230 L 170 266 C 98 320 132 416 220 416 C 310 416 376 348 384 262"/>
+      <path stroke="#1F1D1B" stroke-width="82" stroke-linecap="butt" d="M 372 385.3 L 262 272.2"/>
+      <path stroke="#A9BFA6" d="M 398 412 L 203 211.5"/>
+      <path stroke="#1F1D1B" stroke-width="82" stroke-linecap="butt" d="M 254 204.3 L 188 252.8"/>
+      <path stroke="#E3B778" d="M 203 211.5 L 184 192 C 150 152 172 96 228 96 C 288 96 308 156 268 194 L 170 266"/>
+    </g>
+  </g>
 </svg>

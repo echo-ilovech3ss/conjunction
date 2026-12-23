@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="conjunction_glass_v1">
+  <interface name="conjunction_glass_v1" version="1">
+    <description summary="glass regions for a Conjunction shell frame">
+      Regions use surface coordinates. Reset the pending list, then append
+      each region in paint order. The next wl_surface.commit replaces the
+      current list, including when the new list is empty. Other commits keep
+      the current list. Unmapping discards the list.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="reset">
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+    <request name="add">
+      <description summary="append a region to a pending list">
+        A list can contain up to 64 regions. Ignore additions without a reset
+        in the same commit or beyond the limit. Corners select all edges (0),
+        the top (1) or the left (2). A zero alpha disables tint.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+      <arg name="radius" type="fixed"/>
+      <arg name="opacity" type="fixed"/>
+      <arg name="clear" type="uint"/>
+      <arg name="corners" type="uint"/>
+      <arg name="tint" type="uint" summary="ARGB8888"/>
+    </request>
+  </interface>
+</protocol>

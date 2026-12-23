@@ -3,9 +3,20 @@ import QtQuick.Layouts
 import Conjunction.Design
 
 // SPEC §4.3 Notification Center: 344 pt top-right drawer with 24 pt widget cards + stacked notifications
-Item {
+OverlayPanel {
     id: root
-    property Item backdropItem: null
+    sourceModel: ShellState.notificationHistory
+    openDuration: Motion.notificationOpen
+    closeDuration: Motion.notificationClose
+    fadeInDuration: 90
+    closeEasing: Easing.InQuart
+    travelIn: Motion.curveNotificationOpen
+    travelOut: Motion.curveNotificationClose
+    closedScale: 1
+    transform: Translate {
+        x: (Appearance.isRTL ? -1 : 1) * (root.width + root.anchors.rightMargin) * (1 - root.spatialProgress)
+    }
+    Keys.onEscapePressed: ShellState.notificationCenterVisible = false
 
     width: Math.min(344, parent ? parent.width - 24 : 344)
     height: Math.min(ncColumn.implicitHeight + 16, parent ? parent.height - 124 : ncColumn.implicitHeight + 16)
@@ -36,7 +47,7 @@ Item {
                 cornerRadius: 24
                 shadowPreset: "popover"
                 backdropItem: root.backdropItem
-                compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+                compositorGlass: ShellState.layerShellMode && root.backdropItem === null
                 compositorWindowTag: "overlay"
                 compositorRegionId: "nc-calendar"
 
@@ -86,7 +97,7 @@ Item {
                 cornerRadius: 24
                 shadowPreset: "popover"
                 backdropItem: root.backdropItem
-                compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+                compositorGlass: ShellState.layerShellMode && root.backdropItem === null
                 compositorWindowTag: "overlay"
                 compositorRegionId: "nc-system"
 
@@ -133,7 +144,7 @@ Item {
                 Layout.minimumWidth: 0
             }
             GlassSurface {
-                visible: ShellState.notificationHistory.length > 0
+                visible: root.displayedModel.length > 0
                 Layout.preferredWidth: Math.max(56, clearLabel.implicitWidth + 18)
                 Layout.preferredHeight: Math.max(22, clearLabel.implicitHeight + 6)
                 variant: "clear"
@@ -147,7 +158,7 @@ Item {
 
         // 3. Stacked Notifications Cards (Clear Glass cr=24)
         Repeater {
-            model: ShellState.notificationHistory
+            model: root.displayedModel
             delegate: GlassSurface {
                 Layout.fillWidth: true
                 Layout.preferredHeight: cardContent.implicitHeight + 24
@@ -188,14 +199,14 @@ Item {
 
         // Empty State when no pending notifications
         GlassSurface {
-            visible: ShellState.notificationHistory.length === 0
+            visible: root.displayedModel.length === 0
             Layout.fillWidth: true
             Layout.preferredHeight: 84
             variant: "clear"
             cornerRadius: 22
             shadowPreset: "pill"
             backdropItem: root.backdropItem
-            compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible && visible
+            compositorGlass: ShellState.layerShellMode && root.backdropItem === null
             compositorWindowTag: "overlay"
             compositorRegionId: "nc-empty"
             RowLayout {
@@ -204,7 +215,7 @@ Item {
                 anchors.rightMargin: 16
                 spacing: 8
                 Icon { name: ShellState.doNotDisturb ? "bell-off" : "bell"; size: 18; color: Theme.secondaryLabelColor }
-                Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: ShellState.doNotDisturb ? "Focus On — Notifications Paused" : "No New Notifications"; color: Theme.secondaryLabelColor; font: Typography.callout; elide: Text.ElideRight }
+                Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: ShellState.doNotDisturb ? "Focus On, Notifications Paused" : "No New Notifications"; color: Theme.secondaryLabelColor; font: Typography.callout; elide: Text.ElideRight }
             }
         }
 

@@ -676,17 +676,14 @@ impl AppRegistry {
         new_bundles: &HashMap<String, (Bundle, InstalledApp)>,
         new_conflicts: &HashMap<String, AppConflict>,
     ) {
-        let active_flatpak_ids: HashSet<&str> = new_bundles
-            .values()
-            .filter(|(_, app)| app.backend == AppBackend::Flatpak)
-            .filter_map(|(_, app)| app.flatpak_id.as_deref())
-            .collect();
-
+        // I02 safety invariant: watcher reconciliation MUST NEVER uninstall an external
+        // provider package (Flatpak/Homebrew/Android/Wine). Losing a wrapper file, renaming
+        // a bundle, unmounting a drive, or hitting inotify overflow only records leftovers;
+        // provider removal requires an explicit confirmed Uninstall action.
         for (old_id, snap) in prev_snapshots {
             if new_bundles.contains_key(old_id) || new_conflicts.contains_key(old_id) {
                 continue;
             }
-            // Bundle was removed from disk!
             let is_fp = snap.backend == AppBackend::Flatpak;
             let _ = record_leftovers(
                 &self.state_dir,
@@ -696,22 +693,6 @@ impl AppRegistry {
                 is_fp,
                 snap.flatpak_id.as_deref(),
             );
-
-            if is_fp {
-                if let Some(ref fp_id) = snap.flatpak_id {
-                    if !active_flatpak_ids.contains(fp_id.as_str())
-                        && crate::desktop_entry::is_executable_available("flatpak")
-                    {
-                        let scope_arg = match snap.flatpak_scope.as_deref() {
-                            Some("system") => "--system",
-                            _ => "--user",
-                        };
-                        let _ = Command::new("flatpak")
-                            .args(["uninstall", scope_arg, "-y", fp_id])
-                            .output();
-                    }
-                }
-            }
         }
     }
 

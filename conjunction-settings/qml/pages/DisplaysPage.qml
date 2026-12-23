@@ -27,7 +27,7 @@ ScrollView {
 
         Text {
             Layout.fillWidth: true
-            text: "Resolution, UI scaling, and multi-monitor output configuration."
+            text: "Screen size, text & icon zoom, and extra monitors."
             font: Typography.body
             color: Theme.textSecondary
             Layout.leftMargin: 4
@@ -124,7 +124,7 @@ ScrollView {
                             Text {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                text: "Scale text and controls for high-density monitors"
+                                text: "Make text and buttons bigger or smaller"
                                 font: Typography.caption
                                 color: Theme.textSecondary
                                 elide: Text.ElideRight

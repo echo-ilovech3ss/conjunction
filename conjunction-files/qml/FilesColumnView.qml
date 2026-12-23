@@ -32,14 +32,14 @@ Item {
                     id: colRect
                     width: 220
                     height: columnsRow.height
-                    color: isDarkTheme ? "#1C1C1E" : "#FFFFFF"
+                    color: "transparent"
 
                     Rectangle {
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
                         width: 1
-                        color: isDarkTheme ? "#2C2C2E" : "#E5E5EA"
+                        color: Theme.separatorColor
                     }
 
                     FilesModel {
@@ -50,22 +50,23 @@ Item {
                     ListView {
                         id: colListView
                         anchors.fill: parent
-                        anchors.margins: 4
+                        anchors.margins: 6
                         model: colModel
+                        currentIndex: -1
                         clip: true
 
                         delegate: Rectangle {
                             id: colItemDelegate
                             width: colListView.width
-                            height: 26
-                            radius: 4
+                            height: 30
+                            radius: 7
 
                             property bool isSelected: (colListView.currentIndex === index)
                             property bool isHovered: mouseArea.containsMouse
 
                             color: isSelected
-                                   ? (isDarkTheme ? "#0058D0" : "#007AFF")
-                                   : (isHovered ? (isDarkTheme ? "#2C2C2E" : "#EFEFEF") : "transparent")
+                                   ? Theme.accent
+                                   : (isHovered ? Theme.controlFill : "transparent")
 
                             RowLayout {
                                 anchors.fill: parent
@@ -74,11 +75,9 @@ Item {
                                 spacing: 6
 
                                 Image {
-                                    Layout.preferredWidth: 16
-                                    Layout.preferredHeight: 16
-                                    width: 16
-                                    height: 16
-                                    sourceSize: Qt.size(32, 32)
+                                    Layout.preferredWidth: 20
+                                    Layout.preferredHeight: 20
+                                    sourceSize: Qt.size(40, 40)
                                     clip: true
                                     fillMode: Image.PreserveAspectFit
                                     source: (model.bundleIcon && model.bundleIcon !== "")
@@ -89,10 +88,10 @@ Item {
                                 Text {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
-                                    text: model.name
-                                    font.pixelSize: 12
+                                    text: model.isAppBundle ? model.name.replace(/\.app$/i, "") : model.name
+                                    font: Typography.body
                                     elide: Text.ElideRight
-                                    color: colItemDelegate.isSelected ? "#FFFFFF" : (isDarkTheme ? "#E5E5EA" : "#1D1D1F")
+                                    color: colItemDelegate.isSelected ? "#FFFFFF" : Theme.labelColor
                                 }
 
                                 Text {
@@ -165,7 +164,7 @@ Item {
                 visible: ColumnModel.hasPreview
                 width: 260
                 height: columnsRow.height
-                color: isDarkTheme ? "#161618" : "#F7F7F8"
+                color: "transparent"
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -178,7 +177,7 @@ Item {
                         Layout.preferredWidth: 128
                         Layout.preferredHeight: 128
                         radius: 8
-                        color: isDarkTheme ? "#222225" : "#EBEBF0"
+                        color: "transparent"
 
                         Image {
                             anchors.fill: parent
@@ -196,7 +195,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
-                        text: ColumnModel.previewData.name || ""
+                        text: (ColumnModel.previewData.name || "").replace(/\.app$/i, "")
                         font.pixelSize: 14
                         font.weight: Font.DemiBold
                         elide: Text.ElideMiddle
@@ -207,7 +206,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         horizontalAlignment: Text.AlignHCenter
-                        text: ColumnModel.previewData.sizeFormatted ? (ColumnModel.previewData.sizeFormatted + " — " + (ColumnModel.previewData.mimeType || "")) : ""
+                        text: ColumnModel.previewData.sizeFormatted ? (ColumnModel.previewData.sizeFormatted + " · " + (ColumnModel.previewData.kind || "")) : ""
                         font.pixelSize: 11
                         elide: Text.ElideRight
                         color: isDarkTheme ? "#8E8E93" : "#86868B"
@@ -216,7 +215,7 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 1
-                        color: isDarkTheme ? "#2C2C2E" : "#E5E5EA"
+                        color: Theme.separatorColor
                     }
 
                     // Metadata details
@@ -226,14 +225,8 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: "Modified:"; font.pixelSize: 11; color: isDarkTheme ? "#8E8E93" : "#86868B"; Layout.preferredWidth: 60 }
+                            Text { text: "Changed"; font.pixelSize: 11; color: isDarkTheme ? "#8E8E93" : "#86868B"; Layout.preferredWidth: 60 }
                             Text { Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight; text: ColumnModel.previewData.modifiedFormatted || "--"; font.pixelSize: 11; color: isDarkTheme ? "#DDD" : "#333" }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: ColumnModel.previewData.bundleId !== undefined && ColumnModel.previewData.bundleId !== ""
-                            Text { text: "Bundle ID:"; font.pixelSize: 11; color: isDarkTheme ? "#8E8E93" : "#86868B"; Layout.preferredWidth: 60 }
-                            Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: ColumnModel.previewData.bundleId || ""; font.pixelSize: 11; color: isDarkTheme ? "#DDD" : "#333"; elide: Text.ElideRight }
                         }
                     }
 

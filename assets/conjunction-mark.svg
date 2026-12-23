@@ -1,5 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <path d="M 164 46 A 84 84 0 1 0 164 210" fill="none" stroke="currentColor" stroke-width="24" stroke-linecap="round"/>
-  <path d="M 134 74 A 54 54 0 1 1 134 182" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" opacity="0.82"/>
-  <circle cx="128" cy="128" r="18" fill="currentColor"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Conjunction is the word "and": three strokes, one from each world, woven into one ampersand. -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#1F1D1B"/>
+  <g transform="translate(256 256) scale(.86) translate(-262 -256)">
+    <g fill="none" stroke-width="54" stroke-linejoin="round" stroke-linecap="round">
+      <path stroke="#D9795A" d="M 219 230 L 170 266 C 98 320 132 416 220 416 C 310 416 376 348 384 262"/>
+      <path stroke="#1F1D1B" stroke-width="82" stroke-linecap="butt" d="M 372 385.3 L 262 272.2"/>
+      <path stroke="#A9BFA6" d="M 398 412 L 203 211.5"/>
+      <path stroke="#1F1D1B" stroke-width="82" stroke-linecap="butt" d="M 254 204.3 L 188 252.8"/>
+      <path stroke="#E3B778" d="M 203 211.5 L 184 192 C 150 152 172 96 228 96 C 288 96 308 156 268 194 L 170 266"/>
+    </g>
+  </g>
 </svg>

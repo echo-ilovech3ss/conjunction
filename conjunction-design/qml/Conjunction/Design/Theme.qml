@@ -52,6 +52,10 @@ QtObject {
     readonly property color controlFillHover: isDark ? Qt.rgba(1, 1, 1, 0.11) : Qt.rgba(0, 0, 0, 0.08)
     readonly property color controlFillPressed: isDark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12)
 
+    // Window furniture. Solid on purpose: nothing sits behind it to show through.
+    readonly property color sidebarColor: isDark ? "#28282B" : "#EFEFF1"
+    readonly property color toolbarColor: isDark ? "#232325" : "#F7F7F8"
+
     // Label hierarchy (SPEC §2.8 + §1.5 AX contrast)
     readonly property color labelColor: highContrast
         ? (isDark ? "#FFFFFF" : "#000000")

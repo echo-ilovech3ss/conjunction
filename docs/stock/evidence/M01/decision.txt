@@ -1,0 +1,5 @@
+M01 macOS guest feasibility review completed on 2026-12-21.
+Decision: NO-GO for shipping local Apple Silicon emulation in stock images.
+Supported stock path: Paired eligible Mac (direct or Virtualization.framework VM).
+Primary sources cited in docs/stock/mac-feasibility.md (QEMU VMApple, merckhung/macos_gg_qemu, Apple Virtualization docs, Apple macOS 27 SLA).
+Safety gates verified via conjunction-core macos unit tests in cargo test --workspace --locked.

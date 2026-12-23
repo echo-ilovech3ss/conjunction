@@ -77,6 +77,19 @@ T.TextField {
         }
     }
 
+    // The bare template draws no hint of its own.
+    Text {
+        anchors.fill: parent
+        anchors.leftMargin: control.leftPadding
+        anchors.rightMargin: control.rightPadding
+        visible: control.text === "" && control.preeditText === ""
+        text: control.placeholderText
+        font: control.font
+        color: control.placeholderTextColor
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+    }
+
     Keys.onEscapePressed: function(event) {
         if (control.text !== "") {
             control.clear();

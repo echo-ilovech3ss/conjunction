@@ -14,10 +14,93 @@ pub enum WatchBackend {
     PollFallback,
 }
 
+#[derive(Debug, Clone)]
+pub struct WatchStopHandle {
+    flag: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
+    wake_fd: Arc<OwnedFd>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct OwnedFd(i32);
+
+#[cfg(target_os = "linux")]
+impl Drop for OwnedFd {
+    fn drop(&mut self) {
+        if self.0 >= 0 {
+            unsafe { libc::close(self.0) };
+        }
+    }
+}
+
+impl WatchStopHandle {
+    pub fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let efd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+            return Self {
+                flag: Arc::new(AtomicBool::new(false)),
+                wake_fd: Arc::new(OwnedFd(efd)),
+            };
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self {
+                flag: Arc::new(AtomicBool::new(false)),
+            }
+        }
+    }
+
+    pub fn from_flag(flag: Arc<AtomicBool>) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let efd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+            return Self {
+                flag,
+                wake_fd: Arc::new(OwnedFd(efd)),
+            };
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self { flag }
+        }
+    }
+
+    pub fn stop(&self) {
+        self.flag.store(true, Ordering::Release);
+        #[cfg(target_os = "linux")]
+        {
+            if self.wake_fd.0 >= 0 {
+                let val: u64 = 1;
+                unsafe {
+                    libc::write(
+                        self.wake_fd.0,
+                        &val as *const u64 as *const libc::c_void,
+                        std::mem::size_of::<u64>(),
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+}
+
+impl Default for WatchStopHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Debug)]
 pub struct AppWatchConfig {
     pub dirs: Vec<PathBuf>,
     pub debounce: Duration,
+    /// Optional fallback resync interval. `Duration::ZERO` disables idle periodic wakeups
+    /// on Linux inotify (overflow events still trigger an immediate full rescan).
     pub resync_interval: Duration,
 }
 
@@ -26,7 +109,7 @@ impl Default for AppWatchConfig {
         Self {
             dirs: Vec::new(),
             debounce: Duration::from_millis(150),
-            resync_interval: Duration::from_secs(30),
+            resync_interval: Duration::ZERO,
         }
     }
 }
@@ -35,6 +118,24 @@ impl Default for AppWatchConfig {
 pub fn run_watch_loop<F>(
     config: AppWatchConfig,
     stop_flag: Arc<AtomicBool>,
+    on_change: F,
+) -> std::io::Result<WatchBackend>
+where
+    F: FnMut(),
+{
+    let handle = WatchStopHandle {
+        flag: stop_flag,
+        // Legacy callers mutate Arc<AtomicBool> directly without signaling eventfd,
+        // so use the bounded fallback poll unless they opt into WatchStopHandle.
+        wake_fd: Arc::new(OwnedFd(-1)),
+    };
+    run_watch_loop_interruptible(config, handle, on_change)
+}
+
+#[cfg(target_os = "linux")]
+pub fn run_watch_loop_interruptible<F>(
+    config: AppWatchConfig,
+    stop_handle: WatchStopHandle,
     mut on_change: F,
 ) -> std::io::Result<WatchBackend>
 where
@@ -146,21 +247,63 @@ where
     let mut pending_since: Option<Instant> = None;
     let mut last_resync = Instant::now();
     let mut incomplete_retry_at: Option<Instant> = None;
+    let mut overflow_seen = false;
     let mut buf = [0u8; 8192];
+    let has_periodic_resync = !config.resync_interval.is_zero();
 
-    while !stop_flag.load(Ordering::Relaxed) {
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
+    while !stop_handle.is_stopped() {
+        let now = Instant::now();
+        let mut next_deadline: Option<Instant> = None;
+        if let Some(p) = pending_since {
+            let d = p + config.debounce;
+            next_deadline = Some(next_deadline.map_or(d, |cur| cur.min(d)));
+        }
+        if let Some(r) = incomplete_retry_at {
+            next_deadline = Some(next_deadline.map_or(r, |cur| cur.min(r)));
+        }
+        if has_periodic_resync {
+            let d = last_resync + config.resync_interval;
+            next_deadline = Some(next_deadline.map_or(d, |cur| cur.min(d)));
+        }
+
+        let timeout_ms: i32 = match next_deadline {
+            Some(deadline) => {
+                if deadline <= now {
+                    0
+                } else {
+                    deadline
+                        .duration_since(now)
+                        .as_millis()
+                        .min(i32::MAX as u128) as i32
+                }
+            }
+            None => {
+                if stop_handle.wake_fd.0 >= 0 {
+                    -1
+                } else {
+                    250
+                }
+            }
         };
-        let timeout_ms = if pending_since.is_some() || incomplete_retry_at.is_some() {
-            50
-        } else {
-            250
-        };
-        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-        if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
+
+        let mut pfds = [
+            libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stop_handle.wake_fd.0,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let nfds = if stop_handle.wake_fd.0 >= 0 { 2 } else { 1 };
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, timeout_ms) };
+        if stop_handle.is_stopped() {
+            break;
+        }
+        if rc > 0 && (pfds[0].revents & libc::POLLIN) != 0 {
             let mut saw_event = false;
             loop {
                 let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
@@ -168,6 +311,19 @@ where
                     break;
                 }
                 saw_event = true;
+                // Detect IN_Q_OVERFLOW so kernel queue drops always force an immediate full rescan.
+                let mut offset = 0usize;
+                let n_usize = n as usize;
+                let ev_size = std::mem::size_of::<libc::inotify_event>();
+                while offset + ev_size <= n_usize {
+                    let ev = unsafe {
+                        std::ptr::read_unaligned(buf.as_ptr().add(offset) as *const libc::inotify_event)
+                    };
+                    if (ev.mask & libc::IN_Q_OVERFLOW) != 0 {
+                        overflow_seen = true;
+                    }
+                    offset += ev_size + ev.len as usize;
+                }
             }
             if saw_event {
                 pending_since = Some(Instant::now());
@@ -175,11 +331,14 @@ where
         }
 
         let now = Instant::now();
-        let debounce_elapsed = pending_since.is_some_and(|t| now.duration_since(t) >= config.debounce);
+        let debounce_elapsed =
+            pending_since.is_some_and(|t| now.duration_since(t) >= config.debounce);
         let retry_elapsed = incomplete_retry_at.is_some_and(|t| now >= t);
-        let periodic_elapsed = now.duration_since(last_resync) >= config.resync_interval;
+        let periodic_elapsed =
+            has_periodic_resync && now.duration_since(last_resync) >= config.resync_interval;
 
-        if debounce_elapsed || retry_elapsed || periodic_elapsed {
+        if overflow_seen || debounce_elapsed || retry_elapsed || periodic_elapsed {
+            overflow_seen = false;
             pending_since = None;
             incomplete_retry_at = None;
             last_resync = now;
@@ -196,6 +355,18 @@ where
     }
 
     Ok(WatchBackend::Inotify)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn run_watch_loop_interruptible<F>(
+    config: AppWatchConfig,
+    stop_handle: WatchStopHandle,
+    on_change: F,
+) -> std::io::Result<WatchBackend>
+where
+    F: FnMut(),
+{
+    run_watch_loop(config, stop_handle.flag, on_change)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -279,17 +450,17 @@ mod tests {
 
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_cb = Arc::clone(&hits);
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_thread = Arc::clone(&stop);
+        let stop = WatchStopHandle::new();
+        let stop_thread = stop.clone();
 
         let cfg = AppWatchConfig {
             dirs: vec![apps_dir.clone()],
             debounce: Duration::from_millis(50),
-            resync_interval: Duration::from_secs(60),
+            resync_interval: Duration::ZERO,
         };
 
         let handle = std::thread::spawn(move || {
-            run_watch_loop(cfg, stop_thread, move || {
+            run_watch_loop_interruptible(cfg, stop_thread, move || {
                 hits_cb.fetch_add(1, Ordering::SeqCst);
             })
             .expect("watch loop")
@@ -323,8 +494,13 @@ mod tests {
             after_delete
         );
 
-        stop.store(true, Ordering::Relaxed);
+        let stop_started = std::time::Instant::now();
+        stop.stop();
         let backend = handle.join().expect("watch thread join");
+        assert!(
+            stop_started.elapsed() < Duration::from_secs(1),
+            "interruptible watch loop must stop within 1s"
+        );
         #[cfg(target_os = "linux")]
         assert_eq!(backend, WatchBackend::Inotify);
         #[cfg(not(target_os = "linux"))]

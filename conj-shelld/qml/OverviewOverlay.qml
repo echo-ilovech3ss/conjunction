@@ -2,18 +2,16 @@ import QtQuick
 import QtQuick.Layouts
 import Conjunction.Design
 
-// SPEC §4.4 Mission Control: 525 ms enter transition, 135 pt Spaces bar, decluttered 16 pt window cards
-Item {
+// Composite preview only. The Wayland session uses KWin's Overview effect.
+OverlayPanel {
     id: root
-    property Item backdropItem: null
-
-    opacity: ShellState.overviewActive ? 1.0 : 0.0
-    Behavior on opacity {
-        NumberAnimation {
-            duration: Motion.duration(ShellState.overviewActive ? Motion.missionControlEnter : Motion.missionControlExit)
-            easing.type: Easing.OutCubic
-        }
-    }
+    sourceModel: ShellState.dockItems
+    openDuration: Motion.missionControlEnter
+    closeDuration: Motion.missionControlExit
+    travelIn: Motion.curveOverview
+    travelOut: Motion.curveOverview
+    closedScale: 1
+    Keys.onEscapePressed: ShellState.overviewActive = false
 
     // Subtle dark scrim behind overview
     Rectangle {
@@ -29,6 +27,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         height: 135
+        transform: Translate { y: -spacesStrip.height * (1 - root.spatialProgress) }
         variant: "regular"
         cornerRadius: 0
         shadowPreset: "pill"
@@ -83,12 +82,13 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: 48
+        scale: 1 + 0.06 * (1 - root.spatialProgress)
         columns: 2
         rowSpacing: 32
         columnSpacing: 32
 
         Repeater {
-            model: ShellState.dockItems
+            model: root.displayedModel
             delegate: Item {
                 visible: !!modelData.running
                 Layout.fillWidth: true

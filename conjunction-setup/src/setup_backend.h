@@ -2,6 +2,8 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
+#include <QVariantList>
 
 class SetupBackend : public QObject {
     Q_OBJECT
@@ -28,7 +30,12 @@ class SetupBackend : public QObject {
     Q_PROPERTY(bool dualBootWindowsHelper READ dualBootWindowsHelper WRITE setDualBootWindowsHelper NOTIFY preferencesChanged)
 
     Q_PROPERTY(bool isFirstRun READ isFirstRun CONSTANT)
-    Q_PROPERTY(bool windowsDualBootDetected READ windowsDualBootDetected CONSTANT)
+    Q_PROPERTY(QString otherSystems READ otherSystems CONSTANT)
+    Q_PROPERTY(QStringList steps READ steps NOTIFY stepsChanged)
+    Q_PROPERTY(QString currentStep READ currentStep NOTIFY stepIndexChanged)
+    Q_PROPERTY(bool textSizeAvailable READ textSizeAvailable NOTIFY textSizeChanged)
+    Q_PROPERTY(QString textSize READ textSize NOTIFY textSizeChanged)
+    Q_PROPERTY(QStringList textSizes READ textSizes NOTIFY textSizeChanged)
     Q_PROPERTY(int stepIndex READ stepIndex WRITE setStepIndex NOTIFY stepIndexChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
     Q_PROPERTY(bool applying READ applying NOTIFY applyingChanged)
@@ -82,10 +89,24 @@ public:
     void setDualBootWindowsHelper(bool enabled);
 
     bool isFirstRun() const { return m_isFirstRun; }
-    bool windowsDualBootDetected() const { return m_windowsDualBootDetected; }
+    QString otherSystems() const { return m_otherSystems; }
 
     int stepIndex() const { return m_stepIndex; }
     void setStepIndex(int idx);
+
+    QStringList steps() const { return m_steps; }
+    QString currentStep() const { return m_steps.value(m_stepIndex); }
+    void goToStep(const QString &idOrIndex);
+    void resumeStep();
+    // The graphics step only exists on computers that need it.
+    void setGraphicsStepVisible(bool visible);
+
+    // Size of everything on screen: "normal", "larger" or "largest".
+    void probeScreens();
+    bool textSizeAvailable() const { return m_textSizes.size() > 1; }
+    QString textSize() const { return m_textSize; }
+    QStringList textSizes() const { return m_textSizes; }
+    Q_INVOKABLE void setTextSize(const QString &size);
 
     QString statusMessage() const { return m_statusMessage; }
     bool applying() const { return m_applying; }
@@ -95,13 +116,17 @@ public:
     Q_INVOKABLE void clearAvatar();
     Q_INVOKABLE bool pickCustomWallpaper();
     Q_INVOKABLE void applyAndFinish();
-    Q_INVOKABLE void skipSetup();
+    // "Set up later" or a closed window: keep what was chosen and offer setup again next time.
+    Q_INVOKABLE void finishLater();
+    Q_INVOKABLE void restartComputer();
 
 Q_SIGNALS:
     void profileChanged();
     void avatarChanged();
     void preferencesChanged();
     void stepIndexChanged();
+    void stepsChanged();
+    void textSizeChanged();
     void statusMessageChanged();
     void applyingChanged();
     void setupFinished();
@@ -112,7 +137,11 @@ private:
     void syncDBusSetting(const QString &key, const QVariant &value);
     bool saveAvatarImage(const class QImage &img);
     void notifyAccountsServiceAvatar(const QString &filePath);
-    void persistAllSettings();
+    bool renderPresetAvatar(int presetIndex);
+    void applyRealName();
+    void saveProfile(bool completed);
+    void saveDraft();
+    bool persistAllSettings();
     void setStatus(const QString &msg);
 
     QString m_userName;
@@ -125,9 +154,9 @@ private:
     QString m_experienceLevel = QStringLiteral("simple");
     QString m_windowsCompatDepth = QStringLiteral("gaming");
     QString m_appearanceMode = QStringLiteral("dark");
-    QString m_wallpaperPreset = QStringLiteral("obsidian-dunes");
+    QString m_wallpaperPreset = QStringLiteral("cosmic-dark");
     QString m_customWallpaperPath;
-    QString m_accentColor = QStringLiteral("amber");
+    QString m_accentColor = QStringLiteral("blue");
 
     int m_dockSize = 54;
     bool m_dockMagnification = true;
@@ -137,8 +166,20 @@ private:
     bool m_dualBootWindowsHelper = true;
 
     bool m_isFirstRun = true;
-    bool m_windowsDualBootDetected = false;
+    QString m_otherSystems;
     int m_stepIndex = 0;
+    QStringList m_steps{QStringLiteral("welcome"), QStringLiteral("wifi"), QStringLiteral("you"),
+                        QStringLiteral("look"), QStringLiteral("apps"), QStringLiteral("done")};
+    struct Screen {
+        QString name;
+        qreal baseScale = 1.0;
+        int width = 0;
+        int height = 0;
+    };
+    QList<Screen> m_screens;
+    QStringList m_textSizes;
+    QString m_textSize = QStringLiteral("normal");
+    QString m_originalName;
     QString m_statusMessage;
     bool m_applying = false;
 };

@@ -9,6 +9,8 @@ ScrollView {
     clip: true
     contentWidth: availableWidth
 
+    property bool showAdvanced: false
+
     ColumnLayout {
         width: Math.min(root.availableWidth - 36, 480)
         anchors.horizontalCenter: parent.horizontalCenter
@@ -19,7 +21,7 @@ ScrollView {
         // Hero Banner
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.max(96, heroRow.implicitHeight + 28)
+            Layout.preferredHeight: Math.max(92, heroRow.implicitHeight + 28)
             radius: 14
             color: Theme.isDark ? "#18FFFFFF" : "#0B000000"
             border.color: Theme.separator
@@ -46,7 +48,7 @@ ScrollView {
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: "Windows Compatibility Layer"
+                        text: "Windows Apps"
                         font: Typography.headlineBold
                         color: Theme.textPrimary
                         elide: Text.ElideRight
@@ -54,81 +56,22 @@ ScrollView {
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: WindowsBackend.wineVersion + (WindowsBackend.ntsyncAvailable ? " • NTSYNC Active" : " • Esync/Fsync")
+                        text: "Double-click a Windows installer (.exe or .msi) to run it here."
                         font: Typography.callout
                         color: Theme.textSecondary
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                     }
                 }
             }
         }
 
-        // Runtime Stack Capabilities
+        // Simple Settings Card
         Text {
             Layout.fillWidth: true
-            text: "Engine Capabilities"
+            text: "Everyday Options"
             font: Typography.headline
             color: Theme.textPrimary
             Layout.leftMargin: 4
-            elide: Text.ElideRight
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            radius: 12
-            color: Theme.isDark ? "#14FFFFFF" : "#08000000"
-            border.color: Theme.separator
-            border.width: 1
-            implicitHeight: capCol.implicitHeight + 24
-
-            ColumnLayout {
-                id: capCol
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 10
-
-                Repeater {
-                    model: [
-                        { "label": "Kernel NTSYNC (/dev/ntsync)", "ok": WindowsBackend.ntsyncAvailable, "detail": WindowsBackend.ntsyncAvailable ? "Active" : "Fallback" },
-                        { "label": "DXVK (Direct3D 8/9/10/11)", "ok": WindowsBackend.dxvkAvailable, "detail": WindowsBackend.dxvkAvailable ? (WindowsBackend.vulkanHardware ? "Vulkan Ready" : "Installed (GL Fallback)") : "Unavailable" },
-                        { "label": "VKD3D-Proton (Direct3D 12)", "ok": WindowsBackend.vkd3dAvailable, "detail": WindowsBackend.vkd3dAvailable ? "Installed" : "Not Installed" },
-                        { "label": "GameMode / MangoHud / Gamescope", "ok": WindowsBackend.gamemodeAvailable, "detail": (WindowsBackend.gamemodeAvailable ? "GameMode" : "") + (WindowsBackend.mangohudAvailable ? " • MangoHud" : "") + (WindowsBackend.gamescopeAvailable ? " • Gamescope" : "") }
-                    ]
-                    delegate: RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Text {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: modelData.label
-                            font: Typography.body
-                            color: Theme.textPrimary
-                            elide: Text.ElideRight
-                        }
-                        Rectangle {
-                            width: 8; height: 8; radius: 4
-                            color: modelData.ok ? Theme.systemGreen : Theme.systemOrange
-                        }
-                        Text {
-                            Layout.maximumWidth: 180
-                            text: modelData.detail !== "" ? modelData.detail : "Optional"
-                            font: Typography.caption1
-                            color: Theme.textSecondary
-                            elide: Text.ElideRight
-                        }
-                    }
-                }
-            }
-        }
-
-        // Prefix & Compatibility Controls
-        Text {
-            Layout.fillWidth: true
-            text: "Default Prefix & Runtime"
-            font: Typography.headline
-            color: Theme.textPrimary
-            Layout.leftMargin: 4
-            elide: Text.ElideRight
         }
 
         Rectangle {
@@ -148,13 +91,24 @@ ScrollView {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
-                    Text {
+                    ColumnLayout {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: "Windows Version"
-                        font: Typography.body
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
+                        spacing: 1
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Pretend to be"
+                            font: Typography.body
+                            color: Theme.textPrimary
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Choose what Windows version apps see."
+                            font: Typography.caption1
+                            color: Theme.textSecondary
+                            elide: Text.ElideRight
+                        }
                     }
                     Row {
                         spacing: 6
@@ -179,37 +133,14 @@ ScrollView {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        spacing: 1
-                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Experimental Wine Wayland Driver"; font: Typography.body; color: Theme.textPrimary; elide: Text.ElideRight }
-                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Default XWayland mode uses KWin macOS traffic lights"; font: Typography.caption1; color: Theme.textSecondary; elide: Text.ElideRight }
-                    }
-                    Controls.Switch {
-                        checked: WindowsBackend.waylandDriver
-                        onToggled: WindowsBackend.waylandDriver = checked
-                    }
-                }
-
-                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.separator }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
                     Controls.Button {
-                        text: "Open C: Drive"
+                        text: "Open Windows Folder"
                         sizeClass: "regular"
                         onClicked: WindowsBackend.openDriveC()
                     }
-                    Controls.Button {
-                        text: "Wine Config"
-                        sizeClass: "regular"
-                        onClicked: WindowsBackend.openWineCfg()
-                    }
                     Item { Layout.fillWidth: true }
                     Controls.Button {
-                        text: "Provision"
+                        text: "Refresh Setup"
                         isDefault: true
                         sizeClass: "regular"
                         onClicked: WindowsBackend.provisionDefaultPrefix()
@@ -218,14 +149,13 @@ ScrollView {
             }
         }
 
-        // One-Click Common Windows Runtimes
+        // One-Click Add-ons for stubborn Windows apps
         Text {
             Layout.fillWidth: true
-            text: "Install Common Runtimes"
+            text: "Extra Support for Older Apps"
             font: Typography.headline
             color: Theme.textPrimary
             Layout.leftMargin: 4
-            elide: Text.ElideRight
         }
 
         Rectangle {
@@ -234,29 +164,142 @@ ScrollView {
             color: Theme.isDark ? "#14FFFFFF" : "#08000000"
             border.color: Theme.separator
             border.width: 1
-            implicitHeight: rtRow.implicitHeight + 24
+            implicitHeight: rtCol.implicitHeight + 24
 
-            RowLayout {
-                id: rtRow
+            ColumnLayout {
+                id: rtCol
                 anchors.fill: parent
                 anchors.margins: 12
-                spacing: 8
-                Controls.Button {
-                    text: "VC++ 2022"
-                    sizeClass: "regular"
-                    onClicked: WindowsBackend.installRuntime("vcrun2022")
+                spacing: 10
+                Text {
+                    Layout.fillWidth: true
+                    text: "Only install these if a Windows app asks for them."
+                    font: Typography.caption1
+                    color: Theme.textSecondary
+                    wrapMode: Text.Wrap
                 }
-                Controls.Button {
-                    text: ".NET Desktop 8"
-                    sizeClass: "regular"
-                    onClicked: WindowsBackend.installRuntime("dotnetdesktop8")
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Controls.Button {
+                        text: "Visual C++ Support"
+                        sizeClass: "regular"
+                        onClicked: WindowsBackend.installRuntime("vcrun2022")
+                    }
+                    Controls.Button {
+                        text: ".NET Desktop 8"
+                        sizeClass: "regular"
+                        onClicked: WindowsBackend.installRuntime("dotnetdesktop8")
+                    }
+                    Controls.Button {
+                        text: "Windows Fonts"
+                        sizeClass: "regular"
+                        onClicked: WindowsBackend.installRuntime("corefonts")
+                    }
                 }
-                Controls.Button {
-                    text: "Core Fonts"
-                    sizeClass: "regular"
-                    onClicked: WindowsBackend.installRuntime("corefonts")
+            }
+        }
+
+        // Advanced Disclosure Toggle (keeps DXVK / NTSYNC / Wine internals out of sight)
+        Rectangle {
+            Layout.fillWidth: true
+            radius: 12
+            color: Theme.isDark ? "#10FFFFFF" : "#06000000"
+            border.color: Theme.separator
+            border.width: 1
+            implicitHeight: advCol.implicitHeight + 20
+
+            ColumnLayout {
+                id: advCol
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 10
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Advanced Details (Wine / DXVK / NTSYNC)"
+                        font: Typography.headline
+                        color: Theme.textPrimary
+                        elide: Text.ElideRight
+                    }
+                    Controls.Button {
+                        text: root.showAdvanced ? "Hide" : "Show"
+                        sizeClass: "small"
+                        onClicked: root.showAdvanced = !root.showAdvanced
+                    }
                 }
-                Item { Layout.fillWidth: true }
+
+                ColumnLayout {
+                    visible: root.showAdvanced
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: WindowsBackend.wineVersion + (WindowsBackend.ntsyncAvailable ? " • NTSYNC Active" : " • Esync/Fsync")
+                        font: Typography.caption1
+                        color: Theme.textSecondary
+                        elide: Text.ElideRight
+                    }
+
+                    Repeater {
+                        model: [
+                            { "label": "Kernel NTSYNC (/dev/ntsync)", "ok": WindowsBackend.ntsyncAvailable, "detail": WindowsBackend.ntsyncAvailable ? "Active" : "Fallback" },
+                            { "label": "DXVK (Direct3D 8/9/10/11)", "ok": WindowsBackend.dxvkAvailable, "detail": WindowsBackend.dxvkAvailable ? (WindowsBackend.vulkanHardware ? "Vulkan Ready" : "Installed (GL Fallback)") : "Unavailable" },
+                            { "label": "VKD3D-Proton (Direct3D 12)", "ok": WindowsBackend.vkd3dAvailable, "detail": WindowsBackend.vkd3dAvailable ? "Installed" : "Not Installed" },
+                            { "label": "GameMode / MangoHud / Gamescope", "ok": WindowsBackend.gamemodeAvailable, "detail": (WindowsBackend.gamemodeAvailable ? "GameMode" : "") + (WindowsBackend.mangohudAvailable ? " • MangoHud" : "") + (WindowsBackend.gamescopeAvailable ? " • Gamescope" : "") }
+                        ]
+                        delegate: RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: modelData.label
+                                font: Typography.caption1
+                                color: Theme.textPrimary
+                                elide: Text.ElideRight
+                            }
+                            Rectangle {
+                                width: 8; height: 8; radius: 4
+                                color: modelData.ok ? Theme.systemGreen : Theme.systemOrange
+                            }
+                            Text {
+                                Layout.maximumWidth: 160
+                                text: modelData.detail !== "" ? modelData.detail : "Optional"
+                                font: Typography.caption2
+                                color: Theme.textSecondary
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+
+                    Rectangle { Layout.fillWidth: true; height: 1; color: Theme.separator }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 1
+                            Text { Layout.fillWidth: true; text: "Experimental Wine Wayland Driver"; font: Typography.caption1; color: Theme.textPrimary; elide: Text.ElideRight }
+                            Text { Layout.fillWidth: true; text: "Default XWayland mode keeps standard window buttons."; font: Typography.caption2; color: Theme.textSecondary; elide: Text.ElideRight }
+                        }
+                        Controls.Switch {
+                            checked: WindowsBackend.waylandDriver
+                            onToggled: WindowsBackend.waylandDriver = checked
+                        }
+                    }
+
+                    Controls.Button {
+                        text: "Open Wine Config"
+                        sizeClass: "small"
+                        onClicked: WindowsBackend.openWineCfg()
+                    }
+                }
             }
         }
 

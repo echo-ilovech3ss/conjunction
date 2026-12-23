@@ -1,0 +1,12 @@
+#!/usr/bin/bash
+# Runs from /etc/pam.d/sddm just before the desktop starts.
+# SDDM closes the login screen and switches to the desktop's screen at the same time. When the desktop
+# wins, the switch hangs on a black screen until a 30 second timeout. So wait until the login screen is gone.
+[ "${PAM_TYPE:-open_session}" = open_session ] || exit 0
+[ "${PAM_USER:-}" = sddm ] && exit 0
+for ((i = 0; i < 100; i++)); do
+    grep -qs '^CLASS=greeter' /run/systemd/sessions/* || break
+    sleep 0.05
+done
+[ "$i" -gt 0 ] && logger -t conjunction-login "waited $((i * 50)) ms for the login screen to close"
+exit 0

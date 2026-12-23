@@ -1,0 +1,4 @@
+pytest tests/test_stock_bench.py -q and pytest tests -q both ran cleanly on 2026-12-21.
+Full suite result: 52 passed in 0.76s.
+Manual check: 1,000,000 uWh drop over 1,800 s = 1.0 Wh / 0.5 h = 2.0 W.
+Negative checks verified: charging/counter reset, missing sensor, incomplete run, switched device.

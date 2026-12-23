@@ -31,17 +31,41 @@ T.Dialog {
         color: Qt.rgba(0, 0, 0, 0.28)
     }
 
+    property real progress: 0
+    property bool closing: false
+    enabled: !closing
+    scale: visible ? Motion.alertScale(progress) : 1
+    onAboutToShow: {
+        if (!closing) {
+            progress = 0
+            opacity = 0
+        }
+        closing = false
+    }
+    onAboutToHide: closing = true
+
     enter: Transition {
-        ParallelAnimation {
-            NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Motion.duration(Motion.popoverOpen) }
-            NumberAnimation { property: "scale"; from: Appearance.reducedMotion ? 1.0 : 0.94; to: 1.0; duration: Motion.spatialDuration(Motion.popoverOpen); easing.type: Easing.OutCubic }
+        NumberAnimation {
+            property: "opacity"
+            to: 1
+            duration: Motion.duration(Motion.alertOpen)
+            // Approximate contrast at 150, 300 and 400 ms of the AppKit alert.
+            easing.type: Appearance.reducedMotion ? Motion.easingReduced : Easing.BezierSpline
+            easing.bezierCurve: [0.33, 0.14, 0.67, 0.60, 1, 1]
+        }
+        NumberAnimation {
+            target: control
+            property: "progress"
+            to: 1
+            duration: Motion.spatialDuration(Motion.alertOpen)
         }
     }
 
     exit: Transition {
-        ParallelAnimation {
-            NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Motion.duration(Motion.popoverClose) }
-            NumberAnimation { property: "scale"; from: 1.0; to: Appearance.reducedMotion ? 1.0 : 0.94; duration: Motion.spatialDuration(Motion.popoverClose); easing.type: Easing.OutCubic }
+        NumberAnimation {
+            property: "opacity"
+            to: 0
+            duration: Appearance.reducedMotion ? Motion.reducedMotionFade : Motion.alertClose
         }
     }
 
@@ -129,14 +153,10 @@ T.Dialog {
         }
     }
 
-    Keys.onEscapePressed: function(event) {
-        control.cancelTriggered();
-        control.close();
-        event.accepted = true;
-    }
-
+    onRejected: cancelTriggered()
     onOpened: defBtn.forceActiveFocus()
     onClosed: {
+        closing = false
         if (invokerItem) invokerItem.forceActiveFocus();
     }
 }

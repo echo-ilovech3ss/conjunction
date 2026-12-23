@@ -2,6 +2,15 @@
 inode/directory=conjunction-files.desktop
 application/x-conjunction-disk-image=conjunction-cdmg.desktop
 application/x-conjunction-app=conjunction-open.desktop
+application/vnd.appimage=conjunction-open.desktop
+application/x-iso9660-appimage=conjunction-open.desktop
+application/vnd.android.package-archive=conjunction-open.desktop
+application/vnd.debian.binary-package=conjunction-open.desktop
+application/x-deb=conjunction-open.desktop
+application/x-debian-package=conjunction-open.desktop
+application/x-rpm=conjunction-open.desktop
+application/x-redhat-package-manager=conjunction-open.desktop
+application/x-apple-diskimage=conjunction-open.desktop
 application/x-ms-dos-executable=conjunction-windows.desktop
 application/vnd.microsoft.portable-executable=conjunction-windows.desktop
 application/x-msdownload=conjunction-windows.desktop

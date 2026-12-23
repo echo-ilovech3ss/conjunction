@@ -4,9 +4,12 @@ import Conjunction.Design
 import Conjunction.Controls as C
 
 // SPEC §4.5 Quick Search: 680x54 capsule -> expands 680x430 (20 pt radius)
-Item {
+OverlayPanel {
     id: root
-    property Item backdropItem: null
+    sourceModel: ShellState.searchResults
+    openDuration: Motion.quickSearchOpen
+    closeDuration: Motion.quickSearchClose
+    Keys.onEscapePressed: ShellState.spotlightVisible = false
 
     readonly property bool hasResults: filteredResults.length > 0
     property string activeFilter: "All"
@@ -14,7 +17,7 @@ Item {
     property bool previewExpanded: ShellState.quickLookVisible
 
     readonly property var filteredResults: {
-        var all = ShellState.searchResults || [];
+        var all = root.displayedModel || [];
         if (activeFilter === "All") return all;
         var out = [];
         for (var i = 0; i < all.length; ++i) {
@@ -32,13 +35,11 @@ Item {
     }
 
     width: Math.min(680, parent ? parent.width - 32 : 680)
-    height: Math.min(hasResults || ShellState.searchQuery !== "" ? 430 : 54, parent ? parent.height - 148 : 430)
-    Behavior on height { NumberAnimation { duration: Motion.duration(Motion.quickSearchOpen); easing.type: Easing.OutCubic } }
-
-    opacity: visible ? 1.0 : 0.0
-    scale: visible ? 1.0 : 0.96
-    Behavior on opacity { NumberAnimation { duration: Motion.duration(150); easing.type: Easing.OutCubic } }
-    Behavior on scale { NumberAnimation { duration: Motion.duration(170); easing.type: Easing.OutCubic } }
+    height: Math.min(hasResults || queryInput.text !== "" ? 430 : 54, parent ? parent.height - 148 : 430)
+    Behavior on height {
+        enabled: root.open && !Appearance.reducedMotion
+        NumberAnimation { duration: Motion.quickSearchOpen; easing.type: Motion.easingStandard }
+    }
 
     GlassSurface {
         anchors.fill: parent
@@ -46,7 +47,7 @@ Item {
         cornerRadius: 20
         shadowPreset: "window"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
         compositorWindowTag: "overlay"
         compositorRegionId: "spotlight"
 
@@ -71,14 +72,20 @@ Item {
                         id: queryInput
                         Layout.fillWidth: true
                         Layout.minimumWidth: 80
-                        text: ShellState.searchQuery
+                        Binding on text {
+                            value: ShellState.searchQuery
+                            when: root.open || !root.presented
+                            restoreMode: Binding.RestoreNone
+                        }
                         color: Theme.labelColor
                         selectionColor: Theme.selectedContentBackgroundColor
                         font: Typography.makeSpecFont(20, Font.Normal, -0.002, false, false)
                         clip: true
-                        focus: root.visible
+                        focus: root.open
                         onTextChanged: {
                             if (!activeFocus) cursorPosition = 0;
+                        }
+                        onTextEdited: {
                             if (ShellState.searchQuery !== text) {
                                 ShellState.searchQuery = text;
                                 root.currentIndex = 0;
@@ -105,11 +112,10 @@ Item {
                         }
                         Keys.onReturnPressed: {
                             if (root.filteredResults.length > 0) {
-                                var origIdx = (ShellState.searchResults || []).indexOf(root.filteredResults[root.currentIndex]);
+                                var origIdx = root.displayedModel.indexOf(root.filteredResults[root.currentIndex]);
                                 ShellState.activateSearchResult(origIdx >= 0 ? origIdx : root.currentIndex);
                             }
                         }
-                        Keys.onEscapePressed: ShellState.spotlightVisible = false
                     }
 
                     // Quick category filter pills (64x30 condensed pills)
@@ -233,10 +239,16 @@ Item {
                             id: rowHover
                             anchors.fill: parent
                             hoverEnabled: true
-                            onEntered: root.currentIndex = index
+                            // Results appearing under a still pointer must not steal the selection.
+                            property point last: Qt.point(-1, -1)
+                            onPositionChanged: (mouse) => {
+                                const p = mapToGlobal(mouse.x, mouse.y);
+                                if (last.x >= 0 && (p.x !== last.x || p.y !== last.y)) root.currentIndex = index;
+                                last = p;
+                            }
                             onClicked: {
                                 root.currentIndex = index;
-                                var origIdx = (ShellState.searchResults || []).indexOf(modelData);
+                                var origIdx = root.displayedModel.indexOf(modelData);
                                 ShellState.activateSearchResult(origIdx >= 0 ? origIdx : index);
                             }
                         }
@@ -269,7 +281,7 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
-                            text: ShellState.searchQuery
+                            text: queryInput.text
                             font: Typography.callout
                             color: Theme.secondaryLabelColor
                             elide: Text.ElideMiddle
@@ -334,7 +346,7 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            text: parent.parent.cur ? (parent.parent.cur.previewDetail || parent.parent.cur.subtitle || "") : ""
+                            text: parent.parent.cur ? (parent.parent.cur.previewDetail || "") : ""
                             color: Theme.secondaryLabelColor
                             font: Typography.callout
                             wrapMode: Text.Wrap
@@ -349,7 +361,7 @@ Item {
                                 isDefault: true
                                 sizeClass: "regular"
                                 onClicked: {
-                                    var origIdx = (ShellState.searchResults || []).indexOf(root.filteredResults[root.currentIndex]);
+                                    var origIdx = root.displayedModel.indexOf(root.filteredResults[root.currentIndex]);
                                     ShellState.activateSearchResult(origIdx >= 0 ? origIdx : root.currentIndex);
                                 }
                             }

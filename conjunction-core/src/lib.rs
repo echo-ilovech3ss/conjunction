@@ -44,9 +44,59 @@ pub use registry::{
 
 pub mod ipc;
 pub use ipc::{
-    appd_runtime_dir, appd_socket_path, send_appd_request, send_appd_request_to_path,
-    AppdRequest, AppdResponse,
+    appd_runtime_dir, appd_socket_path, peer_uid_matches, send_appd_request,
+    send_appd_request_to_path, validate_frame_len, AppdRequest, AppdResponse, IpcErrorCode,
+    RemovalMode, IPC_PROTOCOL_VERSION, MAX_IPC_FRAME_BYTES,
 };
+
+pub mod identity;
+pub use identity::{
+    is_safe_relative_path, is_staging_outside_watched_roots, migrate_v1_to_v2, stable_install_id,
+    ExecutionRoute, InstallJournal, InstallPlan, InstallationRecord, JobEvent, JobPhase,
+    JournalEntry, LegacyAppEntryV1, OfferKey, OfferRecord, ProductRecord, RuntimeTuple,
+    SupportEvidence, SupportStatus,
+};
+
+pub mod runtime_policy;
+pub use runtime_policy::{
+    LeaseKind, MemorySample, PowerProfile, PressurePolicy, PressureState, RuntimeSession,
+    SessionLeaseTracker, StartOutcome,
+};
+
+pub mod catalog;
+pub use catalog::{
+    built_in_seed_catalog, CatalogCategory, CatalogGeneration, CatalogIndex, CatalogItem,
+    CatalogProvider, VerifiedProductGroup,
+};
+
+pub mod android;
+pub use android::{
+    check_apk_abi_compat, inspect_apk_file, probe_android_readiness, verify_signer_continuity,
+    AndroidReadinessReport, ApkInspection, FDroidPackageRecord, ProvisionState,
+};
+
+pub mod macos;
+pub use macos::{
+    classify_app_path, inspect_macho_header, is_apple_udif_dmg, local_mac_guest_status,
+    ImageOrBundleKind, LocalMacGuestStatus, MachOInspection, MacCompanionOp, MacPairingRecord,
+};
+
+pub mod homebrew;
+pub use homebrew::{
+    build_brew_args, check_prefix_persistence, probe_homebrew, validate_formula_id, HomebrewProbe,
+    DEFAULT_LINUXBREW_PREFIX,
+};
+
+/// Returns a unified JSON readiness report across Windows, Android, Homebrew, and macOS.
+pub fn compatibility_report_json(uid: u32) -> String {
+    let report = serde_json::json!({
+        "windows": windows::WindowsCompatCapabilities::probe(),
+        "android": android::probe_android_readiness(),
+        "homebrew": homebrew::probe_homebrew(uid),
+        "macos_local_guest": macos::local_mac_guest_status(),
+    });
+    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+}
 
 pub mod shell;
 pub use shell::{
@@ -81,11 +131,14 @@ pub use mime::{detect_mime, parse_mimeapps_file, resolve_default_handler, set_de
 pub mod boot;
 pub use boot::{BtrfsLayoutContract, BtrfsSubvolume, OsRelease, UkiConfig, WaylandSessionEntry};
 
+pub mod profiles;
+pub use profiles::{resolve_effective_setting, DesktopProfile, ProfileDiff};
+
 pub mod windows;
 pub use windows::{
-    build_prefix_registry_patch, detect_hardware_vulkan, diagnose_wine_stderr,
-    ensure_prefix_provisioned, extract_pe_icon, install_windows_runtime, load_windows_profiles,
-    pack_windows_app_bundle, parse_lnk_bytes, resolve_profile_for_exe,
+    build_prefix_registry_patch, detect_hardware_vulkan, detect_kernel_level_blocker,
+    diagnose_wine_stderr, ensure_prefix_provisioned, extract_pe_icon, install_windows_runtime,
+    load_windows_profiles, pack_windows_app_bundle, parse_lnk_bytes, resolve_profile_for_exe,
     resolve_windows_path_in_prefix, sync_wine_theme, ParsedLnk, WindowsAppProfile,
     WindowsCompatCapabilities, WindowsProfilesFile, WineCrashDiagnostic, PROVISION_MARKER_V2,
 };

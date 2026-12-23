@@ -8,6 +8,7 @@ Rectangle {
     readonly property bool isSegment: true
     property string text: ""
     property string iconName: ""
+    property string tooltipText: ""
     property bool selected: false
 
     Layout.fillWidth: true
@@ -25,7 +26,7 @@ Rectangle {
     border.width: selected && Appearance.shouldIncreaseContrast ? 1.0 : 0
 
     Accessible.role: Accessible.PageTab
-    Accessible.name: text || iconName
+    Accessible.name: text || tooltipText || iconName
     Accessible.selected: selected
 
     HoverHandler { id: hoverHandler }
@@ -79,8 +80,8 @@ Rectangle {
     }
 
     ToolTip {
-        visible: hoverHandler.hovered && segText.truncated && segment.text !== ""
-        text: segment.text
+        visible: hoverHandler.hovered && (segment.tooltipText !== "" || (segText.truncated && segment.text !== ""))
+        text: segment.tooltipText !== "" ? segment.tooltipText : segment.text
         delay: 400
     }
 }

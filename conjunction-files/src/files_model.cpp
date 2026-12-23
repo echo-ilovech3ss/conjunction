@@ -1,11 +1,18 @@
 #include "files_model.h"
 #include <QDir>
 #include <QFileInfo>
+#include <QSet>
 #include <algorithm>
 
 FilesModel::FilesModel(QObject *parent)
     : QAbstractListModel(parent)
 {
+    // Files that appear or disappear on their own (a finished download, a new app) show up by themselves.
+    m_reload.setSingleShot(true);
+    m_reload.setInterval(250);
+    connect(&m_reload, &QTimer::timeout, this, &FilesModel::refresh);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, &m_reload, qOverload<>(&QTimer::start));
+
     QString homePath = QDir::homePath();
     setPath(homePath);
 }
@@ -39,6 +46,7 @@ QVariant FilesModel::data(const QModelIndex &index, int role) const
     case BundleIconRole: return item.bundleIcon;
     case MimeTypeRole: return item.mimeType;
     case IconNameRole: return item.iconName;
+    case KindRole: return item.kind;
     case CanShowPackageContentsRole: return item.canShowPackageContents;
     default: return QVariant();
     }
@@ -62,6 +70,7 @@ QHash<int, QByteArray> FilesModel::roleNames() const
     roles[BundleIconRole] = "bundleIcon";
     roles[MimeTypeRole] = "mimeType";
     roles[IconNameRole] = "iconName";
+    roles[KindRole] = "kind";
     roles[CanShowPackageContentsRole] = "canShowPackageContents";
     return roles;
 }
@@ -74,6 +83,18 @@ QString FilesModel::currentPath() const
 void FilesModel::setPath(const QString &path)
 {
     QString clean = QDir::cleanPath(path);
+    // /home is a link to /var/home here. Both spellings are the same Home folder to the person using it.
+    const QString home = QDir::homePath();
+    const QString realHome = QFileInfo(home).canonicalFilePath();
+    const QString user = home.section(QLatin1Char('/'), -1);
+    for (const QString &other : {realHome, QStringLiteral("/home/") + user, QStringLiteral("/var/home/") + user}) {
+        if (other.isEmpty() || other == home) continue;
+        if ((clean == other || clean.startsWith(other + QLatin1Char('/')))
+            && QFileInfo(other).canonicalFilePath() == realHome) {
+            clean = home + clean.mid(other.size());
+            break;
+        }
+    }
     if (!QFileInfo::exists(clean)) return;
 
     if (m_currentPath != clean) {
@@ -86,6 +107,12 @@ void FilesModel::setPath(const QString &path)
             m_history.append(clean);
             m_historyIndex = m_history.size() - 1;
             emit historyChanged();
+        }
+
+        // A search belongs to the folder it was typed in.
+        if (!m_searchFilter.isEmpty()) {
+            m_searchFilter.clear();
+            emit searchFilterChanged();
         }
 
         m_currentPath = clean;
@@ -142,13 +169,24 @@ QVariantList FilesModel::pathComponents() const
         return list;
     }
 
-    QStringList parts = m_currentPath.split('/', Qt::SkipEmptyParts);
-    QString accumulated;
+    // Inside the home folder the trail starts at Home, not at the technical /home/name.
+    const bool inHome = m_currentPath.startsWith(home + QLatin1Char('/'));
+    QString accumulated = inHome ? home : QString();
+    QStringList parts = m_currentPath.mid(accumulated.size()).split('/', Qt::SkipEmptyParts);
 
     QVariantMap rootMap;
-    rootMap["name"] = QStringLiteral("Conjunction");
-    rootMap["path"] = QStringLiteral("/");
+    rootMap["name"] = inHome ? QStringLiteral("Home") : QStringLiteral("Computer");
+    rootMap["path"] = inHome ? home : QStringLiteral("/");
     list.append(rootMap);
+
+    const QString trash = home + QStringLiteral("/.local/share/Trash/files");
+    if (m_currentPath == trash || m_currentPath.startsWith(trash + QLatin1Char('/'))) {
+        rootMap["name"] = QStringLiteral("Trash");
+        rootMap["path"] = trash;
+        list = {rootMap};
+        accumulated = trash;
+        parts = m_currentPath.mid(trash.size()).split('/', Qt::SkipEmptyParts);
+    }
 
     for (const QString &part : parts) {
         accumulated += "/" + part;
@@ -274,16 +312,30 @@ void FilesModel::loadDirectory(const QString &path)
 {
     m_allItems.clear();
 
-    QDir dir(path);
+    // Applications is one place for the person using it, even though apps that came with the
+    // system or were added for everyone live in different folders.
+    QStringList folders = {path};
+    if (path == QDir::homePath() + QStringLiteral("/Applications"))
+        folders << QStringLiteral("/Applications") << QStringLiteral("/var/Applications");
+
+    const QStringList watched = m_watcher.directories();
+    if (!watched.isEmpty()) m_watcher.removePaths(watched);
+
     QDir::Filters filters = QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot;
     if (m_showHidden) {
         filters |= QDir::Hidden;
     }
 
-    QFileInfoList entries = dir.entryInfoList(filters, QDir::NoSort);
-    for (const QFileInfo &entry : entries) {
-        FileItem item = FileItem::fromPath(entry.absoluteFilePath());
-        m_allItems.append(item);
+    QSet<QString> seen;
+    for (const QString &folder : std::as_const(folders)) {
+        if (!QFileInfo(folder).isDir()) continue;
+        m_watcher.addPath(folder);
+        const QFileInfoList entries = QDir(folder).entryInfoList(filters, QDir::NoSort);
+        for (const QFileInfo &entry : entries) {
+            if (seen.contains(entry.fileName())) continue;
+            seen.insert(entry.fileName());
+            m_allItems.append(FileItem::fromPath(entry.absoluteFilePath()));
+        }
     }
 
     applyFilterAndSort();

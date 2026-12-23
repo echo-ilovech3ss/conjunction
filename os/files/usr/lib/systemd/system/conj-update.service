@@ -1,0 +1,11 @@
+[Unit]
+Description=Conjunction: quietly check and stage system updates
+Documentation=https://github.com/echo-ilovech3ss/conjunction
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/conj-update auto
+Nice=15
+IOSchedulingClass=idle

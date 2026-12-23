@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Software
+Comment=Find, install, and update apps and games
+Exec=conjunction-software
+Icon=conjunction-software
+Categories=System;PackageManager;
+Terminal=false
+StartupWMClass=conjunction-software

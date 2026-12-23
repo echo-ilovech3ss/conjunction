@@ -1,0 +1,9 @@
+# Keep the new system saved while it is being installed. Without this, holding the power button on the
+# "Successfully installed" page can lose the newest files, such as the home folder, and nobody can sign in.
+[Unit]
+Description=Save the new system to disk every few seconds
+DefaultDependencies=no
+
+[Service]
+ExecStart=/usr/bin/bash -c 'while sleep 3; do if mountpoint -q /mnt/sysroot || mountpoint -q /mnt/sysimage; then sync; fi; done'
+Restart=always

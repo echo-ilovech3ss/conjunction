@@ -283,6 +283,12 @@ void GlassDecoration::ensureShadows()
     }
 }
 
+bool GlassDecoration::integratedHeader() const
+{
+    const auto *win = window();
+    return win && win->windowClass().contains(QStringLiteral("conjunction.files"), Qt::CaseInsensitive);
+}
+
 qreal GlassDecoration::titleBarHeight() const
 {
     const auto *win = window();
@@ -319,6 +325,9 @@ void GlassDecoration::createButtons()
 {
     qDeleteAll(m_buttons);
     m_buttons.clear();
+    if (integratedHeader()) {
+        return;
+    }
     m_buttons << new TrafficLightButton(KDecoration3::DecorationButtonType::Close, this, this)
               << new TrafficLightButton(KDecoration3::DecorationButtonType::Minimize, this, this)
               << new TrafficLightButton(KDecoration3::DecorationButtonType::Maximize, this, this);
@@ -424,7 +433,7 @@ void GlassDecoration::updateLayout()
         return;
     }
 
-    const qreal h = titleBarHeight();
+    const qreal h = integratedHeader() ? 0.0 : titleBarHeight();
     const bool maxed = win->isMaximized();
     setBorders(QMarginsF(0.0, h, 0.0, 0.0));
     setResizeOnlyBorders(maxed ? QMarginsF() : QMarginsF(6.0, 6.0, 6.0, 6.0));
@@ -442,7 +451,7 @@ void GlassDecoration::updateLayout()
 
     m_titleBarRect = QRectF(0.0, 0.0, size().width(), h);
     setTitleBar(m_titleBarRect);
-    setBlurRegion(m_reduceTransparency ? QRegion() : QRegion(m_titleBarRect.toRect()));
+    setBlurRegion(QRegion());
 
     // Position 3 Traffic Light buttons (SPEC §4.6 Table)
     const qreal x0 = (h >= 50.0) ? 26.0 : ((h <= 30.0) ? 14.0 : 20.0);
@@ -491,7 +500,7 @@ void GlassDecoration::paint(QPainter *painter, const QRectF &repaintArea)
 {
     Q_UNUSED(repaintArea)
     const auto *win = window();
-    if (!win) {
+    if (!win || integratedHeader()) {
         return;
     }
 
@@ -506,14 +515,15 @@ void GlassDecoration::paint(QPainter *painter, const QRectF &repaintArea)
     }() : buildContinuousTopTitlebarPath(m_titleBarRect, 16.0);
 
     // Translucent Liquid Glass header tint (or Reduce Transparency chrome #ECECEC/#282828)
-    // Lower alpha lets KWin LiquidGlassEffect refracted backdrop shine clearly through the titlebar.
+    // Solid, and the same colour as our apps' toolbars, so the window reads as one piece and nothing
+    // behind it shows through the title.
     QColor bg;
     if (m_reduceTransparency) {
         bg = m_darkMode ? QColor(0x28, 0x28, 0x28) : QColor(0xEC, 0xEC, 0xEC);
     } else if (m_darkMode) {
-        bg = win->isActive() ? QColor(30, 32, 38, 140) : QColor(26, 28, 34, 168);
+        bg = win->isActive() ? QColor(0x23, 0x23, 0x25) : QColor(0x28, 0x28, 0x2B);
     } else {
-        bg = win->isActive() ? QColor(246, 247, 250, 148) : QColor(238, 238, 240, 176);
+        bg = win->isActive() ? QColor(0xF7, 0xF7, 0xF8) : QColor(0xEF, 0xEF, 0xF1);
     }
 
     painter->setClipPath(barPath);

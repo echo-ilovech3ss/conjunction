@@ -12,44 +12,50 @@ Item {
     signal locationSelected(string path)
     signal ejectRequested(string mountPoint)
 
-    GlassSurface {
+    Rectangle {
         anchors.fill: parent
-        variant: "regular"
-        cornerRadius: 0
-        shadowPreset: "none"
-        backdropItem: root.backdropItem
+        color: Theme.sidebarColor
     }
 
-    Rectangle {
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        width: 1
-        color: Theme.separatorColor
+    // Symbols follow the accent colour, so places are easy to tell from text.
+    readonly property var symbols: ({
+        "user-home": "home", "user-desktop": "desktop", "folder-documents": "file",
+        "folder-download": "download", "applications-other": "apps", "folder-pictures": "image",
+        "folder-music": "music", "folder-videos": "video", "drive-harddisk": "computer",
+        "media-removable": "drive", "user-trash": "trash"
+    })
+
+    HeaderDragArea {
+        id: header
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: 52
     }
+    C.WindowButtons { x: 19; y: 19 }
 
     ListView {
         id: sidebarList
-        anchors.fill: parent
-        anchors.margins: 10
+        anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: parent.bottom }
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
         model: SidebarModel
-        spacing: 2
+        spacing: 1
         clip: true
 
         section.property: "section"
         section.criteria: ViewSection.FullString
         section.delegate: Item {
             width: sidebarList.width
-            height: 26
+            required property string section
+            height: 30
 
             Text {
-                text: section.toUpperCase()
-                font: Typography.caption2
-                color: Theme.secondaryLabelColor
+                text: parent.section
+                font: Typography.subheadlineBold
+                color: Theme.tertiaryLabelColor
                 anchors.left: parent.left
                 anchors.leftMargin: 10
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: 4
+                anchors.bottomMargin: 5
             }
         }
 
@@ -63,36 +69,32 @@ Item {
 
             Rectangle {
                 anchors.fill: parent
-                radius: Geometry.radiusSidebarPill // SPEC §2.1: 10 pt sidebar selection pill
+                radius: 8
                 color: rowItem.isCurrent
-                    ? Theme.systemBlue
+                    ? (Theme.isDark ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(0, 0, 0, 0.09))
                     : (rowItem.isHovered || dropArea.containsDrag ? Theme.controlFillHover : "transparent")
             }
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 10
+                anchors.leftMargin: 9
                 anchors.rightMargin: 8
-                spacing: 8
+                spacing: 9
 
-                Image {
-                    source: "image://icon/" + model.iconName
-                    Layout.preferredWidth: 16
-                    Layout.preferredHeight: 16
-                    width: 16
-                    height: 16
-                    sourceSize.width: 16
-                    sourceSize.height: 16
-                    fillMode: Image.PreserveAspectFit
-                    clip: true
-                    opacity: rowItem.isCurrent ? 1.0 : 0.88
+                Icon {
+                    name: root.symbols[model.iconName] || "folder"
+                    size: 18
+                    fill: rowItem.isCurrent ? 1 : 0
+                    color: Theme.accent
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
                 }
 
                 Text {
                     Layout.fillWidth: true
                     text: model.name
-                    font: rowItem.isCurrent ? Typography.headline : Typography.body
-                    color: rowItem.isCurrent ? "#FFFFFF" : Theme.labelColor
+                    font: rowItem.isCurrent ? Typography.bodyMedium : Typography.body
+                    color: Theme.labelColor
                     elide: Text.ElideRight
                 }
 
@@ -110,7 +112,7 @@ Item {
                         name: "eject"
                         preferPhosphor: true
                         size: 13
-                        color: rowItem.isCurrent ? "#FFFFFF" : Theme.secondaryLabelColor
+                        color: Theme.secondaryLabelColor
                     }
                     MouseArea {
                         id: ejectMouse

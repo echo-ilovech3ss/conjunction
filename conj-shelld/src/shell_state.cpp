@@ -1,4 +1,5 @@
 #include "shell_state.h"
+#include <QSet>
 #include <QStandardPaths>
 #include <QDir>
 #include <QDirIterator>
@@ -12,10 +13,18 @@
 #include <QJsonArray>
 #include <QLocale>
 #include <QProcess>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
 #include <QRegularExpression>
+#include <QRegion>
 #include <QStorageInfo>
 #include <QTextStream>
 #include <QWindow>
+#include <QQuickWindow>
+#include <QMutex>
+#ifdef HAVE_WAYLAND_GLASS
+#include "glass_client.h"
+#endif
 #include <QDebug>
 #include <cmath>
 #include <csignal>
@@ -29,10 +38,9 @@
 #include <QSettings>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
-#include <QDBusInterface>
 #include <QDBusMessage>
-#include <QDBusPendingCall>
-#include <QDBusReply>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusVariant>
 #include <QDBusArgument>
 
@@ -243,18 +251,14 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     , m_menuReg(menuReg)
 {
     m_clockTimer = new QTimer(this);
+    m_clockTimer->setSingleShot(true);
     connect(m_clockTimer, &QTimer::timeout, this, &ShellState::onTimeTick);
-    m_clockTimer->start(1000);
     onTimeTick();
 
-    m_hwTimer = new QTimer(this);
-    connect(m_hwTimer, &QTimer::timeout, this, &ShellState::refreshHardwareState);
-    m_hwTimer->start(5000);
-
-    m_glassFlushTimer = new QTimer(this);
-    m_glassFlushTimer->setSingleShot(true);
-    m_glassFlushTimer->setInterval(16);
-    connect(m_glassFlushTimer, &QTimer::timeout, this, &ShellState::flushGlassRegions);
+    m_hwDebounceTimer = new QTimer(this);
+    m_hwDebounceTimer->setSingleShot(true);
+    m_hwDebounceTimer->setInterval(250);
+    connect(m_hwDebounceTimer, &QTimer::timeout, this, &ShellState::refreshHardwareState);
 
     connect(m_winMgr, &WindowManager::windowListChanged, this, &ShellState::onWindowListChanged);
     connect(m_winMgr, &WindowManager::activeWindowChanged, this, &ShellState::onActiveWindowChanged);
@@ -263,11 +267,14 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     loadSettings();
     loadQuickNote();
     reloadKnownApps();
+    watchAppFolders();
     refreshMountedVolumes();
+    watchTrashDirectory();
     refreshTrashState();
     loadDockConfig();
     updateDockItems();
-    probeWindowsDualBoot();
+    probeOtherSystems();
+    subscribeHardwareEvents();
     QTimer::singleShot(300, this, &ShellState::refreshHardwareState);
 }
 
@@ -478,6 +485,7 @@ void ShellState::setOverviewActive(bool active)
 
 void ShellState::toggleSpotlight()
 {
+    if (!m_spotlightVisible) setSearchQuery(QString()); // start fresh, not with last time's text
     setSpotlightVisible(!m_spotlightVisible);
 }
 
@@ -570,13 +578,170 @@ void ShellState::quitCurrentApp()
     }
 }
 
+void ShellState::scheduleClockTick()
+{
+    if (!m_clockTimer) return;
+    const QDateTime now = QDateTime::currentDateTime();
+    const int ms = now.time().msec();
+    int delayMs = 0;
+    if (m_showClockSeconds) {
+        delayMs = qMax(50, 1000 - ms + 10);
+    } else {
+        const int sec = now.time().second();
+        delayMs = qMax(100, (60 - sec) * 1000 - ms + 50);
+    }
+    m_clockTimer->start(delayMs);
+}
+
 void ShellState::onTimeTick()
 {
-    QString newTime = QLocale::c().toString(QDateTime::currentDateTime(), QStringLiteral("ddd MMM d  h:mm AP"));
+    const QString fmt = m_showClockSeconds
+                            ? QStringLiteral("ddd MMM d  h:mm:ss AP")
+                            : QStringLiteral("ddd MMM d  h:mm AP");
+    QString newTime = QLocale::c().toString(QDateTime::currentDateTime(), fmt);
     if (m_systemTime != newTime) {
         m_systemTime = newTime;
         Q_EMIT systemTimeChanged();
     }
+    scheduleClockTick();
+}
+
+void ShellState::onPrepareForSleep(bool goingToSleep)
+{
+    if (!goingToSleep) {
+        onTimeTick();
+        scheduleHardwareRefresh();
+    }
+}
+
+void ShellState::scheduleHardwareRefresh()
+{
+    if (m_hwDebounceTimer && !m_hwDebounceTimer->isActive()) {
+        m_hwDebounceTimer->start();
+    }
+}
+
+void ShellState::onHardwareEvent()
+{
+    scheduleHardwareRefresh();
+}
+
+void ShellState::onDBusNameOwnerChanged(const QString &name, const QString &, const QString &)
+{
+    if (name.startsWith(QLatin1String("org.mpris.MediaPlayer2."))
+        || name == QLatin1String("org.freedesktop.NetworkManager")
+        || name == QLatin1String("org.freedesktop.UPower")
+        || name == QLatin1String("org.bluez")
+        || name == QLatin1String("org.pipewire.PipeWire")
+        || name == QLatin1String("org.pulseaudio.Server")) {
+        scheduleHardwareRefresh();
+    }
+}
+
+void ShellState::onMprisPropertiesChanged(const QString &iface, const QVariantMap &, const QStringList &)
+{
+    if (iface == QLatin1String("org.mpris.MediaPlayer2.Player")) {
+        pollMprisMedia();
+    }
+}
+
+void ShellState::watchTrashDirectory()
+{
+    if (!m_trashWatcher) {
+        m_trashWatcher = new QFileSystemWatcher(this);
+        connect(m_trashWatcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &) {
+            watchTrashDirectory();
+            refreshTrashState();
+        });
+    }
+    const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    const QString trashDir = dataDir + QStringLiteral("/Trash");
+    const QString trashFiles = trashDir + QStringLiteral("/files");
+    const QString target = QDir(trashFiles).exists() ? trashFiles
+                           : QDir(trashDir).exists() ? trashDir
+                                                     : dataDir;
+    const QStringList current = m_trashWatcher->directories();
+    if (!current.contains(target)) {
+        if (!current.isEmpty()) m_trashWatcher->removePaths(current);
+        if (QDir(target).exists()) m_trashWatcher->addPath(target);
+    }
+}
+
+void ShellState::subscribeHardwareEvents()
+{
+    if (m_hwEventsSubscribed) return;
+    QDBusConnection session = QDBusConnection::sessionBus();
+    QDBusConnection system = QDBusConnection::systemBus();
+    if (session.isConnected()) {
+        session.connect(QStringLiteral("org.freedesktop.DBus"),
+                        QStringLiteral("/org/freedesktop/DBus"),
+                        QStringLiteral("org.freedesktop.DBus"),
+                        QStringLiteral("NameOwnerChanged"),
+                        this, SLOT(onDBusNameOwnerChanged(QString,QString,QString)));
+        session.connect(QString(),
+                        QStringLiteral("/org/mpris/MediaPlayer2"),
+                        QStringLiteral("org.freedesktop.DBus.Properties"),
+                        QStringLiteral("PropertiesChanged"),
+                        this, SLOT(onMprisPropertiesChanged(QString,QVariantMap,QStringList)));
+    }
+    if (system.isConnected()) {
+        system.connect(QStringLiteral("org.freedesktop.login1"),
+                       QStringLiteral("/org/freedesktop/login1"),
+                       QStringLiteral("org.freedesktop.login1.Manager"),
+                       QStringLiteral("PrepareForSleep"),
+                       this, SLOT(onPrepareForSleep(bool)));
+        system.connect(QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("/org/freedesktop/NetworkManager"),
+                       QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("StateChanged"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("/org/freedesktop/NetworkManager"),
+                       QStringLiteral("org.freedesktop.DBus.Properties"),
+                       QStringLiteral("PropertiesChanged"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("/org/freedesktop/NetworkManager"),
+                       QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("DeviceAdded"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("/org/freedesktop/NetworkManager"),
+                       QStringLiteral("org.freedesktop.NetworkManager"),
+                       QStringLiteral("DeviceRemoved"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.UPower"),
+                       QStringLiteral("/org/freedesktop/UPower"),
+                       QStringLiteral("org.freedesktop.UPower"),
+                       QStringLiteral("DeviceAdded"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.UPower"),
+                       QStringLiteral("/org/freedesktop/UPower"),
+                       QStringLiteral("org.freedesktop.UPower"),
+                       QStringLiteral("DeviceRemoved"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.freedesktop.UPower"),
+                       QStringLiteral("/org/freedesktop/UPower/devices/DisplayDevice"),
+                       QStringLiteral("org.freedesktop.DBus.Properties"),
+                       QStringLiteral("PropertiesChanged"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.bluez"),
+                       QString(),
+                       QStringLiteral("org.freedesktop.DBus.ObjectManager"),
+                       QStringLiteral("InterfacesAdded"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.bluez"),
+                       QString(),
+                       QStringLiteral("org.freedesktop.DBus.ObjectManager"),
+                       QStringLiteral("InterfacesRemoved"),
+                       this, SLOT(onHardwareEvent()));
+        system.connect(QStringLiteral("org.bluez"),
+                       QString(),
+                       QStringLiteral("org.freedesktop.DBus.Properties"),
+                       QStringLiteral("PropertiesChanged"),
+                       this, SLOT(onHardwareEvent()));
+    }
+    m_hwEventsSubscribed = true;
 }
 
 static QString settingsFilePath()
@@ -617,7 +782,8 @@ void ShellState::loadSettings()
     QString mode = s.value("Appearance/mode", "dark").toString();
     m_isDark = (mode == "dark");
     m_accentColor = s.value("Appearance/accent", "blue").toString();
-    m_desktopWallpaper = s.value("Desktop/wallpaper", "obsidian-dunes").toString();
+    m_desktopWallpaper = s.value("Desktop/wallpaper", "cosmic-dark").toString();
+    m_showClockSeconds = s.value("TopBar/showSeconds", false).toBool();
     m_notchBar = s.value("TopBar/notch", false).toBool();
     m_windowsBootMenuEnabled = s.value("System/windowsBootMenu", true).toBool();
 
@@ -758,7 +924,7 @@ bool ShellState::SetSetting(const QString &key, const QDBusVariant &dbusValue)
         if (m_windowsBootMenuEnabled != enabled) {
             m_windowsBootMenuEnabled = enabled;
             saveSetting("system.windowsBootMenu", enabled);
-            Q_EMIT windowsDualBootChanged();
+            Q_EMIT otherSystemsChanged();
         }
         return true;
     }
@@ -880,7 +1046,9 @@ void ShellState::loadDockConfig()
             QJsonArray arr = doc.object().value("pinned_apps").toArray();
             m_pinnedApps.clear();
             for (const auto &val : arr) {
-                const QString id = canonicalAppId(val.toString());
+                QString id = canonicalAppId(val.toString());
+                // Earlier versions pinned KDE's store; ours replaces it.
+                if (id == QLatin1String("org.kde.discover")) id = QStringLiteral("org.conjunction.software");
                 if (!id.isEmpty() && !m_pinnedApps.contains(id)) {
                     m_pinnedApps.append(id);
                 }
@@ -901,7 +1069,7 @@ void ShellState::loadDockConfig()
             "org.conjunction.files",
             "org.mozilla.firefox",
             "org.conjunction.terminal",
-            "org.kde.discover",
+            "org.conjunction.software",
             "org.conjunction.settings"
         };
     }
@@ -955,7 +1123,18 @@ QString ShellState::canonicalAppId(const QString &raw) const
     return clean;
 }
 
-void ShellState::scanDesktopDir(const QString &dirPath, bool recursive, bool isWineDir)
+namespace {
+// A scan only writes to its own snapshot. The GUI can keep using the previous
+// catalog and app aliases until the complete replacement is available.
+struct AppCatalog {
+    AppCatalog();
+    void scanDesktopDir(const QString &dirPath, bool recursive, bool isWineDir);
+    QMap<QString, RegisteredAppInfo> apps;
+    QHash<QString, QString> aliases;
+    QVariantList rows;
+};
+
+void AppCatalog::scanDesktopDir(const QString &dirPath, bool recursive, bool isWineDir)
 {
     QDir d(dirPath);
     if (!d.exists()) return;
@@ -981,26 +1160,37 @@ void ShellState::scanDesktopDir(const QString &dirPath, bool recursive, bool isW
         QString execRaw = getField(QStringLiteral("Exec"));
         QString execBin = execRaw.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts).value(0);
         execBin.remove('"');
-        const QString execBase = QFileInfo(execBin).fileName().toLower();
+        QString execBase = QFileInfo(execBin).fileName().toLower();
+        // These start many different apps, so they say nothing about which app this is.
+        static const QSet<QString> launchers = {
+            QStringLiteral("flatpak"), QStringLiteral("conj-open"), QStringLiteral("wine"), QStringLiteral("steam"),
+            QStringLiteral("env"), QStringLiteral("sh"), QStringLiteral("bash"), QStringLiteral("python3"),
+            QStringLiteral("java"), QStringLiteral("waydroid"), QStringLiteral("pkexec"), QStringLiteral("gapplication")};
+        if (launchers.contains(execBase)) execBase.clear();
         const QString wmClass = getField(QStringLiteral("StartupWMClass"));
 
         // Deduplicate against built-in Conjunction apps / already aliased desktop files
         QString canon = base;
-        if (m_appAliases.contains(base.toLower())) {
-            canon = m_appAliases.value(base.toLower());
-        } else if (!execBase.isEmpty() && m_appAliases.contains(execBase)) {
-            canon = m_appAliases.value(execBase);
+        // conj-appd writes "conj-<id>.desktop" for .app bundles, which are already in the catalog
+        // under their real id. Launching the prefixed id fails.
+        const QString bundleId = getField(QStringLiteral("X-Conjunction-AppId"));
+        if (!bundleId.isEmpty() && apps.contains(bundleId)) {
+            canon = bundleId;
+        } else if (aliases.contains(base.toLower())) {
+            canon = aliases.value(base.toLower());
+        } else if (!execBase.isEmpty() && aliases.contains(execBase)) {
+            canon = aliases.value(execBase);
         }
 
         if (!wmClass.isEmpty()) {
-            m_appAliases.insert(wmClass.toLower(), canon);
+            aliases.insert(wmClass.toLower(), canon);
         }
-        m_appAliases.insert(base.toLower(), canon);
-        if (!execBase.isEmpty() && !m_appAliases.contains(execBase)) {
-            m_appAliases.insert(execBase, canon);
+        aliases.insert(base.toLower(), canon);
+        if (!execBase.isEmpty() && !aliases.contains(execBase)) {
+            aliases.insert(execBase, canon);
         }
 
-        if (m_knownApps.contains(canon)) {
+        if (apps.contains(canon)) {
             continue;
         }
 
@@ -1022,27 +1212,24 @@ void ShellState::scanDesktopDir(const QString &dirPath, bool recursive, bool isW
         else if (cats.contains(QLatin1String("Graphics")) || cats.contains(QLatin1String("AudioVideo"))) app.category = QStringLiteral("Creative");
         else if (cats.contains(QLatin1String("System")) || cats.contains(QLatin1String("Settings"))) app.category = QStringLiteral("System");
         else app.category = QStringLiteral("Utilities");
-        m_knownApps.insert(canon, app);
+        apps.insert(canon, app);
     }
 }
 
-void ShellState::reloadKnownApps()
+AppCatalog::AppCatalog()
 {
-    m_knownApps.clear();
-    m_appAliases.clear();
-
     auto regBuiltin = [&](const QString &id, const QString &name, const QString &icon,
-                          const QString &exec, const QString &cat, const QStringList &aliases) {
+                          const QString &exec, const QString &cat, const QStringList &otherNames) {
         RegisteredAppInfo info;
         info.id = id;
         info.name = name;
         info.icon = icon;
         info.executablePath = exec;
         info.category = cat;
-        m_knownApps.insert(id, info);
-        m_appAliases.insert(id.toLower(), id);
-        for (const QString &a : aliases) {
-            m_appAliases.insert(a.toLower(), id);
+        apps.insert(id, info);
+        aliases.insert(id.toLower(), id);
+        for (const QString &a : otherNames) {
+            aliases.insert(a.toLower(), id);
         }
     };
 
@@ -1052,18 +1239,16 @@ void ShellState::reloadKnownApps()
                {"conjunction-terminal", "terminal"});
     regBuiltin("org.conjunction.settings", "System Settings", "settings", "/usr/bin/conjunction-settings", "System",
                {"conjunction-settings", "settings"});
-    regBuiltin("dev.conjunction.gallery", "Conjunction Gallery", "gallery", "/usr/bin/conjunction-design-gallery", "Development",
-               {"conjunction-design-gallery"});
-    regBuiltin("dev.conjunction.reference", "Desktop Reference", "desktop", "/usr/bin/conjunction-reference-app", "Utilities",
-               {"conjunction-reference-app"});
+    regBuiltin("org.conjunction.software", "Software", "conjunction-software", "/usr/bin/conjunction-software", "System",
+               {"conjunction-software", "software"});
 
     // Canonical aliases for common system apps so pinned Dock items never duplicate in Recents
-    m_appAliases.insert(QStringLiteral("firefox"), QStringLiteral("org.mozilla.firefox"));
-    m_appAliases.insert(QStringLiteral("mozilla-firefox"), QStringLiteral("org.mozilla.firefox"));
-    m_appAliases.insert(QStringLiteral("firefox-esr"), QStringLiteral("org.mozilla.firefox"));
-    m_appAliases.insert(QStringLiteral("plasma-discover"), QStringLiteral("org.kde.discover"));
-    m_appAliases.insert(QStringLiteral("discover"), QStringLiteral("org.kde.discover"));
-    m_appAliases.insert(QStringLiteral("plasma-systemmonitor"), QStringLiteral("org.kde.plasma-systemmonitor"));
+    aliases.insert(QStringLiteral("firefox"), QStringLiteral("org.mozilla.firefox"));
+    aliases.insert(QStringLiteral("mozilla-firefox"), QStringLiteral("org.mozilla.firefox"));
+    aliases.insert(QStringLiteral("firefox-esr"), QStringLiteral("org.mozilla.firefox"));
+    aliases.insert(QStringLiteral("plasma-discover"), QStringLiteral("org.kde.discover"));
+    aliases.insert(QStringLiteral("discover"), QStringLiteral("org.kde.discover"));
+    aliases.insert(QStringLiteral("plasma-systemmonitor"), QStringLiteral("org.kde.plasma-systemmonitor"));
 
     // Scan .app bundles directly across /Applications, /var/Applications, ~/Applications
     const QStringList bundleRoots = {
@@ -1099,6 +1284,8 @@ void ShellState::reloadKnownApps()
             app.icon = parseTomlString(content, "icon");
             if (app.icon.isEmpty()) {
                 app.icon = QStringLiteral("applications");
+            } else if (!app.icon.startsWith('/') && QFile::exists(fi.absoluteFilePath() + "/" + app.icon)) {
+                app.icon = fi.absoluteFilePath() + "/" + app.icon; // "Contents/Resources/icon.png", as documented
             } else if (!app.icon.startsWith('/') && QFile::exists(fi.absoluteFilePath() + "/Contents/Resources/" + app.icon)) {
                 app.icon = fi.absoluteFilePath() + "/Contents/Resources/" + app.icon;
             }
@@ -1111,8 +1298,15 @@ void ShellState::reloadKnownApps()
             if (app.category.isEmpty()) {
                 app.category = app.isWindows ? QStringLiteral("Windows Apps") : QStringLiteral("Utilities");
             }
-            m_knownApps.insert(app.id, app);
-            m_appAliases.insert(app.id.toLower(), app.id);
+            apps.insert(app.id, app);
+            aliases.insert(app.id.toLower(), app.id);
+            // Its windows report the app's own class, not our id. Without this the Dock would
+            // show the running app as an unknown one.
+            QStringList classes = {parseTomlString(content, "window_class").toLower()};
+            if (app.id.startsWith(QLatin1String("appimage."))) classes << app.id.mid(9).toLower() << app.name.toLower();
+            for (const QString &windowClass : std::as_const(classes)) {
+                if (!windowClass.isEmpty() && !aliases.contains(windowClass)) aliases.insert(windowClass, app.id);
+            }
         }
     }
 
@@ -1124,33 +1318,38 @@ void ShellState::reloadKnownApps()
     scanDesktopDir(QStringLiteral("/var/lib/flatpak/exports/share/applications"), false, false);
     scanDesktopDir(QStringLiteral("/usr/share/applications"), false, false);
 
-    // Merge registered bundles from conj-appctl list --json if daemon/registry exists
+    // Merge registered bundles from conj-appctl list --json if daemon/registry exists.
+    // This runs on a worker thread, so a slow registry only delays the refresh.
     QProcess proc;
     proc.start("conj-appctl", QStringList() << "list" << "--json");
-    if (proc.waitForFinished(450)) {
+    if (proc.waitForFinished(5000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
         const QByteArray raw = proc.readAllStandardOutput();
         QJsonDocument jdoc = QJsonDocument::fromJson(raw);
         if (jdoc.isArray()) {
             for (const auto &v : jdoc.array()) {
                 const QJsonObject o = v.toObject();
                 const QString id = o.value("id").toString();
-                if (id.isEmpty()) continue;
-                RegisteredAppInfo app = m_knownApps.value(id);
+                const QString bundlePath = o.value("bundle_path").toString();
+                // Desktop entries are already scanned above; hidden apps stay out of the catalog.
+                if (id.isEmpty() || o.value("no_display").toBool()
+                    || !bundlePath.endsWith(QLatin1String(".app"))) continue;
+                RegisteredAppInfo app = apps.value(id);
                 app.id = id;
                 if (!o.value("name").toString().isEmpty()) app.name = o.value("name").toString();
-                if (!o.value("bundle_path").toString().isEmpty()) {
-                    app.bundlePath = o.value("bundle_path").toString();
-                    app.isBundle = true;
-                }
+                if (app.name.isEmpty()) app.name = id;
+                app.bundlePath = bundlePath;
+                app.isBundle = true;
                 if (app.icon.isEmpty()) app.icon = QStringLiteral("applications");
                 if (app.category.isEmpty()) app.category = QStringLiteral("Utilities");
-                m_knownApps.insert(id, app);
+                apps.insert(id, app);
             }
         }
+    } else if (proc.state() != QProcess::NotRunning) {
+        proc.kill();
+        proc.waitForFinished(200);
     }
 
-    QVariantList catalog;
-    for (auto it = m_knownApps.constBegin(); it != m_knownApps.constEnd(); ++it) {
+    for (auto it = apps.constBegin(); it != apps.constEnd(); ++it) {
         const auto &a = it.value();
         QVariantMap row;
         row["id"] = a.id;
@@ -1161,10 +1360,68 @@ void ShellState::reloadKnownApps()
         row["isWindows"] = a.isWindows;
         row["bundlePath"] = a.bundlePath;
         row["executable"] = a.executablePath;
-        catalog.append(row);
+        rows.append(row);
     }
-    m_appCatalog = catalog;
-    Q_EMIT appCatalogChanged();
+}
+
+} // namespace
+
+// An app that was just added or removed shows up in search, All Apps and the Dock straight away.
+void ShellState::watchAppFolders()
+{
+    if (!m_appWatcher) {
+        m_appRescan = new QTimer(this);
+        m_appRescan->setSingleShot(true);
+        m_appRescan->setInterval(700); // an app arrives as a burst of file changes
+        connect(m_appRescan, &QTimer::timeout, this, [this] {
+            watchAppFolders();
+            // A scan already running may have started before the last change.
+            if (m_appScanPending) m_appRescan->start();
+            else reloadKnownApps();
+        });
+        m_appWatcher = new QFileSystemWatcher(this);
+        connect(m_appWatcher, &QFileSystemWatcher::directoryChanged, m_appRescan, qOverload<>(&QTimer::start));
+    }
+    const QString home = QDir::homePath();
+    QDir().mkpath(home + QStringLiteral("/Applications"));
+    QStringList folders = {
+        QStringLiteral("/Applications"),
+        QStringLiteral("/var/Applications"),
+        home + QStringLiteral("/Applications"),
+        home + QStringLiteral("/.local/share/flatpak/exports/share/applications"),
+        QStringLiteral("/var/lib/flatpak/exports/share/applications"),
+    };
+    folders += QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation);
+    folders.removeDuplicates();
+    const QStringList watched = m_appWatcher->directories();
+    for (const QString &folder : std::as_const(folders)) {
+        if (!watched.contains(folder) && QDir(folder).exists()) m_appWatcher->addPath(folder);
+    }
+}
+
+void ShellState::reloadKnownApps()
+{
+    auto apply = [this](AppCatalog catalog) {
+        m_knownApps = std::move(catalog.apps);
+        m_appAliases = std::move(catalog.aliases);
+        if (m_appCatalog == catalog.rows) return;
+        m_appCatalog = std::move(catalog.rows);
+        Q_EMIT appCatalogChanged();
+    };
+    // The initial Dock configuration needs canonical app IDs before QML loads.
+    if (m_appCatalog.isEmpty()) {
+        apply(AppCatalog());
+        return;
+    }
+    if (m_appScanPending) return;
+    m_appScanPending = true;
+    auto *scan = new QFutureWatcher<AppCatalog>(this);
+    connect(scan, &QFutureWatcher<AppCatalog>::finished, this, [this, scan, apply] {
+        scan->deleteLater();
+        m_appScanPending = false;
+        apply(scan->future().takeResult());
+    });
+    scan->setFuture(QtConcurrent::run([] { return AppCatalog(); }));
 }
 
 RegisteredAppInfo ShellState::resolveApp(const ShellWindowEntry &win)
@@ -1200,6 +1457,8 @@ void ShellState::updateDockItems()
     QMap<QString, QList<ShellWindowEntry>> appWindows;
 
     for (const auto &win : allWindows) {
+        // A question box belongs to whatever asked it; it is not an app of its own.
+        if (win.appId.contains(QLatin1String("kdialog"), Qt::CaseInsensitive)) continue;
         RegisteredAppInfo app = resolveApp(win);
         appWindows[app.id].append(win);
     }
@@ -1582,7 +1841,7 @@ void ShellState::simulateNotification(uint id, const QString &appName, const QSt
     obj["urgency"] = 1;
     obj["actions"] = QJsonArray();
     QJsonDocument doc(obj);
-    onNotificationAdded(id, QString::fromUtf8(doc.toJson(QJsonDocument::Compact)));
+    onNotificationUpdated(id, QString::fromUtf8(doc.toJson(QJsonDocument::Compact)));
 }
 
 void ShellState::performSearch(const QString &query)
@@ -1596,7 +1855,7 @@ void ShellState::performSearch(const QString &query)
             "org.mozilla.firefox",
             "org.conjunction.terminal",
             "org.conjunction.settings",
-            "org.kde.discover"
+            "org.conjunction.software"
         };
         for (const auto &appId : defaultAppIds) {
             if (m_knownApps.contains(appId)) {
@@ -1637,14 +1896,12 @@ void ShellState::performSearch(const QString &query)
             QVariantMap item;
             item["id"] = app.id;
             item["title"] = app.name;
-            item["subtitle"] = app.isBundle
-                ? (QStringLiteral("App Bundle • ") + app.bundlePath)
-                : (QStringLiteral("Application • ") + app.id);
+            item["subtitle"] = app.isWindows ? QStringLiteral("Windows app") : QStringLiteral("App");
             item["category"] = "Apps";
             item["icon"] = app.icon;
-            item["previewDetail"] = app.isBundle
-                ? QStringLiteral("Bundle: %1\nID: %2\nCategory: %3\nExecutable: %4").arg(app.bundlePath, app.id, app.category, app.executablePath)
-                : QStringLiteral("Application ID: %1\nExecutable: %2").arg(app.id, app.executablePath);
+            // Paths and identifiers mean nothing to most people; Get Info in Files has them.
+            item["previewDetail"] = app.bundlePath.startsWith(QDir::homePath())
+                ? QStringLiteral("In your Applications folder") : QString();
             item["actionData"] = app.isBundle ? ("bundle:" + app.bundlePath) : ("app:" + app.id);
             results.append(item);
         }
@@ -1722,6 +1979,18 @@ void ShellState::performSearch(const QString &query)
         }
     }
 
+    // 4. Always offer searching the unified Software Store for non-empty queries
+    {
+        QVariantMap swItem;
+        swItem["id"] = QStringLiteral("software.search");
+        swItem["title"] = QStringLiteral("Find \"%1\" in Software").arg(query.trimmed());
+        swItem["subtitle"] = QStringLiteral("Look for apps and games to install");
+        swItem["category"] = QStringLiteral("Software");
+        swItem["icon"] = QStringLiteral("conjunction-software");
+        swItem["actionData"] = QStringLiteral("software:") + query.trimmed();
+        results.append(swItem);
+    }
+
     m_searchResults = results;
     Q_EMIT searchResultsChanged();
 }
@@ -1759,6 +2028,9 @@ void ShellState::activateSearchResult(int index)
         } else {
             requestSystemAction(act);
         }
+    } else if (actionData.startsWith("software:")) {
+        QProcess::startDetached(QStringLiteral("conjunction-software"),
+                                QStringList{QStringLiteral("--search"), actionData.mid(9)});
     } else if (actionData.startsWith("file:")) {
         QString path = actionData.mid(5);
         openPath(path);
@@ -1838,6 +2110,7 @@ void ShellState::clearNotificationHistory()
     );
     QDBusConnection::sessionBus().call(msg, QDBus::NoBlock);
 
+    ++m_historyRequest;
     m_activeBanners.clear();
     m_notificationHistory.clear();
     Q_EMIT activeBannersChanged();
@@ -1924,10 +2197,7 @@ void ShellState::requestSystemAction(const QString &action)
     if (action == "lock") lockScreen();
     else if (action == "suspend" || action == "sleep") suspendSession();
     else if (action == "restart" || action == "reboot") restartSystem();
-    else if (action == "restartWindows") {
-        QProcess::startDetached(QStringLiteral("pkexec"), {QStringLiteral("/usr/bin/conj-reboot-windows")});
-        Q_EMIT systemActionTriggered("restartWindows");
-    }
+    else if (action.startsWith("restartInto:")) restartInto(action.section(QLatin1Char(':'), 1));
     else if (action == "shutdown" || action == "poweroff") shutdownSystem();
     else if (action == "logout") logoutSession();
 }
@@ -2019,7 +2289,7 @@ void ShellState::initNotificationService()
         QStringLiteral("org.conjunction.Notifications"),
         QStringLiteral("NotificationAdded"),
         this,
-        SLOT(onNotificationAdded(uint,QString))
+        SLOT(onNotificationUpdated(uint,QString))
     );
     session.connect(
         QStringLiteral("org.conjunction.Notifications"),
@@ -2074,35 +2344,26 @@ void ShellState::fetchNotifications()
     onNotificationHistoryChanged();
 }
 
-void ShellState::onNotificationAdded(uint id, const QString &json)
-{
-    Q_UNUSED(id);
-    QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
-    if (doc.isObject()) {
-        QVariantMap map = doc.object().toVariantMap();
-        bool bannerVis = map.value("bannerVisible", true).toBool();
-        if (bannerVis) {
-            m_activeBanners.append(map);
-            Q_EMIT activeBannersChanged();
-        }
-    }
-    onNotificationHistoryChanged();
-}
-
 void ShellState::onNotificationUpdated(uint id, const QString &json)
 {
-    QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
-    if (doc.isObject()) {
-        QVariantMap map = doc.object().toVariantMap();
-        for (int i = 0; i < m_activeBanners.size(); ++i) {
-            if (m_activeBanners[i].toMap().value("id").toUInt() == id) {
-                m_activeBanners[i] = map;
-                Q_EMIT activeBannersChanged();
-                break;
-            }
+    const auto doc = QJsonDocument::fromJson(json.toUtf8());
+    if (!doc.isObject()) return;
+    const auto item = doc.object().toVariantMap();
+    // A replacement can change urgency or arrive after Do Not Disturb changes.
+    if (!item.value("bannerVisible", true).toBool()) {
+        onNotificationRemoved(id);
+        return;
+    }
+    for (auto &banner : m_activeBanners) {
+        if (banner.toMap().value("id").toUInt() == id) {
+            banner = item;
+            Q_EMIT activeBannersChanged();
+            return;
         }
     }
-    onNotificationHistoryChanged();
+    m_activeBanners.append(item);
+    Q_EMIT activeBannersChanged();
+    // The daemon emits HistoryChanged separately for additions and updates.
 }
 
 void ShellState::onNotificationRemoved(uint id)
@@ -2118,25 +2379,27 @@ void ShellState::onNotificationRemoved(uint id)
 
 void ShellState::onNotificationHistoryChanged()
 {
-    QDBusMessage msg = QDBusMessage::createMethodCall(
+    // Refresh the cache without delaying the slide or reintroducing cleared rows.
+    const auto request = ++m_historyRequest;
+    const auto msg = QDBusMessage::createMethodCall(
         QStringLiteral("org.conjunction.Notifications"),
         QStringLiteral("/org/conjunction/Notifications"),
         QStringLiteral("org.conjunction.Notifications"),
         QStringLiteral("GetHistoryJson")
     );
-    QDBusMessage reply = QDBusConnection::sessionBus().call(msg, QDBus::Block, 500);
-    if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
-        QString json = reply.arguments().at(0).toString();
-        QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
-        if (doc.isArray()) {
-            QVariantList list;
-            for (const auto &val : doc.array()) {
-                list.append(val.toObject().toVariantMap());
-            }
-            m_notificationHistory = list;
-            Q_EMIT notificationHistoryChanged();
-        }
-    }
+    auto *pending = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(msg, 1500), this);
+    connect(pending, &QDBusPendingCallWatcher::finished, this, [this, request](QDBusPendingCallWatcher *call) {
+        call->deleteLater();
+        if (request != m_historyRequest) return;
+        const QDBusPendingReply<QString> reply = *call;
+        if (reply.isError()) return;
+        const auto doc = QJsonDocument::fromJson(reply.value().toUtf8());
+        if (!doc.isArray()) return;
+        const auto list = doc.array().toVariantList();
+        if (m_notificationHistory == list) return;
+        m_notificationHistory = list;
+        Q_EMIT notificationHistoryChanged();
+    });
 }
 
 void ShellState::syncPortalAppearance()
@@ -2268,24 +2531,30 @@ void ShellState::setNotchBar(bool notch)
     }
 }
 
-bool ShellState::hasWindowsDualBoot() const
+QVariantList ShellState::otherSystems() const
 {
-    return m_windowsEfiEntryFound && m_windowsBootMenuEnabled;
+    return m_windowsBootMenuEnabled ? m_otherSystems : QVariantList();
 }
 
-void ShellState::probeWindowsDualBoot()
+// Windows, another Linux, macOS...: whatever the firmware can start besides Conjunction.
+void ShellState::probeOtherSystems()
 {
-    m_windowsEfiEntryFound = false;
-    if (!QDir(QStringLiteral("/sys/firmware/efi")).exists()
-        || !QFile::exists(QStringLiteral("/usr/bin/conj-reboot-windows"))) {
-        return;
-    }
-    QProcess p;
-    p.start(QStringLiteral("/usr/bin/conj-reboot-windows"), {QStringLiteral("--check")});
-    if (p.waitForFinished(600) && p.exitCode() == 0) {
-        m_windowsEfiEntryFound = true;
-        Q_EMIT windowsDualBootChanged();
-    }
+    if (!QDir(QStringLiteral("/sys/firmware/efi")).exists()) return;
+    auto *p = new QProcess(this);
+    connect(p, &QProcess::finished, this, [this, p](int code, QProcess::ExitStatus) {
+        p->deleteLater();
+        if (code != 0) return;
+        m_otherSystems = QJsonDocument::fromJson(p->readAllStandardOutput()).array().toVariantList();
+        Q_EMIT otherSystemsChanged();
+    });
+    connect(p, &QProcess::errorOccurred, p, &QObject::deleteLater);
+    p->start(QStringLiteral("/usr/bin/conj-dualboot"), {QStringLiteral("others")});
+}
+
+void ShellState::restartInto(const QString &entry)
+{
+    QProcess::startDetached(QStringLiteral("pkexec"), {QStringLiteral("/usr/bin/conj-reboot-to"), entry});
+    Q_EMIT systemActionTriggered("restartInto");
 }
 
 bool ShellState::quickLookVisible() const { return m_quickLookVisible; }
@@ -2543,6 +2812,25 @@ void ShellState::setLayerShellMode(bool enabled)
     }
 }
 
+// Region changes and snapshots run on the GUI thread or while it is blocked
+// for synchronization. A swap on the render thread can race a GUI unmap, so
+// cancellation and submission of the legacy D-Bus message share one lock.
+struct ShellGlassFrame {
+    QMap<QString, ShellGlassRect> regions;
+    bool dirty = true;
+    bool native = false;
+    QMutex mutex;
+    QDBusMessage pending;
+    QDBusMessage message(const QString &tag) const;
+};
+
+std::shared_ptr<ShellGlassFrame> ShellState::glassFrame(const QString &tag)
+{
+    auto &frame = m_glassFrames[tag];
+    if (!frame) frame = std::make_shared<ShellGlassFrame>();
+    return frame;
+}
+
 void ShellState::bindLayerShell(QObject *windowObj, const QString &role, int exclusiveZone)
 {
 #ifdef HAVE_LAYERSHELLQT
@@ -2550,6 +2838,35 @@ void ShellState::bindLayerShell(QObject *windowObj, const QString &role, int exc
     if (!w || !m_layerShellMode) return;
     auto *ls = LayerShellQt::Window::get(w);
     if (!ls) return;
+    if (auto *window = qobject_cast<QQuickWindow *>(w); window && role != QLatin1String("background")) {
+        auto frame = glassFrame(role);
+        connect(window, &QWindow::visibleChanged, this, [frame] { frame->dirty = true; });
+#ifdef HAVE_WAYLAND_GLASS
+        auto *client = new GlassClient(window);
+        connect(client, &GlassClient::activeChanged, window, [window, frame] {
+            frame->dirty = true;
+            window->update();
+        });
+#endif
+        // All GlassSurface items have reported afterAnimating by this point.
+        // Queue their geometry on the same display before Qt commits the buffer.
+        connect(window, &QQuickWindow::beforeSynchronizing, window, [=] {
+            if (!frame->dirty) return;
+            frame->dirty = false;
+            QMutexLocker lock(&frame->mutex);
+#ifdef HAVE_WAYLAND_GLASS
+            frame->native = client->submit(frame->regions);
+#endif
+            frame->pending = frame->native ? QDBusMessage() : frame->message(role);
+        }, Qt::DirectConnection);
+        connect(window, &QQuickWindow::frameSwapped, window, [frame] {
+            QMutexLocker lock(&frame->mutex);
+            if (frame->pending.type() != QDBusMessage::InvalidMessage) {
+                QDBusConnection::sessionBus().send(frame->pending);
+                frame->pending = QDBusMessage();
+            }
+        }, Qt::DirectConnection);
+    }
     if (role == QStringLiteral("topbar")) {
         ls->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft | LayerShellQt::Window::AnchorRight));
         ls->setLayer(LayerShellQt::Window::LayerTop);
@@ -2558,19 +2875,21 @@ void ShellState::bindLayerShell(QObject *windowObj, const QString &role, int exc
         // app; with OnDemand the app went inactive (grey traffic lights) and the menu
         // bar lost track of which app it belongs to.
         ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
-        ls->setScope(QStringLiteral("conjunction-topbar"));
+        // KWin maps the Wayland layer scope to a window type. It does not
+        // expose the QWindow title on these surfaces.
+        ls->setScope(QStringLiteral("dock"));
     } else if (role == QStringLiteral("background")) {
         ls->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorBottom | LayerShellQt::Window::AnchorLeft | LayerShellQt::Window::AnchorRight));
         ls->setLayer(LayerShellQt::Window::LayerBackground);
         ls->setExclusiveZone(-1);
         ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
-        ls->setScope(QStringLiteral("conjunction-background"));
+        ls->setScope(QStringLiteral("desktop"));
     } else if (role == QStringLiteral("dock")) {
         ls->setAnchors(LayerShellQt::Window::AnchorBottom);
         ls->setLayer(LayerShellQt::Window::LayerTop);
         ls->setExclusiveZone(exclusiveZone);
         ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
-        ls->setScope(QStringLiteral("conjunction-dock"));
+        ls->setScope(QStringLiteral("dock"));
     } else {
         ls->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorBottom | LayerShellQt::Window::AnchorLeft | LayerShellQt::Window::AnchorRight));
         ls->setLayer(LayerShellQt::Window::LayerOverlay);
@@ -2699,29 +3018,51 @@ void ShellState::emptyTrash()
     refreshTrashState();
 }
 
-void ShellState::setLayerKeyboardExclusive(QObject *windowObj, bool exclusive)
+void ShellState::setLayerInputRects(QObject *windowObj, const QVariantList &rects)
+{
+    auto *w = qobject_cast<QWindow *>(windowObj);
+    if (!w || !m_layerShellMode) return;
+    const QRect bounds(QPoint(), w->size());
+    QRegion mask;
+    for (const auto &rect : rects)
+        mask += rect.toRectF().toAlignedRect().intersected(bounds);
+    // An empty QRegion resets the Wayland input region to the entire window.
+    // A nonempty region just outside the window accepts no pointer events.
+    if (mask.isEmpty()) {
+        mask = QRegion(-1, -1, 1, 1);
+    } else if (mask == QRegion(bounds)) {
+        mask = QRegion();
+    }
+    if (mask != w->mask()) w->setMask(mask);
+}
+
+void ShellState::setLayerKeyboardExclusive(QObject *windowObj, bool exclusive, bool interactive)
 {
 #ifdef HAVE_LAYERSHELLQT
     auto *w = qobject_cast<QWindow *>(windowObj);
     if (!w || !m_layerShellMode) return;
     auto *ls = LayerShellQt::Window::get(w);
     if (!ls) return;
-    ls->setKeyboardInteractivity(exclusive
-        ? LayerShellQt::Window::KeyboardInteractivityExclusive
-        : LayerShellQt::Window::KeyboardInteractivityOnDemand);
+    auto mode = LayerShellQt::Window::KeyboardInteractivityNone;
+    if (interactive) {
+        mode = exclusive ? LayerShellQt::Window::KeyboardInteractivityExclusive
+                         : LayerShellQt::Window::KeyboardInteractivityOnDemand;
+    }
+    ls->setKeyboardInteractivity(mode);
 #else
     Q_UNUSED(windowObj)
     Q_UNUSED(exclusive)
+    Q_UNUSED(interactive)
 #endif
 }
 
 void ShellState::registerGlassRegion(const QString &windowTag, const QString &regionId,
                                      double x, double y, double w, double h,
                                      double radius, bool isClear, int cornerMode,
-                                     const QString &tint)
+                                     const QString &tint, double opacity)
 {
     if (windowTag.isEmpty() || regionId.isEmpty()) return;
-    if (w < 2.0 || h < 2.0) {
+    if (w < 2.0 || h < 2.0 || opacity <= 0.0) {
         unregisterGlassRegion(windowTag, regionId);
         return;
     }
@@ -2731,85 +3072,59 @@ void ShellState::registerGlassRegion(const QString &windowTag, const QString &re
     r.w = w;
     r.h = h;
     r.radius = radius;
+    r.opacity = qBound(0.0, opacity, 1.0);
     r.isClear = isClear;
     r.cornerMode = cornerMode;
     r.tint = tint;
-    m_glassRegions[windowTag][regionId] = r;
-    m_dirtyGlassTags.insert(windowTag);
-    if (!m_glassFlushTimer->isActive()) {
-        m_glassFlushTimer->start();
-    }
+    auto frame = glassFrame(windowTag);
+    frame->regions[regionId] = r;
+    frame->dirty = true;
 }
 
 void ShellState::unregisterGlassRegion(const QString &windowTag, const QString &regionId)
 {
-    if (!m_glassRegions.contains(windowTag)) return;
-    if (m_glassRegions[windowTag].remove(regionId) > 0) {
-        m_dirtyGlassTags.insert(windowTag);
-        if (!m_glassFlushTimer->isActive()) {
-            m_glassFlushTimer->start();
-        }
-    }
+    auto frame = m_glassFrames.value(windowTag);
+    if (frame && frame->regions.remove(regionId)) frame->dirty = true;
 }
 
 void ShellState::clearGlassRegions(const QString &windowTag)
 {
-    m_glassRegions.remove(windowTag);
-    m_dirtyGlassTags.remove(windowTag);
-    if (!m_layerShellMode) return;
+    auto frame = m_glassFrames.value(windowTag);
+    if (!frame) return;
+    frame->regions.clear();
+    frame->dirty = true;
+    QMutexLocker lock(&frame->mutex);
+    frame->pending = QDBusMessage();
+    if (m_layerShellMode && !frame->native) QDBusConnection::sessionBus().send(frame->message(windowTag));
+}
+
+QDBusMessage ShellGlassFrame::message(const QString &tag) const
+{
     QDBusMessage msg = QDBusMessage::createMethodCall(
         QStringLiteral("org.kde.KWin"),
         QStringLiteral("/org/conjunction/KWin/LiquidGlass"),
         QStringLiteral("org.conjunction.KWin.LiquidGlass"),
-        QStringLiteral("ClearRegions"));
-    msg << windowTag;
-    QDBusConnection::sessionBus().asyncCall(msg);
-}
-
-void ShellState::flushGlassRegions()
-{
-    if (!m_layerShellMode || m_dirtyGlassTags.isEmpty()) {
-        m_dirtyGlassTags.clear();
-        return;
+        regions.isEmpty() ? QStringLiteral("ClearRegions") : QStringLiteral("SetRegions"));
+    msg << tag;
+    if (regions.isEmpty()) return msg;
+    QJsonArray arr;
+    for (auto it = regions.constBegin(); it != regions.constEnd(); ++it) {
+        const ShellGlassRect &r = it.value();
+        QJsonObject o;
+        o["x"] = r.x;
+        o["y"] = r.y;
+        o["w"] = r.w;
+        o["h"] = r.h;
+        o["radius"] = r.radius;
+        o["opacity"] = r.opacity;
+        o["clear"] = r.isClear;
+        o["isClear"] = r.isClear;
+        o["cornerMode"] = r.cornerMode;
+        if (!r.tint.isEmpty()) o["tint"] = r.tint;
+        arr.append(o);
     }
-    const QSet<QString> tags = m_dirtyGlassTags;
-    m_dirtyGlassTags.clear();
-
-    for (const QString &tag : tags) {
-        const auto regions = m_glassRegions.value(tag);
-        if (regions.isEmpty()) {
-            QDBusMessage msg = QDBusMessage::createMethodCall(
-                QStringLiteral("org.kde.KWin"),
-                QStringLiteral("/org/conjunction/KWin/LiquidGlass"),
-                QStringLiteral("org.conjunction.KWin.LiquidGlass"),
-                QStringLiteral("ClearRegions"));
-            msg << tag;
-            QDBusConnection::sessionBus().asyncCall(msg);
-            continue;
-        }
-        QJsonArray arr;
-        for (auto it = regions.constBegin(); it != regions.constEnd(); ++it) {
-            const ShellGlassRect &r = it.value();
-            QJsonObject o;
-            o["x"] = r.x;
-            o["y"] = r.y;
-            o["w"] = r.w;
-            o["h"] = r.h;
-            o["radius"] = r.radius;
-            o["clear"] = r.isClear;
-            o["isClear"] = r.isClear;
-            o["cornerMode"] = r.cornerMode;
-            if (!r.tint.isEmpty()) o["tint"] = r.tint;
-            arr.append(o);
-        }
-        QDBusMessage msg = QDBusMessage::createMethodCall(
-            QStringLiteral("org.kde.KWin"),
-            QStringLiteral("/org/conjunction/KWin/LiquidGlass"),
-            QStringLiteral("org.conjunction.KWin.LiquidGlass"),
-            QStringLiteral("SetRegions"));
-        msg << tag << QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
-        QDBusConnection::sessionBus().asyncCall(msg);
-    }
+    msg << QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    return msg;
 }
 
 void ShellState::reportWindowDockRect(const QString &windowId, double x, double y, double w, double h)
@@ -2941,63 +3256,60 @@ void ShellState::mediaPrevious()
 
 void ShellState::pollMprisMedia()
 {
-    QDBusConnectionInterface *iface = QDBusConnection::sessionBus().interface();
-    if (!iface) return;
-    const QStringList services = iface->registeredServiceNames().value();
-    QString found;
-    for (const QString &s : services) {
-        if (s.startsWith(QLatin1String("org.mpris.MediaPlayer2."))) {
-            found = s;
-            break;
+    // Opening Control Center, the hardware timer and playback actions can overlap.
+    // Neither bus discovery nor introspecting a slow player may block a frame.
+    const auto poll = ++m_mediaPoll;
+    const auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) return;
+    const auto list = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("ListNames"));
+    auto *names = new QDBusPendingCallWatcher(bus.asyncCall(list, 1500), this);
+    connect(names, &QDBusPendingCallWatcher::finished, this, [this, poll, bus](QDBusPendingCallWatcher *call) {
+        call->deleteLater();
+        const QDBusPendingReply<QStringList> reply = *call;
+        if (poll != m_mediaPoll || reply.isError()) return;
+        const auto services = reply.value();
+        for (const auto &service : services) {
+            if (!service.startsWith(QLatin1String("org.mpris.MediaPlayer2."))) continue;
+            auto get = QDBusMessage::createMethodCall(
+                service, QStringLiteral("/org/mpris/MediaPlayer2"),
+                QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("GetAll"));
+            get << QStringLiteral("org.mpris.MediaPlayer2.Player");
+            auto *properties = new QDBusPendingCallWatcher(bus.asyncCall(get, 1500), this);
+            connect(properties, &QDBusPendingCallWatcher::finished, this,
+                    [this, poll, service](QDBusPendingCallWatcher *result) {
+                result->deleteLater();
+                if (poll != m_mediaPoll) return;
+                const QDBusPendingReply<QVariantMap> data = *result;
+                if (data.isValid()) applyMediaState(service, data.value());
+                else if (service != m_mprisService) applyMediaState({}, {});
+            });
+            return;
         }
-    }
-    if (found.isEmpty()) {
-        if (m_mediaAvailable) {
-            m_mediaAvailable = false;
-            m_mediaPlaying = false;
-            m_mediaTitle.clear();
-            m_mediaArtist.clear();
-            m_mprisService.clear();
-            Q_EMIT mediaChanged();
-        }
-        return;
-    }
-    m_mprisService = found;
-    QDBusInterface props(found, QStringLiteral("/org/mpris/MediaPlayer2"),
-                         QStringLiteral("org.freedesktop.DBus.Properties"),
-                         QDBusConnection::sessionBus());
-    QDBusReply<QDBusVariant> statusReply = props.call(
-        QStringLiteral("Get"), QStringLiteral("org.mpris.MediaPlayer2.Player"), QStringLiteral("PlaybackStatus"));
-    const bool playing = statusReply.isValid()
-                         && statusReply.value().variant().toString().compare(QLatin1String("Playing"), Qt::CaseInsensitive) == 0;
+        applyMediaState({}, {});
+    });
+}
 
-    QDBusReply<QDBusVariant> metaReply = props.call(
-        QStringLiteral("Get"), QStringLiteral("org.mpris.MediaPlayer2.Player"), QStringLiteral("Metadata"));
-    QString title;
-    QString artist;
-    if (metaReply.isValid()) {
-        const QVariant v = metaReply.value().variant();
-        QVariantMap map;
-        if (v.canConvert<QDBusArgument>()) {
-            const QDBusArgument arg = v.value<QDBusArgument>();
-            arg >> map;
-        } else {
-            map = v.toMap();
-        }
-        title = map.value(QStringLiteral("xesam:title")).toString();
-        const QStringList artists = map.value(QStringLiteral("xesam:artist")).toStringList();
-        artist = artists.isEmpty() ? map.value(QStringLiteral("xesam:artist")).toString() : artists.join(QStringLiteral(", "));
-    }
-    if (title.isEmpty()) {
-        title = found.mid(QStringLiteral("org.mpris.MediaPlayer2.").size());
-    }
-    if (!m_mediaAvailable || m_mediaPlaying != playing || m_mediaTitle != title || m_mediaArtist != artist) {
-        m_mediaAvailable = true;
-        m_mediaPlaying = playing;
-        m_mediaTitle = title;
-        m_mediaArtist = artist;
-        Q_EMIT mediaChanged();
-    }
+void ShellState::applyMediaState(const QString &service, const QVariantMap &properties)
+{
+    const bool playing = properties.value(QStringLiteral("PlaybackStatus")).toString()
+                             .compare(QLatin1String("Playing"), Qt::CaseInsensitive) == 0;
+    const auto metadata = qdbus_cast<QVariantMap>(properties.value(QStringLiteral("Metadata")));
+    QString title = metadata.value(QStringLiteral("xesam:title")).toString();
+    if (title.isEmpty() && !service.isEmpty()) title = service.mid(QStringLiteral("org.mpris.MediaPlayer2.").size());
+    const QVariant artistValue = metadata.value(QStringLiteral("xesam:artist"));
+    const auto artists = artistValue.toStringList();
+    const QString artist = artists.isEmpty() ? artistValue.toString() : artists.join(QStringLiteral(", "));
+    m_mprisService = service;
+    const bool available = !service.isEmpty();
+    if (m_mediaAvailable == available && m_mediaPlaying == playing && m_mediaTitle == title && m_mediaArtist == artist)
+        return;
+    m_mediaAvailable = available;
+    m_mediaPlaying = playing;
+    m_mediaTitle = title;
+    m_mediaArtist = artist;
+    Q_EMIT mediaChanged();
 }
 
 void ShellState::pollBattery()
@@ -3067,8 +3379,15 @@ void ShellState::refreshHardwareState()
     pollBacklight();
     pollMprisMedia();
 
-    // Real PipeWire volume via wpctl (non-blocking fast query)
-    auto *volProc = new QProcess(this);
+    // Missing tools emit FailedToStart without the finished signal.
+    auto startProbe = [this] {
+        auto *probe = new QProcess(this);
+        connect(probe, &QProcess::errorOccurred, probe, [probe](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) probe->deleteLater();
+        });
+        return probe;
+    };
+    auto *volProc = startProbe();
     connect(volProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, volProc](int code, QProcess::ExitStatus) {
                 if (code == 0) {
@@ -3091,7 +3410,7 @@ void ShellState::refreshHardwareState()
     volProc->start(QStringLiteral("wpctl"), {QStringLiteral("get-volume"), QStringLiteral("@DEFAULT_AUDIO_SINK@")});
 
     // Real NetworkManager device state via nmcli
-    auto *nmProc = new QProcess(this);
+    auto *nmProc = startProbe();
     connect(nmProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, nmProc](int code, QProcess::ExitStatus) {
                 if (code == 0) {

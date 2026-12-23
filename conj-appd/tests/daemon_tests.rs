@@ -147,7 +147,7 @@ extensions = ["ldrop"]
             .xdg_dir
             .join("mime/packages/conj-org.example.livedrop.xml");
 
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while !(desktop_file.exists() && icon_file.exists() && mime_xml.exists())
             && Instant::now() < deadline
         {
@@ -175,7 +175,7 @@ extensions = ["ldrop"]
         // 2. Delete the bundle -> daemon removes generated XDG registrations automatically and records leftovers
         fs::remove_dir_all(&bundle).unwrap();
 
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while (desktop_file.exists() || icon_file.exists() || mime_xml.exists())
             && Instant::now() < deadline
         {

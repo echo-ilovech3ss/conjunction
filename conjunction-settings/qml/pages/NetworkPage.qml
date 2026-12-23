@@ -27,7 +27,7 @@ ScrollView {
 
         Text {
             Layout.fillWidth: true
-            text: "Wi-Fi connections, network status, and IP configuration."
+            text: "Wi-Fi connections and internet status."
             font: Typography.body
             color: Theme.textSecondary
             Layout.leftMargin: 4
@@ -64,7 +64,7 @@ ScrollView {
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: NetworkBackend.isWirelessEnabled ? ("Connected to " + NetworkBackend.activeSsid + " (" + NetworkBackend.ipAddress + ")") : "Wi-Fi adapter is turned off"
+                        text: NetworkBackend.isWirelessEnabled ? ("Connected to " + NetworkBackend.activeSsid + " (" + NetworkBackend.ipAddress + ")") : "Wi-Fi is turned off"
                         font: Typography.caption
                         color: Theme.textSecondary
                         elide: Text.ElideRight

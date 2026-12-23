@@ -1,5 +1,6 @@
 module Conjunction.Shell
 ShellWindow 1.0 ShellWindow.qml
+OverlayPanel 1.0 OverlayPanel.qml
 TopBar 1.0 TopBar.qml
 Dock 1.0 Dock.qml
 TrafficLights 1.0 TrafficLights.qml

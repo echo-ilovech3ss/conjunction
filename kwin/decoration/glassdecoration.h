@@ -59,6 +59,8 @@ private Q_SLOTS:
 
 private:
     QRectF clusterHitRect() const;
+    // The window draws its own header, including the three window buttons (Conjunction Files).
+    bool integratedHeader() const;
     qreal titleBarHeight() const;
     void createButtons();
 

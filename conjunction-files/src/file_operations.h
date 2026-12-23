@@ -24,6 +24,8 @@ public:
     Q_INVOKABLE bool moveItems(const QStringList &sources, const QString &destDir);
     Q_INVOKABLE bool removeApplication(const QString &appPathOrId, bool removeData);
     Q_INVOKABLE QVariantMap getFileInfo(const QString &filePath);
+    // "412 GB available" for the disk holding path.
+    Q_INVOKABLE QString freeSpace(const QString &path) const;
     Q_INVOKABLE bool ejectVolume(const QString &mountPoint);
     Q_INVOKABLE bool installAppBundle(const QString &bundlePath, const QString &destApplicationsDir);
 

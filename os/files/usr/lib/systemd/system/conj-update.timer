@@ -1,0 +1,12 @@
+[Unit]
+Description=Conjunction: check for system updates in the background
+Documentation=https://github.com/echo-ilovech3ss/conjunction
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=6h
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

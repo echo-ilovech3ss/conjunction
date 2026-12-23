@@ -142,6 +142,7 @@ ApplicationWindow {
                         if (SettingsManager.searchQuery.length > 0) return searchComponent;
                         switch (SettingsManager.activePage) {
                         case "about": return aboutComponent;
+                        case "updates": return updatesComponent;
                         case "windows": return windowsComponent;
                         case "appearance": return appearanceComponent;
                         case "default-apps": return defaultAppsComponent;
@@ -158,6 +159,7 @@ ApplicationWindow {
 
                 Component { id: searchComponent; Pages.SearchResultsPage {} }
                 Component { id: aboutComponent; Pages.GeneralAboutPage {} }
+                Component { id: updatesComponent; Pages.UpdatesPage {} }
                 Component { id: windowsComponent; Pages.WindowsCompatPage {} }
                 Component { id: appearanceComponent; Pages.AppearancePage {} }
                 Component { id: defaultAppsComponent; Pages.DefaultAppsPage {} }

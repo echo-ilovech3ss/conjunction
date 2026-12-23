@@ -5,12 +5,13 @@ import QtQuick.Controls as QQC2
 import Conjunction.Design 1.0
 import Conjunction.Controls 1.0
 
-// SPEC §4.7 Conjunction Files Window: 216 pt Glass Sidebar, 54 pt ScrollPocket Toolbar,
-// Icon / List / Column / Gallery Views (Cmd+1..4), Inspector (260 pt), Path Bar & Status Bar
+// One window, two panes: a full-height sidebar with the window buttons, and the folder with a
+// single header row above it and one quiet line below. The window has no separate title bar
+// (see integratedHeader() in kwin/decoration).
 Window {
     id: window
-    width: (typeof initialWidth !== "undefined" && initialWidth > 0) ? initialWidth : 980
-    height: (typeof initialHeight !== "undefined" && initialHeight > 0) ? initialHeight : 620
+    width: (typeof initialWidth !== "undefined" && initialWidth > 0) ? initialWidth : 1000
+    height: (typeof initialHeight !== "undefined" && initialHeight > 0) ? initialHeight : 640
     minimumWidth: 720
     minimumHeight: 450
     visible: true
@@ -32,7 +33,6 @@ Window {
         return 0;
     }
     property bool showPathBar: true
-    property bool showStatusBar: true
     property bool showInspector: viewMode === 3
 
     function syncAppearance() {
@@ -133,7 +133,8 @@ Window {
         Shortcut { sequences: ["Ctrl+N", "Cmd+N"]; onActivated: FileOps.createFolder(FilesModel.currentPath, "untitled folder") }
         Shortcut { sequences: ["Ctrl+E", "Cmd+E"]; onActivated: window.ejectCurrentOrSelected("") }
         Shortcut { sequences: ["Ctrl+Alt+P", "Cmd+Alt+P"]; onActivated: window.showPathBar = !window.showPathBar }
-        Shortcut { sequences: ["Ctrl+/", "Cmd+/"]; onActivated: window.showStatusBar = !window.showStatusBar }
+        Shortcut { sequences: ["Ctrl+W"]; onActivated: window.close() }
+        Shortcut { sequences: ["Ctrl+H"]; onActivated: FilesModel.showHidden = !FilesModel.showHidden }
         Shortcut { sequences: ["Alt+Left", "Ctrl+[", "Cmd+["]; onActivated: FilesModel.goBack() }
         Shortcut { sequences: ["Alt+Right", "Ctrl+]", "Cmd+]"]; onActivated: FilesModel.goForward() }
         Shortcut { sequences: ["Ctrl+Up", "Cmd+Up"]; onActivated: FilesModel.cdUp() }
@@ -146,43 +147,55 @@ Window {
         }
     }
 
-    ColumnLayout {
+    QQC2.SplitView {
         anchors.fill: parent
-        spacing: 0
+        orientation: Qt.Horizontal
 
-        // Integrated Conjunction Toolbar (54 pt + ScrollPocket)
-        FilesToolbar {
-            id: toolbar
-            Layout.fillWidth: true
-            currentViewIndex: window.viewMode
-            inspectorOpen: window.showInspector
-            onViewModeChanged: (mode) => window.viewMode = mode
-            onNewFolderRequested: FileOps.createFolder(FilesModel.currentPath, "untitled folder")
-            onGetInfoRequested: window.triggerGetInfo()
-            onEjectRequested: window.ejectCurrentOrSelected("")
-            onToggleInspectorRequested: window.showInspector = !window.showInspector
+        handle: Rectangle {
+            id: splitHandle
+            implicitWidth: 1
+            color: Theme.isDark ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(0, 0, 0, 0.10)
+            containmentMask: Item {
+                x: -4
+                width: 9
+                height: splitHandle.height
+            }
         }
 
-        QQC2.SplitView {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            orientation: Qt.Horizontal
+        FilesSidebar {
+            id: sidebar
+            QQC2.SplitView.preferredWidth: 212
+            QQC2.SplitView.minimumWidth: 170
+            QQC2.SplitView.maximumWidth: 300
+            onLocationSelected: (path) => ColumnModel.resetToPath(path)
+            onEjectRequested: (mp) => window.ejectCurrentOrSelected(mp)
+        }
 
-            // Left 216 pt Glass Navigation Sidebar
-            FilesSidebar {
-                id: sidebar
-                QQC2.SplitView.preferredWidth: 216
-                QQC2.SplitView.minimumWidth: 180
-                QQC2.SplitView.maximumWidth: 280
-                onLocationSelected: (path) => ColumnModel.resetToPath(path)
-                onEjectRequested: (mp) => window.ejectCurrentOrSelected(mp)
+        Rectangle {
+            QQC2.SplitView.fillWidth: true
+            color: Theme.textBackgroundColor
+
+            FilesToolbar {
+                id: toolbar
+                anchors { left: parent.left; right: parent.right; top: parent.top }
+                height: implicitHeight
+                currentViewIndex: window.viewMode
+                inspectorOpen: window.showInspector
+                onViewModeChanged: (mode) => window.viewMode = mode
+                onNewFolderRequested: FileOps.createFolder(FilesModel.currentPath, "untitled folder")
+                onEjectRequested: window.ejectCurrentOrSelected("")
+                onToggleInspectorRequested: window.showInspector = !window.showInspector
             }
 
-            // Primary Content View Area
             Rectangle {
-                QQC2.SplitView.fillWidth: true
-                Layout.fillHeight: true
-                color: isDarkTheme ? "#1E1E1E" : "#FFFFFF"
+                anchors { left: parent.left; right: parent.right; bottom: toolbar.bottom }
+                height: 1
+                color: Theme.separatorColor
+            }
+
+            Item {
+                id: content
+                anchors { left: parent.left; right: inspector.left; top: toolbar.bottom; bottom: pathBar.top }
                 clip: true
 
                 FilesIconView {
@@ -222,131 +235,164 @@ Window {
                     onGetInfoRequested: (it) => window.triggerGetInfo(it)
                     onQuickLookRequested: (it) => window.triggerQuickLook(it)
                 }
+
+                Column {
+                    anchors.centerIn: parent
+                    width: parent.width - 60
+                    spacing: 6
+                    visible: FilesModel.count === 0 && window.viewMode !== 2
+                    readonly property bool inTrash: FilesModel.currentPath.endsWith("/Trash/files")
+                    readonly property bool inApps: FilesModel.currentPath.endsWith("/Applications")
+
+                    Icon {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        name: FilesModel.searchFilter !== "" ? "search" : (parent.inTrash ? "trash" : (parent.inApps ? "apps" : "folder-open"))
+                        size: 48
+                        opsz: 48
+                        weight: 300
+                        color: Theme.tertiaryLabelColor
+                    }
+                    Text {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        color: Theme.secondaryLabelColor
+                        font: Typography.title3SemiBold
+                        text: FilesModel.searchFilter !== "" ? "Nothing here matches “" + FilesModel.searchFilter + "”"
+                              : (parent.inTrash ? "Trash is empty" : (parent.inApps ? "No added apps yet" : "This folder is empty"))
+                    }
+                    Text {
+                        width: parent.width
+                        visible: parent.inApps && FilesModel.searchFilter === ""
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        color: Theme.tertiaryLabelColor
+                        font: Typography.body
+                        text: "Get apps from Software, or open one you downloaded."
+                    }
+                }
             }
 
-            // Optional 260 pt Right Preview Inspector Pane (SPEC §4.7)
-            Rectangle {
+            // Details of the selected item, or of this folder.
+            Item {
+                id: inspector
+                anchors { right: parent.right; top: toolbar.bottom; bottom: pathBar.top }
+                width: visible ? 250 : 0
                 visible: window.showInspector
-                QQC2.SplitView.preferredWidth: 260
-                QQC2.SplitView.minimumWidth: 220
-                QQC2.SplitView.maximumWidth: 320
-                Layout.fillHeight: true
-                color: isDarkTheme ? "#252527" : "#F5F5F7"
 
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    width: 1
-                    color: Theme.separatorColor
-                }
+                readonly property var item: visible ? window.getActiveSelectedItem() : null
 
-                readonly property var inspItem: window.getActiveSelectedItem()
+                Rectangle { width: 1; height: parent.height; color: Theme.separatorColor }
 
                 ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 18
-                    spacing: 12
+                    anchors { fill: parent; margins: 20; topMargin: 28 }
+                    spacing: 8
 
-                    Rectangle {
+                    Image {
                         Layout.alignment: Qt.AlignHCenter
-                        width: 112; height: 112; radius: 14
-                        color: isDarkTheme ? Qt.rgba(1,1,1,0.06) : Qt.rgba(0,0,0,0.04)
-                        Image {
-                            anchors.centerIn: parent
-                            width: 72; height: 72
-                            source: parent.parent.parent.inspItem ? ("image://icon/" + parent.parent.parent.inspItem.iconName) : "image://icon/folder"
-                            fillMode: Image.PreserveAspectFit
-                        }
+                        Layout.preferredWidth: 112
+                        Layout.preferredHeight: 112
+                        sourceSize: Qt.size(224, 224)
+                        fillMode: Image.PreserveAspectFit
+                        source: inspector.item && inspector.item.bundleIcon
+                                ? "file://" + inspector.item.bundleIcon
+                                : "image://icon/" + (inspector.item ? inspector.item.iconName : "folder")
                     }
-
                     Text {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: parent.parent.inspItem ? parent.parent.inspItem.name : title
+                        Layout.topMargin: 6
+                        text: inspector.item ? (inspector.item.isAppBundle ? inspector.item.name.replace(/\.app$/i, "") : inspector.item.name) : window.title
                         color: Theme.labelColor
-                        font: Typography.headlineBold
+                        font: Typography.title3SemiBold
                         horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                        maximumLineCount: 3
                         elide: Text.ElideRight
                     }
-
                     Text {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: parent.parent.inspItem ? ((parent.parent.inspItem.mimeType || "") + " — " + (parent.parent.inspItem.sizeFormatted || "")) : (FilesModel.count + " items")
-                        color: Theme.secondaryLabelColor
-                        font: Typography.caption1
-                        elide: Text.ElideRight
-                        horizontalAlignment: Text.AlignHCenter
-                    }
-
-                    Rectangle { Layout.fillWidth: true; height: 1; color: Theme.separatorColor }
-
-                    Text {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: parent.parent.inspItem ? ("Modified: " + (parent.parent.inspItem.modifiedFormatted || "--")) : ("Path: " + FilesModel.currentPath)
+                        text: {
+                            if (!inspector.item) return FilesModel.count === 1 ? "1 item" : FilesModel.count + " items";
+                            var size = inspector.item.isDir ? "" : (inspector.item.sizeFormatted || "");
+                            return (inspector.item.kind || "") + (size !== "" ? " · " + size : "");
+                        }
                         color: Theme.secondaryLabelColor
                         font: Typography.callout
+                        elide: Text.ElideRight
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!(inspector.item && inspector.item.modifiedFormatted)
+                        text: visible ? "Changed " + inspector.item.modifiedFormatted : ""
+                        color: Theme.secondaryLabelColor
+                        font: Typography.callout
+                        horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
                     }
-
                     Item { Layout.fillHeight: true }
                 }
             }
-        }
 
-        // Toggleable Breadcrumb Path Bar (Cmd+Opt+P)
-        Rectangle {
-            visible: window.showPathBar
-            Layout.fillWidth: true
-            height: 24
-            clip: true
-            color: isDarkTheme ? "#222224" : "#F3F3F5"
-            Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: Theme.separatorColor }
-            Flickable {
-                anchors.fill: parent
-                anchors.leftMargin: 14
-                anchors.rightMargin: 14
-                contentWidth: pathRow.implicitWidth
-                contentHeight: height
-                clip: true
+            // Where you are, and how much is here.
+            Item {
+                id: pathBar
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                height: visible ? 30 : 0
+                visible: window.showPathBar
 
-                Row {
-                    id: pathRow
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 6
-                    Repeater {
-                        model: FilesModel.pathComponents
-                        delegate: Row {
-                            spacing: 6
-                            Text {
-                                text: modelData.name
-                                color: Theme.secondaryLabelColor
-                                font: Typography.caption1
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: FilesModel.setPath(modelData.path) }
+                Rectangle { width: parent.width; height: 1; color: Theme.separatorColor }
+
+                Flickable {
+                    anchors { left: parent.left; right: countLabel.left; top: parent.top; bottom: parent.bottom; leftMargin: 16; rightMargin: 16 }
+                    contentWidth: pathRow.implicitWidth
+                    contentX: Math.max(0, contentWidth - width)
+                    clip: true
+
+                    Row {
+                        id: pathRow
+                        height: parent.height
+                        spacing: 4
+                        Repeater {
+                            model: FilesModel.pathComponents
+                            delegate: Row {
+                                id: crumb
+                                required property var modelData
+                                required property int index
+                                readonly property bool last: index === FilesModel.pathComponents.length - 1
+                                height: parent.height
+                                spacing: 4
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: crumb.modelData.name
+                                    color: crumbHover.hovered && !crumb.last ? Theme.labelColor : Theme.secondaryLabelColor
+                                    font: Typography.subheadline
+                                    HoverHandler { id: crumbHover; cursorShape: Qt.PointingHandCursor }
+                                    TapHandler { onTapped: { FilesModel.setPath(crumb.modelData.path); ColumnModel.resetToPath(crumb.modelData.path); } }
+                                }
+                                Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: !crumb.last
+                                    name: "chevron-right"
+                                    size: 12
+                                    color: Theme.tertiaryLabelColor
+                                }
                             }
-                            Text { visible: index < FilesModel.pathComponents.length - 1; text: "›"; color: Theme.tertiaryLabelColor; font: Typography.caption1 }
                         }
                     }
                 }
-            }
-        }
 
-        // Toggleable Bottom Status Bar (Cmd+/)
-        Rectangle {
-            visible: window.showStatusBar
-            Layout.fillWidth: true
-            height: 24
-            color: isDarkTheme ? "#1E1E20" : "#ECECEC"
-            Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: Theme.separatorColor }
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                Text { Layout.minimumWidth: 0; elide: Text.ElideRight; text: FilesModel.count + " items"; font: Typography.caption1; color: Theme.secondaryLabelColor }
-                Item { Layout.fillWidth: true }
-                Text { Layout.minimumWidth: 0; elide: Text.ElideRight; text: "Conjunction Volume"; font: Typography.caption1; color: Theme.secondaryLabelColor }
+                Text {
+                    id: countLabel
+                    anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
+                    text: {
+                        var items = FilesModel.count === 1 ? "1 item" : FilesModel.count + " items";
+                        var free = FileOps.freeSpace(FilesModel.currentPath);
+                        return free !== "" ? items + " · " + free : items;
+                    }
+                    font: Typography.subheadline
+                    color: Theme.secondaryLabelColor
+                }
             }
         }
     }

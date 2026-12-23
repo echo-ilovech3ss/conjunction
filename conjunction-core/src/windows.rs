@@ -901,6 +901,28 @@ fsync = true\n",
     Ok(app_dir)
 }
 
+/// Detects Windows kernel-level blockers (ring-0 anti-cheat or `.sys` kernel drivers)
+/// so Conjunction honestly reports Unavailable instead of looping or crashing silently.
+pub fn detect_kernel_level_blocker(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("vgk.sys") || lower.contains("vanguard") {
+        return Some("Requires Riot Vanguard ring-0 Windows kernel driver (unsupported in Wine/Linux userspace)");
+    }
+    if lower.contains("bedaisy.sys") || lower.contains("battleye_service") && lower.contains("kernel") {
+        return Some("Requires BattlEye ring-0 Windows kernel driver (only games enabling Proton/Linux runtime support work)");
+    }
+    if lower.contains("easyanticheat_eos.sys") || lower.contains("easyanticheat.sys") {
+        return Some("Requires Easy Anti-Cheat kernel driver (works only when the publisher enables Linux/Wine EAC)");
+    }
+    if lower.contains("faceit.sys") || lower.contains("eseadriver") || lower.contains("ricochet") {
+        return Some("Requires a Windows ring-0 anti-cheat kernel driver (unsupported in Wine/Linux userspace)");
+    }
+    if lower.contains("ntoskrnl.exe") && lower.contains(".sys") {
+        return Some("Loads a Windows kernel-mode driver (.sys); ring-0 drivers cannot run in Wine userspace");
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -987,5 +1009,12 @@ mod tests {
 
         let resolved = resolve_windows_path_in_prefix(&parsed.windows_target, Path::new("/tmp/pfx"));
         assert_eq!(resolved, PathBuf::from("/tmp/pfx/drive_c/Program Files/Demo/demo.exe"));
+    }
+
+    #[test]
+    fn test_detect_kernel_level_blocker() {
+        assert!(detect_kernel_level_blocker("failed to load vgk.sys").is_some());
+        assert!(detect_kernel_level_blocker("ntoskrnl.exe missing for foo.sys").is_some());
+        assert!(detect_kernel_level_blocker("notepad.exe started fine").is_none());
     }
 }

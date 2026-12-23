@@ -1,0 +1,9 @@
+{
+  "state": "passed",
+  "summary": "Implemented read-only paired energy benchmark validator and bootstrap CI summarizer in scripts/stock-bench.py with tests/test_stock_bench.py.",
+  "revision": "feat/stock-delusional-release",
+  "environment": "Windows host Python 3.14",
+  "commands": "python -B -m pytest tests -q",
+  "observed": "52 passed in 0.76s, including synthetic 1 Wh / 30 min = 2 W, charging/missing-sensor/incomplete/switched-device rejections, and paired bootstrap CI.",
+  "evidence": ["bench-tests.txt"]
+}

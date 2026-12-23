@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QFileSystemWatcher>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include "file_item.h"
@@ -35,6 +37,7 @@ public:
         BundleIconRole,
         MimeTypeRole,
         IconNameRole,
+        KindRole,
         CanShowPackageContentsRole
     };
 
@@ -85,6 +88,9 @@ signals:
 private:
     void loadDirectory(const QString &path);
     void applyFilterAndSort();
+
+    QFileSystemWatcher m_watcher;
+    QTimer m_reload;
 
     QString m_currentPath;
     QStringList m_history;

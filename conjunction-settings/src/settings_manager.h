@@ -121,6 +121,7 @@ public:
     Q_INVOKABLE void resetShortcuts();
 
     Q_INVOKABLE void navigateTo(const QString &page, const QString &settingId = QString());
+    Q_INVOKABLE void openSystemModule(const QString &kcmId, const QString &title);
     Q_INVOKABLE void handleUrl(const QString &url);
     Q_INVOKABLE void resetSetting(const QString &key);
 

@@ -1,11 +1,11 @@
 [Desktop Entry]
-Name=Conjunction Setup Assistant
-GenericName=OS Customization Assistant
-Comment=Configure profile photo, experience mode, Windows compatibility depth, and visual style
+Name=Welcome
+GenericName=First-Time Setup
+Comment=Set up your internet, photo, look, and starter apps
 Exec=/usr/bin/conjunction-setup
 Icon=conjunction
 Terminal=false
 Type=Application
 Categories=Settings;System;
-Keywords=Setup;Profile;Avatar;Windows;Theme;Customize;
+Keywords=Setup;Welcome;Profile;Photo;Wi-Fi;Apps;Theme;
 X-Desktop-File-Install-Version=0.27

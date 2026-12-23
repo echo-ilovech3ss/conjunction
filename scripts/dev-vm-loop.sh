@@ -216,7 +216,7 @@ case "${1:-help}" in
             qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qtshadertools-devel \
             kf6-kio-devel kf6-kconfig-devel kf6-solid-devel kf6-networkmanager-qt-devel libkscreen-devel \
             kf6-kparts-devel kf6-kxmlgui-devel kf6-kcoreaddons-devel kf6-ki18n-devel kf6-kwindowsystem-devel \
-            kdecoration-devel kwin-devel libdrm-devel layer-shell-qt-devel libepoxy-devel 2>&1 | tail -n 15
+            kdecoration-devel kwin-devel libdrm-devel layer-shell-qt-devel kwayland-devel wayland-devel libepoxy-devel 2>&1 | tail -n 15
         podman exec cjbuild rpm -q kwin-devel kdecoration-devel qt6-qtshadertools-devel kf6-kwindowsystem-devel cargo
         ;;
 

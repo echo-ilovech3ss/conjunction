@@ -1,0 +1,9 @@
+{
+  "state": "passed",
+  "summary": "Completed primary-source legal and technical feasibility review for local Apple Silicon macOS guests; documented no-go for stock local emulation and enabled paired-Mac safety gates.",
+  "revision": "feat/stock-delusional-release",
+  "environment": "Windows host + WSL2 Ubuntu Rust workspace",
+  "commands": "python docs/stock/next.py check && git diff --check && cargo test --workspace --locked",
+  "observed": "Local Apple Silicon guest remains disabled in stock (local_mac_guest_status().stock_enabled == false); Apple UDIF .dmg and .app bundles are blocked from local Linux .cdmg/ELF execution.",
+  "evidence": ["decision.txt"]
+}

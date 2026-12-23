@@ -4,9 +4,27 @@ import Conjunction.Design
 import Conjunction.Controls as C
 
 // SPEC §4.5 App Launcher: 844x584 Clear Glass modal with 26 pt continuous corners
-Item {
+OverlayPanel {
     id: root
-    property Item backdropItem: null
+    sourceModel: ShellState.appCatalog
+    openDuration: Motion.launcherOpen
+    closeDuration: Motion.launcherClose
+    fadeInDuration: Motion.launcherFadeIn
+    closeEasing: Easing.OutQuad
+    // The launcher contracts past its resting size on entry. Dismissal
+    // continues inward. Reset the start size only once the fade finishes.
+    property real launcherScale: open ? 1 : (opacity > 0 ? 0.94 : 1.10)
+    scale: Appearance.reducedMotion ? 1 : launcherScale
+    Behavior on launcherScale {
+        id: zoom
+        enabled: !Appearance.reducedMotion && zoom.targetValue !== 1.10
+        NumberAnimation {
+            duration: zoom.targetValue === 1 ? Motion.launcherOpen : Motion.launcherClose
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: zoom.targetValue === 1 ? Motion.curveLauncher : Motion.curvePanelClose
+        }
+    }
+    Keys.onEscapePressed: ShellState.appLauncherVisible = false
 
     width: Math.min(844, parent ? parent.width - 32 : 844)
     height: Math.min(584, parent ? parent.height - 140 : 584)
@@ -15,7 +33,7 @@ Item {
     property string categoryFilter: "All"
 
     readonly property var filteredApps: {
-        var list = ShellState.appCatalog || [];
+        var list = root.displayedModel || [];
         var q = searchFilter.trim().toLowerCase();
         var cat = categoryFilter;
         var out = [];
@@ -28,18 +46,13 @@ Item {
         return out;
     }
 
-    opacity: visible ? 1.0 : 0.0
-    scale: visible ? 1.0 : 0.96
-    Behavior on opacity { NumberAnimation { duration: Motion.duration(150); easing.type: Easing.OutCubic } }
-    Behavior on scale { NumberAnimation { duration: Motion.duration(180); easing.type: Easing.OutCubic } }
-
     GlassSurface {
         anchors.fill: parent
         variant: "clear"
         cornerRadius: 26
         shadowPreset: "window"
         backdropItem: root.backdropItem
-        compositorGlass: ShellState.layerShellMode && root.backdropItem === null && root.visible
+        compositorGlass: ShellState.layerShellMode && root.backdropItem === null
         compositorWindowTag: "overlay"
         compositorRegionId: "app-launcher"
 
@@ -98,6 +111,8 @@ Item {
                 }
 
                 C.SearchField {
+                    focus: root.open
+                    Keys.onEscapePressed: ShellState.appLauncherVisible = false
                     Layout.preferredWidth: Math.min(210, Math.round(root.width * 0.30))
                     Layout.minimumWidth: 110
                     placeholderText: "Search apps"
