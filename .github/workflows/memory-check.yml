@@ -1,0 +1,45 @@
+# Measures the idle desktop's memory use on PCs with 2, 4 and 8 GB.
+name: Memory check
+
+on:
+  push:
+    branches: ["feat/**", "fix/**"]
+    paths:
+      - "scripts/release/measure_memory.py"
+      - ".github/workflows/memory-check.yml"
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Image to measure"
+        default: "ghcr.io/echo-ilovech3ss/conjunction:stable"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+          sudo apt-get update -q
+          sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf podman
+      - name: Measure
+        run: sudo python3 scripts/release/measure_memory.py "${{ inputs.image || 'ghcr.io/echo-ilovech3ss/conjunction:stable' }}" memory
+      - if: always()
+        run: sudo chmod -R a+rX memory
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memory
+          path: |
+            memory/*.txt
+            memory/*.log
+            memory/*.png

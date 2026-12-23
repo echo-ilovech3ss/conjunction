@@ -232,8 +232,13 @@ def menu(iso, w):
     shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", w / "vars.fd")
     make_disks(w)
     m = Machine(w, "menu", "-boot", "d", "-cdrom", iso, "-no-reboot")
+    # The menu starts by itself after 10 s and reading the screen can take longer. Any key stops that.
+    for _ in range(40):
+        vm.qmp(m.qmp, vm.send_keys(["end"]))
+        time.sleep(1)
     wait_screen(m, "Replace Linux", "usb-menu", 90)
-    vm.qmp(m.qmp, vm.send_keys(["down"]))
+    # Now on the last entry, "Having trouble?". Ours is the one above it.
+    vm.qmp(m.qmp, vm.send_keys(["up"]))
     time.sleep(1)
     m.shot("usb-menu-chosen")
     vm.qmp(m.qmp, vm.send_keys(["ret"]))

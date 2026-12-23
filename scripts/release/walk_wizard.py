@@ -237,7 +237,7 @@ def main():
     shutil.copy(OVMF / "OVMF_VARS_4M.fd", work / "vars.fd")
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", work / "disk.qcow2", "60G"], check=True)
     subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/images/pxeboot", work / "pxeboot"],
-                   check=True, stderr=subprocess.DEVNULL)
+                   check=True)
     proc, sock = start(work, "wizard", "-no-reboot", "-cdrom", str(iso),
                        "-kernel", str(work / "pxeboot/vmlinuz"), "-initrd", str(work / "pxeboot/initrd.img"),
                        "-append", f"inst.stage2=hd:LABEL=CONJUNCTION conj.image={image} "
