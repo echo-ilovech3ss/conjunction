@@ -8,6 +8,7 @@ WORKDIR/boot.qmp, video through WORKDIR/record.qmp, commands over SSH. Writes
 shots/tour-*.png, tour.mp4 and tour.txt (PASS/FAIL lines). Meant for CI.
 """
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -226,6 +227,8 @@ def tour(t):
     t.ssh("pkill -o -x obsidian; for i in $(seq 20); do pgrep -x obsidian >/dev/null || break; sleep 0.5; done")
     t.launch("/usr/bin/conjunction-files /var/home/tester/Applications")
     t.shot("applications-folder", 6)
+    windows = t.ssh("journalctl --user -b --no-pager -t conj-shelld | grep 'Window added' | tail -2").stdout
+    t.check("Files opens the folder it is given", '"Applications ' in windows, windows)
     t.stop("^/usr/bin/conjunction-files")
 
     # Windows programs, opened the way Files opens them
@@ -237,7 +240,10 @@ def tour(t):
     t.launch("/usr/bin/conj-open '/var/home/tester/Downloads/npp/notepad++.exe'")
     for i in range(6):
         t.shot(f"windows-program-{i}", 15)
-    t.check("a real Windows program runs", t.running(r"notepad\+\+\.exe"))
+    # The process alone proves nothing: it also exists while Wine waits behind a question.
+    windows = t.ssh("journalctl --user -b --no-pager -t conj-shelld | grep 'Window added'").stdout
+    t.check("a real Windows program shows its window", re.search(r'"[^"]*Notepad\+\+[^"]*"', windows), windows[-600:])
+    t.check("no Wine questions on the way", "Wine Mono" not in windows and "Wine Gecko" not in windows)
     vm.type_text(t.sock, "Hello from Windows")
     t.shot("windows-program-typed", 2)
 

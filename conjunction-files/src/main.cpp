@@ -5,6 +5,8 @@
 #include <QCommandLineParser>
 #include <QTimer>
 #include <QDir>
+#include <QFileInfo>
+#include <QUrl>
 #include <QDebug>
 #include <QImage>
 #include <functional>
@@ -112,6 +114,7 @@ int main(int argc, char *argv[])
     parser.addOption(heightOption);
     parser.addOption(stressModeOption);
     parser.addOption(auditOverflowOption);
+    parser.addPositionalArgument("folder", "Folder to open (path or file:// address)", "[folder]");
     parser.process(app);
 
     const bool reqRtl = parser.isSet(rtlOption) || qEnvironmentVariable("LANGUAGE").startsWith("ar") || app.isRightToLeft();
@@ -120,6 +123,13 @@ int main(int argc, char *argv[])
     }
 
     QString initialPath = parser.value(pathOption);
+    if (!parser.isSet(pathOption) && !parser.positionalArguments().isEmpty()) {
+        // The desktop, the Trash and other apps pass the folder as a plain argument.
+        initialPath = QUrl::fromUserInput(parser.positionalArguments().constFirst(), QDir::currentPath(),
+                                          QUrl::AssumeLocalFile).toLocalFile();
+        const QFileInfo target(initialPath);
+        if (target.exists() && !target.isDir()) initialPath = target.absolutePath();
+    }
     if (parser.isSet(stressModeOption) && !parser.isSet(pathOption)) {
         const QString stressDir = QDir::tempPath() + "/conjunction-stress-files";
         QDir().mkpath(stressDir);
