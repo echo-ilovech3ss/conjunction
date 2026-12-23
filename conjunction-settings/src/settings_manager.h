@@ -16,6 +16,7 @@ class SettingsManager : public QObject {
     Q_PROPERTY(bool reducedMotion READ reducedMotion WRITE setReducedMotion NOTIFY reducedMotionChanged)
     Q_PROPERTY(bool reduceTransparency READ reduceTransparency WRITE setReduceTransparency NOTIFY reduceTransparencyChanged)
     Q_PROPERTY(bool increaseContrast READ increaseContrast WRITE setIncreaseContrast NOTIFY increaseContrastChanged)
+    Q_PROPERTY(bool liteMode READ liteMode WRITE setLiteMode NOTIFY liteModeChanged)
     Q_PROPERTY(int dockSize READ dockSize WRITE setDockSize NOTIFY dockSizeChanged)
     Q_PROPERTY(bool dockMagnification READ dockMagnification WRITE setDockMagnification NOTIFY dockMagnificationChanged)
     Q_PROPERTY(qreal dockMagnificationScale READ dockMagnificationScale WRITE setDockMagnificationScale NOTIFY dockMagnificationScaleChanged)
@@ -56,6 +57,8 @@ public:
     bool reduceTransparency() const;
     Q_INVOKABLE void setReduceTransparency(bool enabled);
 
+    bool liteMode() const;
+    Q_INVOKABLE void setLiteMode(bool enabled);
     bool increaseContrast() const;
     Q_INVOKABLE void setIncreaseContrast(bool enabled);
 
@@ -131,6 +134,7 @@ Q_SIGNALS:
     void reducedMotionChanged();
     void reduceTransparencyChanged();
     void increaseContrastChanged();
+    void liteModeChanged();
     void dockMinimizeEffectChanged();
     void hotCornerBottomRightChanged();
     void navigationHistoryChanged();
@@ -177,6 +181,7 @@ private:
     bool m_reducedMotion = false;
     bool m_reduceTransparency = false;
     bool m_increaseContrast = false;
+    bool m_liteMode = false;
     QString m_activePage = "about";
     QStringList m_pageHistory = {"about"};
     int m_pageHistoryIdx = 0;

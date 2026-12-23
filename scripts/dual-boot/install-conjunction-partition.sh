@@ -30,6 +30,8 @@ DEFAULT_OS="windows"
 RTC_MODE="auto"
 TIMEZONE=""
 PODMAN_ROOT=""
+SOURCE_IMGREF=""
+LOCK_ROOT=0
 DUALBOOT_PY="${SCRIPT_DIR}/conj_dualboot.py"
 
 usage() {
@@ -62,6 +64,10 @@ Options:
   --timezone <tz>            e.g. Asia/Kolkata (default: the live system's timezone, else Asia/Kolkata)
   --podman-root <dir>        Container storage for the ~11 GB image pull (use a USB/external disk when
                              the live session's RAM overlay is too small; never a Windows volume)
+  --source-imgref <ref>      Run this system's own bootc and read the image from <ref> while installing, e.g.
+                             docker://ghcr.io/... or oci:/run/install/repo/conjunction-image. Needs no podman
+                             and no space for a copy of the image. Use with --target-imgref.
+  --lock-root                No root password; the created user has sudo
   --dry-run                  Validate all partition guards & print plan without modifying disks
   --yes                      Skip interactive "FORMAT <part>" typing prompt
   -h, --help                 Show this help
@@ -91,6 +97,8 @@ while [ $# -gt 0 ]; do
         --rtc) RTC_MODE="${2:?}"; shift 2 ;;
         --timezone) TIMEZONE="${2:?}"; shift 2 ;;
         --podman-root) PODMAN_ROOT="${2:?}"; shift 2 ;;
+        --source-imgref) SOURCE_IMGREF="${2:?}"; shift 2 ;;
+        --lock-root) LOCK_ROOT=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -124,7 +132,8 @@ done
 
 if [ "${DRY_RUN}" -eq 0 ]; then
     [ "$(id -u)" -eq 0 ] || { echo "Must run as root (use sudo)." >&2; exit 1; }
-    for tool in mkfs.btrfs podman mount umount chroot sha256sum efibootmgr; do
+    if [ -n "${SOURCE_IMGREF}" ]; then image_tools=(bootc skopeo); else image_tools=(podman); fi
+    for tool in mkfs.ext4 "${image_tools[@]}" mount umount chroot sha256sum efibootmgr; do
         command -v "${tool}" >/dev/null 2>&1 || { echo "Missing required install tool: ${tool}" >&2; exit 1; }
     done
     if [ ! -d /sys/firmware/efi/efivars ]; then
@@ -178,10 +187,10 @@ TARGET_IMG="${TARGET_IMG#docker://}"
 
 echo "=== Conjunction Partition Guard Passed ==="
 echo "Parent disk : ${GUARD_DISK} (${GUARD_DISK_MODEL:-unknown})"
-echo "Target ROOT : ${GUARD_ROOT_PART} (PARTUUID=${GUARD_ROOT_PARTUUID}, size=${GUARD_ROOT_SIZE_BYTES} bytes, fs=${GUARD_ROOT_FSTYPE:-none}) -> WILL BE FORMATTED BTRFS"
+echo "Target ROOT : ${GUARD_ROOT_PART} (PARTUUID=${GUARD_ROOT_PARTUUID}, size=${GUARD_ROOT_SIZE_BYTES} bytes, fs=${GUARD_ROOT_FSTYPE:-none}) -> WILL BE FORMATTED"
 echo "Target EFI  : ${GUARD_EFI_PART} (PARTUUID=${GUARD_EFI_PARTUUID}, size=${GUARD_EFI_SIZE_BYTES} bytes) -> MOUNT ONLY (NOT reformatted)"
 echo "Admin user  : ${USERNAME} (wheel)"
-echo "Image       : ${IMAGE} (tracking docker://${TARGET_IMG})"
+echo "Image       : ${SOURCE_IMGREF:-${IMAGE}} (tracking docker://${TARGET_IMG})"
 echo "Default OS  : ${DEFAULT_OS} (firmware BootOrder; the other OS is reached via one-shot BootNext)"
 echo "Timezone    : ${TIMEZONE}"
 echo ""
@@ -231,14 +240,21 @@ if [ -z "${USER_PASS}" ]; then
     read -r -s -p "Confirm password for '${USERNAME}': " USER_PASS2; echo
     [ "${USER_PASS}" = "${USER_PASS2}" ] && [ -n "${USER_PASS}" ] || { echo "Passwords do not match or empty." >&2; exit 1; }
 fi
-if [ -z "${ROOT_PASS}" ]; then
+if [ -z "${ROOT_PASS}" ] && [ "${LOCK_ROOT}" -eq 0 ]; then
     read -r -s -p "Enter password for 'root' (leave empty to match '${USERNAME}'): " ROOT_PASS; echo
     ROOT_PASS="${ROOT_PASS:-${USER_PASS}}"
 fi
 
-echo "Formatting ONLY ${GUARD_ROOT_PART} as btrfs..."
+# Find out that the image can't be read while everything is still on the disk, not after erasing it.
+if [ -n "${SOURCE_IMGREF}" ]; then
+    echo "Checking that the system image can be read..."
+    skopeo inspect --raw "${SOURCE_IMGREF}" >/dev/null
+fi
+
+# ext4, not btrfs: GRUB can only count failed starts (and go back to the previous version) on ext4.
+echo "Formatting ONLY ${GUARD_ROOT_PART} as ext4..."
 ROOT_UUID="$(cat /proc/sys/kernel/random/uuid)"
-mkfs.btrfs -f -U "${ROOT_UUID}" -L conjunction "${GUARD_ROOT_PART}"
+mkfs.ext4 -q -F -U "${ROOT_UUID}" -L conjunction "${GUARD_ROOT_PART}"
 udevadm settle 2>/dev/null || sleep 1
 
 echo "Mounting ${GUARD_ROOT_PART} (UUID=${ROOT_UUID}) -> ${MOUNT_ROOT} and ${GUARD_EFI_PART} -> ${MOUNT_ROOT}/boot/efi..."
@@ -262,7 +278,7 @@ fi
 echo "Existing loaders on ${GUARD_EFI_PART} (left in place; old Arch loaders become unused):"
 find "${MOUNT_ROOT}/boot/efi" -maxdepth 3 -iname '*.efi' -printf '  %P\n' || true
 
-if ! "${PODMAN[@]}" image exists "${IMAGE}"; then
+if [ -z "${SOURCE_IMGREF}" ] && ! "${PODMAN[@]}" image exists "${IMAGE}"; then
     echo "Pulling ${IMAGE}..."
     "${PODMAN[@]}" pull "${IMAGE}"
 fi
@@ -282,8 +298,12 @@ fi
 if [ -n "${SSH_KEY_FILE}" ]; then
     cp "${SSH_KEY_FILE}" "${TMPDIR}/root_authorized_keys"
     chmod 0600 "${TMPDIR}/root_authorized_keys"
-    CONTAINER_EXTRA_MOUNTS+=(-v "${TMPDIR}/root_authorized_keys:/tmp/root_authorized_keys:ro")
-    BOOTC_ARGS+=(--root-ssh-authorized-keys /tmp/root_authorized_keys)
+    if [ -n "${SOURCE_IMGREF}" ]; then
+        BOOTC_ARGS+=(--root-ssh-authorized-keys "${TMPDIR}/root_authorized_keys")
+    else
+        CONTAINER_EXTRA_MOUNTS+=(-v "${TMPDIR}/root_authorized_keys:/tmp/root_authorized_keys:ro")
+        BOOTC_ARGS+=(--root-ssh-authorized-keys /tmp/root_authorized_keys)
+    fi
 fi
 for karg in "${EXTRA_KARGS[@]}"; do
     BOOTC_ARGS+=(--karg "${karg}")
@@ -291,16 +311,25 @@ done
 BOOTC_ARGS+=("${MOUNT_ROOT}")
 
 echo "Installing Conjunction OS onto ${GUARD_ROOT_PART} (bootc install to-filesystem)..."
-# bootc reads the image from container storage, so mount whichever store we pulled into.
-CONTAINER_STORAGE="${PODMAN_ROOT:-/var/lib/containers/storage}"
-"${PODMAN[@]}" run --rm --privileged --pid=host \
-    --security-opt label=disable \
-    -v /dev:/dev \
-    -v "${MOUNT_ROOT}:${MOUNT_ROOT}" \
-    -v "${CONTAINER_STORAGE}:/var/lib/containers/storage" \
-    "${CONTAINER_EXTRA_MOUNTS[@]+"${CONTAINER_EXTRA_MOUNTS[@]}"}" \
-    "${IMAGE}" \
-    "${BOOTC_ARGS[@]}"
+if [ -n "${SOURCE_IMGREF}" ]; then
+    # The same way Fedora's installer runs bootc from its live system.
+    if [ ! -e /etc/ostree/prepare-root.conf ]; then
+        mkdir -p /etc/ostree
+        printf '[ostree]\nsysroot=/sysroot\n' > /etc/ostree/prepare-root.conf
+    fi
+    bootc install to-filesystem --bootloader=grub --stateroot=default --source-imgref "${SOURCE_IMGREF}" "${BOOTC_ARGS[@]:3}"
+else
+    # bootc reads the image from container storage, so mount whichever store we pulled into.
+    CONTAINER_STORAGE="${PODMAN_ROOT:-/var/lib/containers/storage}"
+    "${PODMAN[@]}" run --rm --privileged --pid=host \
+        --security-opt label=disable \
+        -v /dev:/dev \
+        -v "${MOUNT_ROOT}:${MOUNT_ROOT}" \
+        -v "${CONTAINER_STORAGE}:/var/lib/containers/storage" \
+        "${CONTAINER_EXTRA_MOUNTS[@]+"${CONTAINER_EXTRA_MOUNTS[@]}"}" \
+        "${IMAGE}" \
+        "${BOOTC_ARGS[@]}"
+fi
 
 DEPLOY_DIR="$(find "${MOUNT_ROOT}/ostree/deploy/default/deploy" -maxdepth 1 -mindepth 1 -type d ! -name '*.origin' | head -n 1)"
 [ -n "${DEPLOY_DIR}" ] || { echo "Failed to locate ostree deployment directory under ${MOUNT_ROOT}." >&2; exit 1; }
@@ -315,7 +344,11 @@ done
 
 chroot "${DEPLOY_DIR}" /usr/sbin/useradd -m -G wheel -s /bin/bash "${USERNAME}"
 printf '%s:%s\n' "${USERNAME}" "${USER_PASS}" | chroot "${DEPLOY_DIR}" /usr/sbin/chpasswd
-printf 'root:%s\n' "${ROOT_PASS}" | chroot "${DEPLOY_DIR}" /usr/sbin/chpasswd
+if [ "${LOCK_ROOT}" -eq 1 ]; then
+    chroot "${DEPLOY_DIR}" /usr/sbin/usermod -L root
+else
+    printf 'root:%s\n' "${ROOT_PASS}" | chroot "${DEPLOY_DIR}" /usr/sbin/chpasswd
+fi
 
 if [ -n "${SSH_KEY_FILE}" ]; then
     USER_HOME_REL="$(chroot "${DEPLOY_DIR}" getent passwd "${USERNAME}" | cut -d: -f6)"
@@ -394,7 +427,7 @@ umount -R "${MOUNT_ROOT}"
 
 echo ""
 echo "=== Install Complete (GPT Partition Table Verified Unchanged: ${POST_GPT_SHA}) ==="
-echo "User '${USERNAME}' (wheel/sudo) and 'root' are ready."
+echo "User '${USERNAME}' (wheel/sudo) is ready."
 if [ "${DEFAULT_OS}" = "windows" ]; then
     echo "The PC still starts Windows by default. To start Conjunction once, with no BIOS menu:"
     echo "  sudo python3 ${DUALBOOT_PY} status     # note conjunction_entry, e.g. 0003"

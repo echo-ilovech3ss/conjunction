@@ -1,0 +1,157 @@
+#!/usr/bin/bash
+# Replaces an existing Linux partition with Conjunction and keeps everything else on the PC.
+# Runs full screen from the USB stick instead of Fedora's installer, which can't handle Windows dynamic disks.
+# All disk safety checks live in conj_partition_guard.py and install-conjunction-partition.sh.
+set -u
+export LANG=C.UTF-8 PATH=/usr/sbin:/usr/bin
+lib="${CONJ_REPLACE_LIB:-/usr/share/anaconda/conjunction-replace}"
+log=/tmp/conjunction-replace.log
+columns="lsblk -J -b -o NAME,PATH,TYPE,SIZE,PTTYPE,PARTTYPE,FSTYPE,PKNAME,MOUNTPOINTS,PARTUUID,LABEL,MODEL,TRAN"
+
+step() { # Progress for the automatic test, which watches the serial port
+    if grep -q console=ttyS0 /proc/cmdline; then echo "conjunction-replace: $1" > /dev/ttyS0; fi
+}
+# The USB stick's system has neither clear nor fold.
+title() { printf '\033[H\033[2J\n  \033[1m%s\033[0m\n\n' "$1"; }
+say() {
+    local word words line=" "
+    read -ra words <<<"$*"
+    for word in "${words[@]}"; do
+        if (( ${#line} + ${#word} > 74 )); then printf '%s\n' "$line"; line=" "; fi
+        line+=" $word"
+    done
+    printf '%s\n' "$line"
+}
+ask() { local reply; printf '\n  %s ' "$1" >&2; IFS= read -r reply; printf '%s' "$reply"; }
+stop() {
+    step "stopped"
+    title "Nothing was changed"
+    say "$1"; echo
+    say "You can remove the USB stick and restart. Your PC is as it was."
+    ask "Press Enter to restart." >/dev/null
+    systemctl reboot; sleep infinity
+}
+# Counted the way Windows does, so the sizes match what people see there.
+gb() { echo "$(( ($1 + 536870912) / 1073741824 )) GB"; }
+
+# The name of the Linux on a partition. Reads only: no journal replay, no writes.
+linux_name() {
+    local dir name="" file
+    dir="$(mktemp -d)"
+    case "$2" in
+        ext4|ext3) mount -t ext4 -o ro,noload "$1" "$dir" ;;
+        btrfs) mount -t btrfs -o ro,rescue=nologreplay,subvolid=5 "$1" "$dir" ;;
+        xfs) mount -t xfs -o ro,norecovery "$1" "$dir" ;;
+        *) false ;;
+    esac 2>>"$log" && {
+        for file in "$dir"/etc/os-release "$dir"/usr/lib/os-release "$dir"/*/etc/os-release "$dir"/*/usr/lib/os-release; do
+            [ -f "$file" ] && name="$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\).*/\1/p' "$file" | head -1)" && [ -n "$name" ] && break
+        done
+        umount "$dir"
+    }
+    rmdir "$dir"
+    printf '%s' "${name:-an unknown Linux system}"
+}
+
+online() { curl -fsS -m 10 -o /dev/null https://ghcr.io/v2/ 2>/dev/null || [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' https://ghcr.io/v2/)" = 401 ]; }
+
+connect_wifi() {
+    local wifi pass networks n
+    until online; do
+        title "Connect to the internet"
+        say "Plug in a network cable, or choose your Wi-Fi."; echo
+        nmcli device wifi rescan >/dev/null 2>&1; sleep 4
+        mapfile -t networks < <(nmcli -t -e no -f SSID device wifi list 2>/dev/null | awk 'NF && !seen[$0]++' | head -15)
+        for n in "${!networks[@]}"; do printf '   %2d  %s\n' "$((n + 1))" "${networks[$n]}"; done
+        n="$(ask "Number of your Wi-Fi (or Enter to look again):")"
+        [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= ${#networks[@]} )) || continue
+        wifi="${networks[$((n - 1))]}"
+        printf '\n  Password for %s: ' "$wifi"; IFS= read -r -s pass; echo
+        nmcli device wifi connect "$wifi" password "$pass" >>"$log" 2>&1 || { say "That didn't work. Check the password."; sleep 4; }
+    done
+}
+
+step "started"
+setfont -d 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -b /dev/disk/by-label/CONJUNCTION ] && break; sleep 1; done
+
+title "Replace Linux with Conjunction"
+say "This erases one Linux partition and puts Conjunction there. Windows and all other partitions stay."
+echo; say "Looking at your disks..."
+$columns > /tmp/disks.json
+if ! python3 "$lib/conj_partition_guard.py" --lsblk-json /tmp/disks.json --auto --format shell > /tmp/target.env 2>/tmp/guard.txt; then
+    cat /tmp/guard.txt >> "$log"
+    stop "This choice only works on a PC with one Linux partition of about 500 GB next to Windows storage, and this PC's disks don't match that. Details: $(sed 's/^SAFETY ABORT: //' /tmp/guard.txt)"
+fi
+# shellcheck source=/dev/null
+. /tmp/target.env
+old="$(linux_name "$GUARD_ROOT_PART" "$GUARD_ROOT_FSTYPE")"
+
+title "Check what will be erased"
+printf '  \033[1;31mERASED\033[0m  %s, %s\n' "$old" "$(gb "$GUARD_ROOT_SIZE_BYTES")"
+printf '          on the disk %s (%s)\n\n' "$GUARD_DISK_MODEL" "$GUARD_ROOT_PART"
+printf '  \033[1;32mKEPT\033[0m    everything else:\n'
+lsblk -b -P -o PATH,TYPE,SIZE,PARTTYPENAME,LABEL,MODEL | while read -r line; do
+    PATH_=""; eval "$(sed 's/^PATH=/PATH_=/' <<<"$line")"
+    # shellcheck disable=SC2153
+    [ "$TYPE" = part ] && [ "$PATH_" != "$GUARD_ROOT_PART" ] && (( SIZE > 900000000 )) &&
+        printf '          %-8s %-28s %s\n' "$(gb "$SIZE")" "${PARTTYPENAME:0:28}" "$PATH_"
+done
+echo
+say "Everything inside $old will be gone for good."
+step "disks shown"
+[ "$(ask "Continue? Type yes and press Enter:")" = yes ] || stop "You chose not to continue."
+
+"$lib/detect-source.sh" /tmp/source.ks >>"$log" 2>&1
+url="$(sed -n 's/^ostreecontainer --url=\([^ ]*\).*/\1/p' /tmp/source.ks)"
+if grep -q -- '--transport=oci' /tmp/source.ks; then
+    source_ref="oci:$url"; target_ref="$(sed -n 's/^bootc switch .* //p' /tmp/source.ks)"
+else
+    source_ref="docker://$url"; target_ref="$url"
+    online || connect_wifi
+fi
+
+title "Your account"
+name=""; password=""
+until [[ "$name" =~ ^[a-z][a-z0-9_-]{0,30}$ ]]; do name="$(ask "Pick a short sign-in name (small letters, no spaces):")"; done
+while :; do
+    printf '\n  Pick a password: '; IFS= read -r -s password; echo
+    printf '  Type it again:   '; IFS= read -r -s again; echo
+    [ -n "$password" ] && [ "$password" = "$again" ] && break
+    say "Those were empty or didn't match. Try again."
+done
+zone="$(ask "Time zone, for example Asia/Kolkata (Enter for Asia/Kolkata):")"; zone="${zone:-Asia/Kolkata}"
+[ -f "/usr/share/zoneinfo/$zone" ] || { say "That time zone wasn't found. Using Asia/Kolkata."; zone=Asia/Kolkata; sleep 2; }
+
+title "Last check"
+say "Erase $old ($(gb "$GUARD_ROOT_SIZE_BYTES") on $GUARD_DISK_MODEL) and install Conjunction?"; echo
+say "Windows keeps starting by default. This takes 20 to 60 minutes. Don't turn the PC off."
+step "ready to erase"
+[ "$(ask "Type ERASE to start, or just press Enter to stop:")" = ERASE ] || stop "You chose not to continue."
+
+title "Installing Conjunction"
+say "Leave the PC on. The lines below show that it is still working."; echo
+step "installing"
+( while sleep 3; do sync; done ) & flusher=$!
+# shellcheck disable=SC2086
+bash "$lib/install-conjunction-partition.sh" --root "$GUARD_ROOT_PART" --efi "$GUARD_EFI_PART" --yes \
+    --source-imgref "$source_ref" --target-imgref "$target_ref" --lock-root --default-os windows \
+    --user "$name" --password "$password" --timezone "$zone" ${CONJ_REPLACE_ARGS:-} 2>&1 | tee -a "$log" | cut -c1-150
+result=${PIPESTATUS[0]}
+kill "$flusher"; sync
+if [ "$result" -ne 0 ]; then
+    step "failed"
+    if grep -q console=ttyS0 /proc/cmdline; then tail -60 "$log" > /dev/ttyS0; fi
+    echo; say "The installation didn't finish. Windows and your other partitions were not touched, but this Linux partition can't start now."
+    say "Take a photo of this screen. You can start from the USB stick and try again."
+    ask "Press Enter to restart." >/dev/null
+    systemctl reboot; sleep infinity
+fi
+if grep -q console=ttyS0 /proc/cmdline; then cat "$log" > /dev/ttyS0; fi
+step "finished"
+title "Conjunction is installed"
+say "1. Remove the USB stick."
+say "2. Press Enter to restart. Your PC starts Windows, as before."
+say "3. To open Conjunction, use your PC's startup menu key (often F12 or F8) and choose Fedora or Conjunction."
+ask "Press Enter to restart." >/dev/null
+systemctl reboot; sleep infinity

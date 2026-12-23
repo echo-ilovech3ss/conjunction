@@ -130,6 +130,7 @@ class ShellState : public QObject {
     Q_PROPERTY(bool reducedMotion READ reducedMotion WRITE setReducedMotion NOTIFY reducedMotionChanged)
     Q_PROPERTY(bool reduceTransparency READ reduceTransparency WRITE setReduceTransparency NOTIFY reduceTransparencyChanged)
     Q_PROPERTY(bool increaseContrast READ increaseContrast WRITE setIncreaseContrast NOTIFY increaseContrastChanged)
+    Q_PROPERTY(bool liteMode READ liteMode WRITE setLiteMode NOTIFY liteModeChanged)
     Q_PROPERTY(bool layerShellMode READ layerShellMode WRITE setLayerShellMode NOTIFY layerShellModeChanged)
 
 public:
@@ -248,6 +249,8 @@ public:
     bool reduceTransparency() const;
     void setReduceTransparency(bool rt);
     bool increaseContrast() const;
+    bool liteMode() const;
+    void setLiteMode(bool on);
     void setIncreaseContrast(bool ic);
     bool layerShellMode() const;
     void setLayerShellMode(bool enabled);
@@ -426,6 +429,7 @@ Q_SIGNALS:
     void reducedMotionChanged();
     void reduceTransparencyChanged();
     void increaseContrastChanged();
+    void liteModeChanged();
     void layerShellModeChanged();
 
 private Q_SLOTS:
@@ -568,6 +572,8 @@ private:
     bool m_reducedMotion = false;
     bool m_reduceTransparency = false;
     bool m_increaseContrast = false;
+    bool m_liteMode = false;
+    void applyLiteMode();
     bool m_layerShellMode = false;
 
     void performSearch(const QString &query);

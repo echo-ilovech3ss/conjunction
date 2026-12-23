@@ -445,9 +445,37 @@ RUN set -euo pipefail; \
         printf 'd %s %s %s %s -\n' "${dir}" $(stat -c '0%a %U %G' "${dir}") >> /usr/lib/tmpfiles.d/conjunction-containers.conf; \
       fi; \
     done; \
+    # Leave out what nobody using this system needs; it was a quarter of the download.
+    # power-profiles-daemon does the work of tuned (two Python programs, about 50 MB of memory).
+    dnf5 swap -y --setopt=install_weak_deps=False tuned-ppd power-profiles-daemon; \
+    systemctl enable power-profiles-daemon.service; \
+    printf 'd /var/lib/power-profiles-daemon 0755 root root - -\n' > /usr/lib/tmpfiles.d/conjunction-power-profiles.conf; \
+    # A database server for a mail program we don't ship, KDE's wallpapers, KDE's store (ours replaces it) with its
+    # web engine, a DOS emulator with a sound bank, developer tools and an emoji dictionary.
+    for pkg in tuned akonadi-server mariadb-server mariadb mariadb-backup plasma-workspace-wallpapers dosbox-staging \
+      fluid-soundfont-gm python3-botocore buildah git-core-doc qt6-qtwebengine plasma-discover-libs \
+      ibus-typing-booster unicode-ucd cldr-emoji-annotation; do \
+      if rpm -q "${pkg}" >/dev/null 2>&1; then dnf5 remove -y --no-autoremove "${pkg}"; fi; \
+    done; \
+    for pkg in bootc podman flatpak firefox plasma-workspace dolphin NetworkManager firewalld ibus orca; do rpm -q "${pkg}"; done; \
+    # Manuals for programmers. Licence texts stay.
+    find /usr/share/doc -type f ! -iname '*copying*' ! -iname '*licen[cs]e*' ! -iname '*copyright*' ! -iname '*notice*' -delete; \
+    find /usr/share/doc -xtype l -delete; \
+    find /usr/share/doc -mindepth 1 -type d -empty -delete; \
+    # Static libraries for writing Windows programs, and debugging data inside Wine's own files (1 GB of 1.5 GB)
+    find /usr/x86_64-w64-mingw32 /usr/i686-w64-mingw32 -name '*.a' -delete 2>/dev/null || true; \
+    if [ -d /usr/lib64/wine-wow64/wine ]; then \
+      find /usr/lib64/wine-wow64/wine/*-windows -type f -print0 \
+        | xargs -0 -P4 -n40 sh -c 'for f; do case "$(head -c2 "$f")" in MZ) mingw-strip --strip-debug "$f";; esac; done' _; \
+      # Wine recognises its own files by this mark
+      for dll in i386-windows/ntdll.dll x86_64-windows/kernel32.dll; do \
+        head -c 256 "/usr/lib64/wine-wow64/wine/${dll}" | grep -aq 'Wine builtin DLL'; \
+      done; \
+    fi; \
     # Clean caches/logs/tmp/run (including hidden dirs like /tmp/.cache/mesa_shader_cache and /run/*) before bootc lint
     find /tmp /var/tmp -mindepth 1 -delete; \
     # The build tool keeps a few files mounted in /run; those can't be deleted and lint ignores them.
     find /run -mindepth 1 -delete 2>/dev/null || true; \
+    find /var/cache/ibus -type f -delete 2>/dev/null || true; \
     rm -rf /var/cache/libdnf5 /var/cache/dnf /var/cache/ldconfig /var/lib/dnf /var/log/*; \
     bootc container lint --fatal-warnings

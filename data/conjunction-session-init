@@ -18,9 +18,8 @@ elif command -v systemctl >/dev/null 2>&1; then
     systemctl --user import-environment $SESSION_VARS 2>/dev/null || true
 fi
 
-# Start KDE helper daemons if present (system monitor sensors + global menu export)
+# Start the KDE helper that exports global menus. (System Monitor starts its sensors when it opens.)
 if command -v systemctl >/dev/null 2>&1; then
-    systemctl --user start plasma-ksystemstats.service 2>/dev/null || true
     systemctl --user start plasma-kded6.service 2>/dev/null || true
 fi
 

@@ -20,6 +20,7 @@ while sleep 5; do pkill -9 -O 10 -x grub2-probe || true; done & watcher=$!
 trap 'kill "$watcher"; rm -rf "$work"' EXIT
 mkdir "$work/src"
 cp -r "$here"/. "$work/src/"
+cp "$here"/../../scripts/dual-boot/{install-conjunction-partition.sh,conj_partition_guard.py,conj_dualboot.py} "$work/src/replace/"
 find "$work/src" -type f -exec sed -i 's/\r$//' {} +
 printf 'IMAGE_STANDARD=%s\nIMAGE_NVIDIA=%s\n' "$IMAGE_STANDARD" "$IMAGE_NVIDIA" > "$work/src/conjunction.env"
 # Used only if hardware detection cannot run.
@@ -34,6 +35,7 @@ done
 # Show a splash screen instead of scrolling boot messages (Esc still shows them).
 cp -a /usr/share/lorax "$work/share"
 menus=("$work"/share/templates.d/99-generic/config_files/x86/*.cfg)
+sed -i "/^submenu 'Troubleshooting/i menuentry 'Replace Linux next to Windows (advanced)' --class fedora --class gnu-linux --class gnu --class os {\\n\\tlinux @KERNELPATH@ @ROOT@ systemd.unit=conjunction-replace.target quiet\\n\\tinitrd @INITRDPATH@\\n}" "${menus[@]}"
 sed -i -e '/inst.rescue/!s/ quiet$/ quiet rhgb systemd.show_status=false/' \
     -e 's/^set timeout=60/set timeout=10/' \
     -e "s/'Install @PRODUCT@ @VERSION@'/'Install @PRODUCT@'/" \
@@ -42,7 +44,9 @@ sed -i -e '/inst.rescue/!s/ quiet$/ quiet rhgb systemd.show_status=false/' \
     -e "s/'Troubleshooting -->'/'Having trouble?'/" "${menus[@]}"
 grep -q 'quiet rhgb' "$work/share/templates.d/99-generic/config_files/x86/grub2-efi.cfg"
 
-lorax --product "Conjunction OS" --version "$rel" --release "$rel" --volid CONJUNCTION --isfinal --sharedir "$work/share" \
+# Bigger blocks compress better: about 40 MB less to download.
+printf '[compression]\ntype = xz\nargs = -b 1M -Xdict-size 1M\nbcj = on\n' > "$work/lorax.conf"
+lorax --config "$work/lorax.conf" --product "Conjunction OS" --version "$rel" --release "$rel" --volid CONJUNCTION --isfinal --sharedir "$work/share" \
     --bugurl https://github.com/echo-ilovech3ss/conjunction/issues \
     --repo "$work/fedora-$rel.repo" --repo "$work/updates-released-f$rel.repo" \
     --installpkgs anaconda-webui --installpkgs firefox \

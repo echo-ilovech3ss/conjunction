@@ -158,6 +158,21 @@ ScrollView {
                     Layout.fillWidth: true
                     ColumnLayout {
                         Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Lite Mode"; font: Typography.headline; color: Theme.labelColor; elide: Text.ElideRight }
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Uses less memory and graphics power. On by itself on PCs with 4 GB or less."; font: Typography.caption1; color: Theme.secondaryLabelColor; wrapMode: Text.Wrap }
+                    }
+                    Controls.Switch {
+                        checked: SettingsManager.liteMode
+                        onToggled: SettingsManager.setLiteMode(checked)
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.separatorColor }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
                         Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Reduce Transparency"; font: Typography.headline; color: Theme.labelColor; elide: Text.ElideRight }
                         Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Replace translucent glass surfaces with opaque fills"; font: Typography.caption1; color: Theme.secondaryLabelColor; elide: Text.ElideRight }
                     }

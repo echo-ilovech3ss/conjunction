@@ -1,4 +1,5 @@
 import QtQuick
+import QtQml
 import QtQuick.Window
 import Conjunction.Design
 
@@ -17,7 +18,7 @@ QtObject {
         Appearance.setMode(ShellState.isDark ? "dark" : "light");
         Appearance.setAccent(ShellState.accentColor);
         Appearance.setReducedMotion(ShellState.reducedMotion);
-        Appearance.setReduceTransparency(ShellState.reduceTransparency);
+        Appearance.setReduceTransparency(ShellState.reduceTransparency || ShellState.liteMode);
         Appearance.setIncreaseContrast(ShellState.increaseContrast);
         if (typeof initialRtl !== "undefined" && initialRtl) Appearance.setLayoutDirection(Qt.RightToLeft);
         if (typeof initialFontScale !== "undefined" && initialFontScale > 0) Appearance.setFontScale(initialFontScale);
@@ -38,7 +39,8 @@ QtObject {
     // The window must outlive the input grab. Do not depend on effective Item.visible
     // here, since it can itself depend on the visibility of the window.
     readonly property bool panelsPresented: {
-        const canvas = ShellState.layerShellMode ? overlayCanvas : desktopCanvas;
+        const canvas = ShellState.layerShellMode ? overlayCanvas : (compositeShell.object ? compositeShell.object.canvas : null);
+        if (!canvas) return false;
         for (const item of canvas.children) {
             if (item && item.presented === true) return true;
         }
@@ -94,12 +96,18 @@ QtObject {
         function onReducedMotionChanged() { rootContainer.syncDesignTokens(); }
         function onReduceTransparencyChanged() { rootContainer.syncDesignTokens(); }
         function onIncreaseContrastChanged() { rootContainer.syncDesignTokens(); }
+        function onLiteModeChanged() { rootContainer.syncDesignTokens(); }
     },
 
     // ---- 1. COMPOSITE WINDOW MODE (screenshot, headless/Xvfb check, or --composite) ----
-    Window {
+    // Not created at all in a normal session, where it would be a second, invisible desktop in memory.
+    Instantiator {
+        id: compositeShell
+        active: !ShellState.layerShellMode
+        delegate: Window {
         id: compositeWindow
-        visible: !ShellState.layerShellMode
+        readonly property Item canvas: desktopCanvas
+        visible: true
         width: (typeof initialCompositeWidth !== "undefined" && initialCompositeWidth > 0) ? initialCompositeWidth : 1280
         height: (typeof initialCompositeHeight !== "undefined" && initialCompositeHeight > 0) ? initialCompositeHeight : 800
         title: "Conjunction Desktop Shell"
@@ -234,6 +242,7 @@ QtObject {
             z: 90
         }
         }
+    }
     },
 
     // ---- 2. WAYLAND LAYERSHELL MULTI-WINDOW MODE (Native KWin 6 Desktop Session) ----

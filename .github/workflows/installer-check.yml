@@ -32,7 +32,7 @@ jobs:
         id: iso
         with:
           path: out
-          key: installer-${{ hashFiles('os/installer/**') }}
+          key: installer-${{ hashFiles('os/installer/**', 'scripts/dual-boot/*.sh', 'scripts/dual-boot/*.py') }}
       - name: Build the small installer
         timeout-minutes: 80
         if: steps.iso.outputs.cache-hit != 'true'
@@ -100,3 +100,23 @@ jobs:
           path: |
             wizard/shots*
             wizard/*.log
+
+  replace-menu:
+    needs: installer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: Conjunction-Installer, path: out }
+      - name: Prepare tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf btrfs-progs ntfs-3g dosfstools efi-shell-x64 tesseract-ocr
+      - name: Open "Replace Linux next to Windows" from the USB menu
+        run: sudo python3 scripts/release/test_replace.py --menu out/Conjunction-Installer.iso menu
+      - if: always()
+        run: sudo chmod -R a+rX menu
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: replace-menu, path: menu/shots }

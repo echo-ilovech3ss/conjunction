@@ -1,0 +1,16 @@
+[Unit]
+Description=Replace Linux with Conjunction (questions and installation)
+After=basic.target NetworkManager.service systemd-udev-settle.service plymouth-quit-wait.service
+Conflicts=getty@tty1.service
+
+[Service]
+Environment=HOME=/root TERM=linux
+WorkingDirectory=/root
+ExecStartPre=-/usr/bin/dmesg --console-level emerg
+ExecStart=/usr/share/anaconda/conjunction-replace/conjunction-replace
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes

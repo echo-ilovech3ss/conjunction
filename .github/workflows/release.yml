@@ -27,18 +27,20 @@ jobs:
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
       - name: Log in to the registry
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | sudo podman login --authfile /root/ghcr-auth.json ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Build and push the standard image
         run: |
           sudo podman build --ignorefile os/.containerignore -f os/Containerfile \
-            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" -t "$IMAGE:$GITHUB_REF_NAME" .
-          sudo podman push "$IMAGE:$GITHUB_REF_NAME"
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" -t localhost/standard .
+          sudo podman image prune -f
+          sudo scripts/release/push-image.sh localhost/standard "$IMAGE:$GITHUB_REF_NAME" "$GITHUB_REF_NAME"
       - name: Build and push the NVIDIA image
         run: |
           sudo podman build --ignorefile os/.containerignore -f os/Containerfile.nvidia \
-            --build-arg "BASE_IMAGE=$IMAGE:$GITHUB_REF_NAME" \
-            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" -t "$IMAGE:$GITHUB_REF_NAME-nvidia" .
-          sudo podman push "$IMAGE:$GITHUB_REF_NAME-nvidia"
+            --build-arg "BASE_IMAGE=localhost/standard" \
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" -t localhost/nvidia .
+          sudo podman image prune -f
+          sudo scripts/release/push-image.sh localhost/nvidia "$IMAGE:$GITHUB_REF_NAME-nvidia" "$GITHUB_REF_NAME"
 
   installer:
     name: Build installers
@@ -123,6 +125,33 @@ jobs:
             wizard/*.log
           retention-days: 14
 
+  # For information: does not hold up a release.
+  memory:
+    name: Measure memory use
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+          sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf podman
+      - name: Measure
+        run: sudo python3 scripts/release/measure_memory.py "$IMAGE:$GITHUB_REF_NAME" memory
+      - if: always()
+        run: sudo chmod -R a+rX memory
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memory
+          path: |
+            memory/*.txt
+            memory/*.log
+            memory/*.png
+          retention-days: 14
+
   publish:
     name: Publish release
     needs: [test, wizard]
@@ -142,7 +171,7 @@ jobs:
         run: |
           sha256sum Conjunction-Installer.iso Conjunction-Offline.iso > SHA256SUMS.txt
           # GitHub allows at most 2 GiB per file.
-          split -b 1900M -d -a 1 --additional-suffix=.part Conjunction-Offline.iso Conjunction-Offline.iso.
+          split -b 2047M -d -a 1 --additional-suffix=.part Conjunction-Offline.iso Conjunction-Offline.iso.
           sha256sum Conjunction-Offline.iso.*.part >> SHA256SUMS.txt
           cat SHA256SUMS.txt
           sed -i "s/@TAG@/$GITHUB_REF_NAME/g" docs/RELEASE_NOTES.md

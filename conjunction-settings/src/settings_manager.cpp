@@ -1,4 +1,5 @@
 #include "settings_manager.h"
+#include "../../conjunction-design/common/lite_mode.h"
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
@@ -65,6 +66,7 @@ void SettingsManager::loadSettings()
     m_reducedMotion = s.value("Accessibility/reducedMotion", s.value("Accessibility/reduced_motion", false)).toBool();
     m_reduceTransparency = s.value("Accessibility/reduceTransparency", false).toBool();
     m_increaseContrast = s.value("Accessibility/increaseContrast", false).toBool();
+    m_liteMode = LiteMode::load(s);
 
     m_dockSize = qBound(16, s.value("Dock/size", 54).toInt(), 128);
     m_dockMagnification = s.value("Dock/magnification", true).toBool();
@@ -106,6 +108,7 @@ void SettingsManager::writeSetting(const QString &key, const QVariant &value)
     else if (key == "accessibility.reducedMotion") s.setValue("Accessibility/reducedMotion", value.toBool());
     else if (key == "accessibility.reduceTransparency") s.setValue("Accessibility/reduceTransparency", value.toBool());
     else if (key == "accessibility.increaseContrast") s.setValue("Accessibility/increaseContrast", value.toBool());
+    else if (key == "performance.liteMode") s.setValue("Performance/liteMode", value.toBool());
     else if (key == "desktop.wallpaper") s.setValue("Desktop/wallpaper", value.toString());
     s.sync();
 
@@ -202,6 +205,12 @@ void SettingsManager::onDBusSettingChanged(const QString &key, const QDBusVarian
             m_reduceTransparency = b;
             Q_EMIT reduceTransparencyChanged();
         }
+    } else if (key == "performance.liteMode") {
+        bool b = value.toBool();
+        if (m_liteMode != b) {
+            m_liteMode = b;
+            Q_EMIT liteModeChanged();
+        }
     } else if (key == "accessibility.increaseContrast") {
         bool b = value.toBool();
         if (m_increaseContrast != b) {
@@ -268,6 +277,16 @@ void SettingsManager::setReduceTransparency(bool enabled)
         m_reduceTransparency = enabled;
         writeSetting("accessibility.reduceTransparency", enabled);
         Q_EMIT reduceTransparencyChanged();
+    }
+}
+
+bool SettingsManager::liteMode() const { return m_liteMode; }
+void SettingsManager::setLiteMode(bool enabled)
+{
+    if (m_liteMode != enabled) {
+        m_liteMode = enabled;
+        writeSetting("performance.liteMode", enabled);
+        Q_EMIT liteModeChanged();
     }
 }
 
@@ -850,6 +869,7 @@ void SettingsManager::performSearch(const QString &query)
         {"desktop.wallpaper", "dock", "Wallpaper", "Desktop Background", "Wallpaper image and desktop style", "preferences-desktop-wallpaper", "wallpaper background desktop picture"},
         {"accessibility.reducedMotion", "appearance", "Accessibility", "Reduced Motion", "Crossfade windows instead of spring & Genie transitions", "preferences-desktop-theme", "motion animation reduce transition accessibility"},
         {"accessibility.reduceTransparency", "appearance", "Accessibility", "Reduce Transparency", "Use opaque backgrounds instead of blurred glass", "preferences-desktop-theme", "transparency glass opaque reduce accessibility"},
+        {"performance.liteMode", "appearance", "Performance", "Lite Mode", "Uses less memory and graphics power on older PCs", "preferences-desktop-theme", "lite slow old pc memory ram performance speed faster glass"},
         {"accessibility.increaseContrast", "appearance", "Accessibility", "Increase Contrast", "Boost separator and hairline stroke contrast", "preferences-desktop-theme", "contrast hairline borders accessibility"},
         {"dock.minimizeEffect", "dock", "Dock", "Minimize Effect", "Choose Genie or Scale window minimize effect", "preferences-desktop", "genie scale minimize dock animation"},
         {"hotCorners.bottomRight", "dock", "Dock", "Hot Corners", "Configure screen corner triggers such as Quick Note", "preferences-desktop", "hot corner quick note overview trigger"},

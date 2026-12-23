@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import Conjunction.Design
 
 // Conjunction OS Dynamic Wallpaper (Midnight Cosmic Dark / Horizon Light / Custom Photo)
@@ -24,44 +25,36 @@ Item {
         }
     }
 
-    Image {
-        id: lightImg
+    // One wallpaper needs tens of megabytes. Load only the one on screen, at the size of the screen;
+    // the other is loaded for a crossfade and let go once it has faded out.
+    component Picture: Image {
+        required property bool wanted
+        required property string file
         anchors.fill: parent
-        source: wallpaper.lightUrl
+        source: file !== "" && width > 0 && height > 0 && (wanted || opacity > 0) ? file : ""
+        sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
         fillMode: Image.PreserveAspectCrop
         smooth: true
-        mipmap: true
+        cache: false
         asynchronous: false
-        visible: !wallpaper.isCustomPhoto
-        opacity: (wallpaper.forceWarmLight || !Appearance.isDark) ? 1.0 : 0.0
+        opacity: wanted ? 1.0 : 0.0
         Behavior on opacity {
             NumberAnimation { duration: Motion.duration(320); easing.type: Easing.InOutCubic }
         }
     }
 
-    Image {
-        id: darkImg
-        anchors.fill: parent
-        source: wallpaper.darkUrl
-        fillMode: Image.PreserveAspectCrop
-        smooth: true
-        mipmap: true
-        asynchronous: false
-        visible: !wallpaper.isCustomPhoto && !wallpaper.forceWarmLight
-        opacity: (!wallpaper.forceWarmLight && Appearance.isDark) ? 1.0 : 0.0
-        Behavior on opacity {
-            NumberAnimation { duration: Motion.duration(320); easing.type: Easing.InOutCubic }
-        }
+    Picture {
+        file: wallpaper.lightUrl
+        wanted: !wallpaper.isCustomPhoto && (wallpaper.forceWarmLight || !Appearance.isDark)
     }
 
-    Image {
-        id: customImg
-        anchors.fill: parent
-        source: wallpaper.customUrl
-        fillMode: Image.PreserveAspectCrop
-        smooth: true
-        mipmap: true
-        asynchronous: false
-        visible: wallpaper.isCustomPhoto && status === Image.Ready
+    Picture {
+        file: wallpaper.darkUrl
+        wanted: !wallpaper.isCustomPhoto && !wallpaper.forceWarmLight && Appearance.isDark
+    }
+
+    Picture {
+        file: wallpaper.customUrl
+        wanted: wallpaper.isCustomPhoto
     }
 }

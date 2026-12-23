@@ -1,0 +1,8 @@
+# Started with systemd.unit=conjunction-replace.target from the USB stick's menu, in place of Fedora's installer.
+[Unit]
+Description=Replace Linux with Conjunction
+Requires=basic.target
+After=basic.target
+AllowIsolate=yes
+Wants=NetworkManager.service systemd-udev-settle.service systemd-logind.service
+Wants=plymouth-quit.service plymouth-quit-wait.service conjunction-replace.service
