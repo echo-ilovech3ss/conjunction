@@ -171,7 +171,7 @@ jobs:
         run: |
           sha256sum Conjunction-Installer.iso Conjunction-Offline.iso > SHA256SUMS.txt
           # GitHub allows at most 2 GiB per file.
-          split -b 1900M -d -a 1 --additional-suffix=.part Conjunction-Offline.iso Conjunction-Offline.iso.
+          split -b 2047M -d -a 1 --additional-suffix=.part Conjunction-Offline.iso Conjunction-Offline.iso.
           sha256sum Conjunction-Offline.iso.*.part >> SHA256SUMS.txt
           cat SHA256SUMS.txt
           sed -i "s/@TAG@/$GITHUB_REF_NAME/g" docs/RELEASE_NOTES.md
