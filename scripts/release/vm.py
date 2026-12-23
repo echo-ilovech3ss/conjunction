@@ -25,7 +25,7 @@ def qmp(path, *commands):
 
 
 SHIFTED = {"_": "minus"}
-PLAIN = {" ": "spc", "-": "minus", ".": "dot"}
+PLAIN = {" ": "spc", "-": "minus", ".": "dot", "/": "slash"}
 
 
 def type_chord(c):

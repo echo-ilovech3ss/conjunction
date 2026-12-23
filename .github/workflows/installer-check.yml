@@ -32,7 +32,7 @@ jobs:
         id: iso
         with:
           path: out
-          key: installer-${{ hashFiles('os/installer/**') }}
+          key: installer-${{ hashFiles('os/installer/**', 'scripts/dual-boot/*.sh', 'scripts/dual-boot/*.py') }}
       - name: Build the small installer
         timeout-minutes: 80
         if: steps.iso.outputs.cache-hit != 'true'

@@ -9,6 +9,13 @@ runcmd install -Dm0644 ${src}/conjunction-flush.service ${root}/usr/lib/systemd/
 runcmd install -d ${root}/etc/systemd/system/anaconda.target.wants
 runcmd ln -sf /usr/lib/systemd/system/conjunction-flush.service ${root}/etc/systemd/system/anaconda.target.wants/conjunction-flush.service
 runcmd install -Dm0755 ${src}/detect-source.sh ${root}/usr/share/anaconda/conjunction-detect-source.sh
+## "Replace Linux, keep Windows" from the USB stick's menu.
+%for name in ("conjunction-replace", "install-conjunction-partition.sh", "conj_partition_guard.py", "conj_dualboot.py"):
+runcmd install -Dm0755 ${src}/replace/${name} ${root}/usr/share/anaconda/conjunction-replace/${name}
+%endfor
+runcmd install -Dm0755 ${src}/detect-source.sh ${root}/usr/share/anaconda/conjunction-replace/detect-source.sh
+runcmd install -Dm0644 ${src}/replace/conjunction-replace.target ${root}/usr/lib/systemd/system/conjunction-replace.target
+runcmd install -Dm0644 ${src}/replace/conjunction-replace.service ${root}/usr/lib/systemd/system/conjunction-replace.service
 ## The Web UI shows NAME and PRETTY_NAME. ID stays "fedora": Anaconda's profile and the
 ## signed EFI loader paths depend on it.
 runcmd bash ${src}/brand-runtime.sh ${root}
