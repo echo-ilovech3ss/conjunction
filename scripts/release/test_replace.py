@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Rehearse "Replace Linux, keep Windows" on a copy of a real PC's disk layout.
 
-    test_replace.py ISO WORKDIR
+    test_replace.py ISO WORKDIR [IMAGE]    install (IMAGE: as if this PC needed that one), use it, update it, go back
+    test_replace.py --menu ISO WORKDIR     only choose it in the USB stick's own menu, look at the disks, and stop
 
 Disk 1 copies a 4 TB drive byte for byte in layout: Windows dynamic-disk database, a 1 GB startup
 partition, a 512 GB Arch Linux, and 3.2 TB of Windows dynamic volumes. Disk 2 stands in for the Windows
@@ -17,6 +18,8 @@ import time
 from pathlib import Path
 
 import vm
+
+OLDER = "ghcr.io/echo-ilovech3ss/conjunction:v45.1-beta.8"
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -207,8 +210,50 @@ def written(path):
             if e["depth"] == 0]
 
 
+def read_screen(m, label):
+    m.shot(label)
+    png = f"{m.w}/shots/{m.name}-{m.shots:02d}-{label}.png"
+    return subprocess.run(["tesseract", png, "-", "--psm", "6"], capture_output=True, text=True).stdout
+
+
+def wait_screen(m, text, label, limit):
+    end, seen = time.time() + limit, ""
+    while time.time() < end:
+        seen = read_screen(m, label)
+        if text.lower() in seen.lower():
+            return seen
+        time.sleep(5)
+    raise SystemExit(f"FAIL  never saw '{text}' on the screen. Last:\n{seen}")
+
+
+def menu(iso, w):
+    """Start the finished USB image the way a person does."""
+    (w / "shots").mkdir(parents=True, exist_ok=True)
+    shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", w / "vars.fd")
+    make_disks(w)
+    m = Machine(w, "menu", "-boot", "d", "-cdrom", iso, "-no-reboot")
+    wait_screen(m, "Replace Linux", "usb-menu", 90)
+    vm.qmp(m.qmp, vm.send_keys(["down"]))
+    time.sleep(1)
+    m.shot("usb-menu-chosen")
+    vm.qmp(m.qmp, vm.send_keys(["ret"]))
+    seen = wait_screen(m, "will be erased", "disks", 240)
+    assert "Arch Linux" in seen and "Continue" in seen, seen
+    m.answer("no", "answer-no")
+    wait_screen(m, "Nothing was changed", "stopped", 30)
+    vm.qmp(m.qmp, vm.send_keys(["ret"]))
+    m.stop()
+    changed = written(w / "hdd.qcow2") + written(w / "win.qcow2")
+    if changed:
+        raise SystemExit(f"FAIL  looking at the disks wrote to them: {changed[:20]}")
+    print("PASS  the USB menu opens it, and stopping leaves both disks untouched")
+
+
 def main():
+    if sys.argv[1] == "--menu":
+        return menu(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())
     iso, w = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    image = sys.argv[3] if len(sys.argv) > 3 else ""
     (w / "shots").mkdir(parents=True, exist_ok=True)
     shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", w / "vars.fd")
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", w / "key")
@@ -231,7 +276,8 @@ def main():
         check(f"{when}: nothing at all was written to the Windows drive", not win, win[:20])
 
     m = Machine(w, "install", "-cdrom", iso, "-no-reboot", "-kernel", w / "pxeboot/vmlinuz", "-initrd", w / "initrd", "-append",
-                "inst.stage2=hd:LABEL=CONJUNCTION systemd.unit=conjunction-replace.target console=tty0 console=ttyS0")
+                "inst.stage2=hd:LABEL=CONJUNCTION systemd.unit=conjunction-replace.target console=tty0 console=ttyS0"
+                + (f" conj.image={image}" if image else ""))
     m.wait("conjunction-replace: disks shown", 240)
     time.sleep(2)
     m.answer("yes", "what-is-erased")
@@ -261,7 +307,7 @@ def main():
     time.sleep(25)
     m.shot("login")
     sudo = f"echo {PASSWORD} | sudo -S -p '' "
-    info = m.ssh("cat /proc/cmdline; getenforce; id; timedatectl; findmnt / /sysroot /boot /boot/efi; " + sudo +
+    info = m.ssh("cat /proc/cmdline; getenforce; id; timedatectl; findmnt -l; " + sudo +
                  "bash -c 'bootc status; efibootmgr -v; systemctl --failed --no-pager; ls /boot /boot/loader /boot/grub2; "
                  "grub2-editenv - list; journalctl -b -p warning --no-pager | tail -80; conj-dualboot status'")
     (w / "status.txt").write_text(info.stdout + info.stderr)
@@ -286,6 +332,8 @@ def main():
     m.wait_up()
     entry = json.loads(m.ssh("conj-dualboot status").stdout or "{}").get("conjunction_entry")
     check("the PC's startup menu has a Conjunction entry", entry)
+    if not entry:
+        return 1
     if entry:
         before = m.ssh("cat /proc/sys/kernel/random/boot_id").stdout
         m.ssh(sudo + f"bash -c 'efibootmgr -q --bootnext {entry}; systemctl reboot'")
@@ -295,6 +343,38 @@ def main():
         check("choosing Conjunction in the startup menu opens it",
               m.ssh("cat /proc/sys/kernel/random/boot_id").stdout != before
               and m.log().count("WINDOWS-STAND-IN-STARTED") == 2)
+
+    def restart_to_conjunction():
+        boot = m.ssh("cat /proc/sys/kernel/random/boot_id").stdout
+        m.ssh(sudo + f"bash -c 'efibootmgr -q --bootnext {entry}; systemctl reboot'")
+        time.sleep(15)
+        for _ in range(60):
+            now = m.ssh("cat /proc/sys/kernel/random/boot_id")
+            if now.returncode == 0 and now.stdout != boot:
+                break
+            time.sleep(4)
+        time.sleep(10)
+
+    def booted():
+        r = m.ssh(sudo + "bootc status --json")
+        try:
+            return json.loads(r.stdout)["status"]["booted"]["image"]["imageDigest"]
+        except (ValueError, KeyError, TypeError):
+            return r.stdout + r.stderr
+
+    mounts = m.ssh("ls -la /boot /boot/loader/entries; findmnt -l | grep boot; systemctl status boot.automount boot.mount --no-pager").stdout
+    first = booted()
+    r = m.ssh(sudo + f"bootc switch {OLDER}", 1500)
+    check("another version downloads and installs", r.returncode == 0, r.stdout + r.stderr)
+    restart_to_conjunction()
+    second = booted()
+    check("the other version starts", second.startswith("sha256:") and second != first, second)
+    check("the desktop's update tool still understands the system", m.ssh("conj-update status --json | python3 -m json.tool").returncode == 0)
+    r = m.ssh(sudo + "bootc rollback", 120)
+    restart_to_conjunction()
+    check("going back to the previous version works", booted() == first, r.stdout + r.stderr + booted())
+    more = m.ssh(sudo + "bash -c 'ls -la /boot /boot/loader/entries; findmnt -l; df -h; journalctl -b -p err --no-pager'")
+    (w / "after-update.txt").write_text(mounts + "\n=====\n" + more.stdout + more.stderr)
     m.ssh(sudo + "systemctl poweroff")
     m.stop()
     only_allowed("after using it")

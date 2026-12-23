@@ -21,6 +21,12 @@ jobs:
   rehearse:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: nvidia, image: "ghcr.io/echo-ilovech3ss/conjunction:stable-nvidia" }
+          - { name: offline, image: "" }
     steps:
       - uses: actions/checkout@v4
       - name: Prepare tools
@@ -28,15 +34,20 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
           sudo apt-get update -q
           sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso cpio btrfs-progs ntfs-3g dosfstools efi-shell-x64
-          curl -fsSL --retry 5 -o Conjunction-Installer.iso https://github.com/${{ github.repository }}/releases/download/v45.1-beta.9/Conjunction-Installer.iso
+          url=https://github.com/${{ github.repository }}/releases/download/v45.1-beta.9
+          if [ ${{ matrix.name }} = offline ]; then
+            for i in 0 1 2 3; do curl -fsSL --retry 5 "$url/Conjunction-Offline.iso.$i.part"; done > usb.iso
+          else
+            curl -fsSL --retry 5 -o usb.iso "$url/Conjunction-Installer.iso"
+          fi
       - name: Rehearse
-        run: sudo python3 scripts/release/test_replace.py Conjunction-Installer.iso rehearsal
+        run: sudo python3 scripts/release/test_replace.py usb.iso rehearsal ${{ matrix.image }}
       - if: always()
         run: sudo chmod -R a+rX rehearsal
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rehearsal
+          name: rehearsal-${{ matrix.name }}
           path: |
             rehearsal/shots
             rehearsal/*.log
