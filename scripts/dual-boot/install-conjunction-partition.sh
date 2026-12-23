@@ -427,7 +427,7 @@ umount -R "${MOUNT_ROOT}"
 
 echo ""
 echo "=== Install Complete (GPT Partition Table Verified Unchanged: ${POST_GPT_SHA}) ==="
-echo "User '${USERNAME}' (wheel/sudo) and 'root' are ready."
+echo "User '${USERNAME}' (wheel/sudo) is ready."
 if [ "${DEFAULT_OS}" = "windows" ]; then
     echo "The PC still starts Windows by default. To start Conjunction once, with no BIOS menu:"
     echo "  sudo python3 ${DUALBOOT_PY} status     # note conjunction_entry, e.g. 0003"

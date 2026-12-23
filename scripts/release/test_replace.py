@@ -55,13 +55,6 @@ def make_disks(w):
             f.seek(off)
             f.write(b"PRIVHEAD do not touch me " * 41000 if off != LDM_META[0] * S else b"PRIVHEAD" * 100)
 
-    # A stand-in for Windows: says it started, waits, then opens Conjunction's loader if there is one.
-    cfg = w / "win.cfg"
-    cfg.write_text("serial --unit=0 --speed=115200\nterminal_output console serial\necho WINDOWS-STAND-IN-STARTED\n"
-                   "sleep 8\nsearch --no-floppy --file /EFI/fedora/shimx64.efi --set=root\n"
-                   "chainloader /EFI/fedora/shimx64.efi\nboot\n")
-    run("grub-mkstandalone", "-O", "x86_64-efi", "-o", w / "bootmgfw.efi", f"boot/grub/grub.cfg={cfg}")
-
     mnt = w / "mnt"
     mnt.mkdir(exist_ok=True)
     loop = out("losetup", "-fP", "--show", hdd).strip()
@@ -87,7 +80,14 @@ def make_disks(w):
         run("mkfs.vfat", "-F32", f"{loop}p1", stdout=subprocess.DEVNULL)
         run("mount", f"{loop}p1", mnt)
         (mnt / "EFI/Microsoft/Boot").mkdir(parents=True)
-        shutil.copy(w / "bootmgfw.efi", mnt / "EFI/Microsoft/Boot/bootmgfw.efi")
+        # A stand-in for Windows: says it started, waits, then opens Conjunction's loader if there is one.
+        shutil.copy("/usr/share/efi-shell-x64/shellx64.efi", mnt / "EFI/Microsoft/Boot/bootmgfw.efi")
+        script = ["@echo -off", "echo WINDOWS-STAND-IN-STARTED", "stall 8000000", "connect -r", "map -r"]
+        for i in range(8):
+            script += [f"if exist fs{i}:\\EFI\\fedora\\shimx64.efi then", f"  fs{i}:\\EFI\\fedora\\shimx64.efi", "endif"]
+        text = "\r\n".join(script) + "\r\n"
+        (mnt / "startup.nsh").write_bytes(text.encode())
+        (mnt / "EFI/Microsoft/Boot/startup.nsh").write_bytes(text.encode())
         run("umount", mnt)
         run("mkfs.ntfs", "-q", "-Q", "-L", "Windows", f"{loop}p2")
     finally:

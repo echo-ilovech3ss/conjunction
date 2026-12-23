@@ -11,8 +11,17 @@ columns="lsblk -J -b -o NAME,PATH,TYPE,SIZE,PTTYPE,PARTTYPE,FSTYPE,PKNAME,MOUNTP
 step() { # Progress for the automatic test, which watches the serial port
     if grep -q console=ttyS0 /proc/cmdline; then echo "conjunction-replace: $1" > /dev/ttyS0; fi
 }
-title() { clear; printf '\n  \033[1m%s\033[0m\n\n' "$1"; }
-say() { printf '%s\n' "$*" | fold -s -w 74 | sed 's/^/  /'; }
+# The USB stick's system has neither clear nor fold.
+title() { printf '\033[H\033[2J\n  \033[1m%s\033[0m\n\n' "$1"; }
+say() {
+    local word words line=" "
+    read -ra words <<<"$*"
+    for word in "${words[@]}"; do
+        if (( ${#line} + ${#word} > 74 )); then printf '%s\n' "$line"; line=" "; fi
+        line+=" $word"
+    done
+    printf '%s\n' "$line"
+}
 ask() { local reply; printf '\n  %s ' "$1" >&2; IFS= read -r reply; printf '%s' "$reply"; }
 stop() {
     step "stopped"
@@ -22,7 +31,8 @@ stop() {
     ask "Press Enter to restart." >/dev/null
     systemctl reboot; sleep infinity
 }
-gb() { echo "$(( ($1 + 500000000) / 1000000000 )) GB"; }
+# Counted the way Windows does, so the sizes match what people see there.
+gb() { echo "$(( ($1 + 536870912) / 1073741824 )) GB"; }
 
 # The name of the Linux on a partition. Reads only: no journal replay, no writes.
 linux_name() {
@@ -137,6 +147,7 @@ if [ "$result" -ne 0 ]; then
     ask "Press Enter to restart." >/dev/null
     systemctl reboot; sleep infinity
 fi
+if grep -q console=ttyS0 /proc/cmdline; then cat "$log" > /dev/ttyS0; fi
 step "finished"
 title "Conjunction is installed"
 say "1. Remove the USB stick."

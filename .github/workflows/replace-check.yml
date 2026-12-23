@@ -27,7 +27,7 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
           sudo apt-get update -q
-          sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso cpio btrfs-progs ntfs-3g dosfstools grub-efi-amd64-bin grub-common
+          sudo apt-get install -yq qemu-system-x86 qemu-utils ovmf xorriso cpio btrfs-progs ntfs-3g dosfstools efi-shell-x64
           curl -fsSL --retry 5 -o Conjunction-Installer.iso https://github.com/${{ github.repository }}/releases/download/v45.1-beta.9/Conjunction-Installer.iso
       - name: Rehearse
         run: sudo python3 scripts/release/test_replace.py Conjunction-Installer.iso rehearsal
