@@ -18,14 +18,21 @@ Item {
     property string errorText: ""
     property bool showPassword: false
     property bool oskOpen: false
-    property bool vkbAvailable: true
-    property real vkbImplicitHeight: root.px(260)
+    readonly property bool vkbAvailable: vkbLoader.status === Loader.Ready
     property bool capsOn: typeof keyboard !== "undefined" && keyboard ? keyboard.capsLock : false
 
     readonly property bool hasMultipleUsers: userModel && userModel.count > 1
-    readonly property real oskHeight: oskOpen && vkbAvailable
-        ? Math.min(Math.round(height * 0.42), Math.max(root.px(200), vkbImplicitHeight))
-        : 0
+    // Space the open keyboard takes from the bottom edge; everything else moves up by this much.
+    readonly property real oskHeight: oskOpen && vkbAvailable ? vkbLoader.height + root.px(12) : 0
+
+    // The greeter runs before any user's settings exist, so these come from theme.conf.
+    readonly property bool lightMode: configValue("appearance") === "light"
+    readonly property bool reducedMotion: configValue("reducedMotion") === "true"
+    function configValue(key) {
+        return typeof config !== "undefined" && config && config[key] !== undefined
+            ? String(config[key]).toLowerCase() : "";
+    }
+    function dur(ms) { return reducedMotion ? 0 : ms; }
 
     readonly property string currentUserName: {
         if (!userModel || userModel.count === 0) return "user";
@@ -75,7 +82,7 @@ Item {
         mipmap: true
         scale: 1.03
         Accessible.ignored: true
-        Component.onCompleted: bgSettle.start()
+        Component.onCompleted: { if (root.reducedMotion) scale = 1.0; else bgSettle.start(); }
         NumberAnimation on scale {
             id: bgSettle
             running: false
@@ -92,7 +99,7 @@ Item {
         blurEnabled: true
         blur: passwordInput.text.length > 0 || root.oskOpen ? 0.32 : 0.08
         blurMax: 32
-        Behavior on blur { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+        Behavior on blur { NumberAnimation { duration: root.dur(280); easing.type: Easing.OutCubic } }
     }
 
     Rectangle {
@@ -191,7 +198,7 @@ Item {
         anchors.topMargin: root.oskOpen ? root.px(52) : Math.round(parent.height * 0.115)
         anchors.horizontalCenter: parent.horizontalCenter
         spacing: root.px(2)
-        Behavior on anchors.topMargin { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on anchors.topMargin { NumberAnimation { duration: root.dur(220); easing.type: Easing.OutCubic } }
 
         Text {
             id: dateLabel
@@ -235,7 +242,7 @@ Item {
             : Math.round(parent.height * 0.145)
         anchors.horizontalCenter: parent.horizontalCenter
         spacing: root.px(14)
-        Behavior on anchors.bottomMargin { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on anchors.bottomMargin { NumberAnimation { duration: root.dur(220); easing.type: Easing.OutCubic } }
 
         RowLayout {
             Layout.alignment: Qt.AlignHCenter
@@ -503,7 +510,7 @@ Item {
                     Keys.onReturnPressed: root.submitLogin()
                     Keys.onEnterPressed: root.submitLogin()
                     Keys.onSpacePressed: root.submitLogin()
-                    Behavior on color { ColorAnimation { duration: 120 } }
+                    Behavior on color { ColorAnimation { duration: root.dur(120) } }
 
                     Text {
                         anchors.centerIn: parent
@@ -581,11 +588,12 @@ Item {
         }
     }
 
-    // 5. Bottom-Left On-Screen Keyboard toggle (visible even if module is absent; disabled cleanly if unavailable)
+    // 5. Bottom-Left On-Screen Keyboard toggle (hidden when Qt Virtual Keyboard is not installed)
     RowLayout {
-        anchors.bottom: root.oskOpen ? vkbLoader.top : parent.bottom
+        anchors.bottom: parent.bottom
         anchors.left: parent.left
-        anchors.bottomMargin: root.oskOpen ? root.px(10) : root.px(22)
+        anchors.bottomMargin: root.oskOpen ? root.oskHeight + root.px(10) : root.px(22)
+        Behavior on anchors.bottomMargin { NumberAnimation { duration: root.dur(220); easing.type: Easing.OutCubic } }
         anchors.leftMargin: root.px(26)
         visible: root.vkbAvailable
         spacing: root.px(8)
@@ -616,7 +624,7 @@ Item {
                 Keys.onReturnPressed: root.toggleKeyboard()
                 Keys.onEnterPressed: root.toggleKeyboard()
                 Keys.onSpacePressed: root.toggleKeyboard()
-                Behavior on color { ColorAnimation { duration: 120 } }
+                Behavior on color { ColorAnimation { duration: root.dur(120) } }
 
                 Text {
                     anchors.centerIn: parent
@@ -647,9 +655,10 @@ Item {
 
     // 6. Bottom-Right Power Controls (Sleep / Restart / Shut Down)
     RowLayout {
-        anchors.bottom: root.oskOpen ? vkbLoader.top : parent.bottom
+        anchors.bottom: parent.bottom
         anchors.right: parent.right
-        anchors.bottomMargin: root.oskOpen ? root.px(10) : root.px(22)
+        anchors.bottomMargin: root.oskOpen ? root.oskHeight + root.px(10) : root.px(22)
+        Behavior on anchors.bottomMargin { NumberAnimation { duration: root.dur(220); easing.type: Easing.OutCubic } }
         anchors.rightMargin: root.px(26)
         spacing: root.px(18)
         z: 20
@@ -682,7 +691,7 @@ Item {
                     Keys.onReturnPressed: root.powerAction(pCol.modelData.act)
                     Keys.onEnterPressed: root.powerAction(pCol.modelData.act)
                     Keys.onSpacePressed: root.powerAction(pCol.modelData.act)
-                    Behavior on color { ColorAnimation { duration: 120 } }
+                    Behavior on color { ColorAnimation { duration: root.dur(120) } }
 
                     Text {
                         anchors.centerIn: parent
@@ -712,56 +721,49 @@ Item {
         }
     }
 
-    // 7. Optional Virtual Keyboard loaded dynamically so missing module never breaks login
+    // 7. On-screen keyboard. Its import of QtQuick.VirtualKeyboard lives in a separate file behind this
+    // Loader, so a missing qt6-qtvirtualkeyboard only hides the toggle; password sign-in keeps working.
     Loader {
         id: vkbLoader
-        anchors.left: parent.left
-        anchors.right: parent.right
+        anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        height: root.oskOpen ? root.oskHeight : 0
+        anchors.bottomMargin: root.oskOpen ? root.px(12) : -(height + root.px(24))
         z: 30
-        active: false
-        visible: root.oskOpen && root.vkbAvailable && status === Loader.Ready
-        sourceComponent: vkbComponent
-        onLoaded: {
-            if (root.oskOpen && root.vkbAvailable) {
-                passwordInput.forceActiveFocus();
-            }
-        }
-        onStatusChanged: {
-            if (status === Loader.Error) {
-                root.vkbAvailable = false;
-                root.oskOpen = false;
-            }
+        asynchronous: true
+        visible: root.oskOpen || vkbSlide.running
+        source: "OnScreenKeyboard.qml"
+        Behavior on anchors.bottomMargin {
+            enabled: vkbLoader.status === Loader.Ready
+            NumberAnimation { id: vkbSlide; duration: root.dur(220); easing.type: Easing.OutCubic }
         }
     }
 
-    Component {
-        id: vkbComponent
-        Item {
-            id: vkbHost
-            property Item panel: null
-            Component.onCompleted: {
-                try {
-                    panel = Qt.createQmlObject(
-                        "import QtQuick; import QtQuick.VirtualKeyboard; InputPanel { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom }",
-                        vkbHost,
-                        "VirtualKeyboardPanel"
-                    );
-                    if (panel && panel.implicitHeight > 0) {
-                        root.vkbImplicitHeight = panel.implicitHeight;
-                    }
-                } catch (e) {
-                    root.vkbAvailable = false;
-                    root.oskOpen = false;
-                    vkbLoader.active = false;
-                }
-                if (!panel) {
-                    root.vkbAvailable = false;
-                    root.oskOpen = false;
-                    vkbLoader.active = false;
-                }
-            }
+    Binding {
+        target: vkbLoader.item
+        when: vkbLoader.status === Loader.Ready
+        property: "maxWidth"
+        value: root.width - root.px(24)
+    }
+    Binding {
+        target: vkbLoader.item
+        when: vkbLoader.status === Loader.Ready
+        property: "maxHeight"
+        value: Math.min(Math.round(root.height * 0.38), root.px(360))
+    }
+    Binding {
+        target: vkbLoader.item
+        when: vkbLoader.status === Loader.Ready
+        property: "lightMode"
+        value: root.lightMode
+    }
+
+    Connections {
+        target: vkbLoader.item
+        ignoreUnknownSignals: true
+        // The keyboard's own "hide" key. It also goes inactive while the password field is disabled
+        // during sign-in; stay open then, in case the password was wrong.
+        function onDismissed() {
+            if (!root.authenticating && passwordInput.activeFocus) root.oskOpen = false;
         }
     }
 
@@ -781,15 +783,10 @@ Item {
 
     function toggleKeyboard() {
         if (!root.vkbAvailable) return;
-        if (!vkbLoader.active) {
-            vkbLoader.active = true;
-        }
-        if (!root.vkbAvailable || vkbLoader.status === Loader.Error) {
-            root.oskOpen = false;
-            return;
-        }
         root.oskOpen = !root.oskOpen;
         passwordInput.forceActiveFocus();
+        if (root.oskOpen) Qt.inputMethod.show();
+        else Qt.inputMethod.hide();
     }
 
     function powerAction(act) {
@@ -813,7 +810,7 @@ Item {
             root.errorText = qsTr("That password didn't work. Please try again.");
             passwordInput.selectAll();
             passwordInput.forceActiveFocus();
-            shakeAnim.restart();
+            if (!root.reducedMotion) shakeAnim.restart();
         }
         function onLoginSucceeded() {
             // Stay locked: the desktop is already starting, and a second Enter must not sign in again.
