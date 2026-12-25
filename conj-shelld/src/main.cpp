@@ -20,6 +20,7 @@
 #include "window_manager.h"
 #include "menu_registrar.h"
 #include "shell_state.h"
+#include "spotlight_engine.h"
 
 class ThemeIconProvider : public QQuickImageProvider {
 public:
@@ -253,6 +254,7 @@ int main(int argc, char *argv[])
     addCompiledImportPath(appDir + "/../share/conjunction/qml");
 
     engine.rootContext()->setContextProperty("ShellState", shellState);
+    engine.rootContext()->setContextProperty("SpotlightEngine", new SpotlightEngine(shellState, &app));
     engine.rootContext()->setContextProperty("isReducedMotion", parser.isSet(reducedMotionOption));
 
     QStringList candidates = {

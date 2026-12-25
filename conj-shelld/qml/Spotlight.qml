@@ -1,43 +1,115 @@
 import QtQuick
 import QtQuick.Layouts
 import Conjunction.Design
-import Conjunction.Controls as C
 
 // SPEC §4.5 Quick Search: 680x54 capsule -> expands 680x430 (20 pt radius)
 OverlayPanel {
     id: root
-    sourceModel: ShellState.searchResults
+    sourceModel: SpotlightEngine.results
     openDuration: Motion.quickSearchOpen
     closeDuration: Motion.quickSearchClose
-    Keys.onEscapePressed: ShellState.spotlightVisible = false
 
-    readonly property bool hasResults: filteredResults.length > 0
+    readonly property var filters: ["All", "Apps", "Actions", "Files", "Settings"]
     property string activeFilter: "All"
     property int currentIndex: 0
-    property bool previewExpanded: ShellState.quickLookVisible
+    property bool copied: false
 
+    // Lite Mode is for slow PCs: no resizing or scrolling animation there either.
+    readonly property bool calm: Appearance.reducedMotion || ShellState.liteMode
+    readonly property bool expanded: rows.length > 0 || queryInput.text !== ""
+    readonly property bool previewFits: width >= 560 * Math.max(1, Math.min(1.3, Appearance.fontScale))
+
+    readonly property var rows: displayedModel || []
     readonly property var filteredResults: {
-        var all = root.displayedModel || [];
-        if (activeFilter === "All") return all;
-        var out = [];
-        for (var i = 0; i < all.length; ++i) {
-            var cat = (all[i].category || "");
-            if (activeFilter === "Apps" && (cat === "Apps" || cat === "Applications")) out.push(all[i]);
-            else if (activeFilter === "Files" && cat === "Files") out.push(all[i]);
-            else if (activeFilter === "Settings" && cat.indexOf("Settings") >= 0) out.push(all[i]);
+        if (activeFilter === "All") return rows;
+        const out = [];
+        for (let i = 0; i < rows.length; ++i) {
+            if (rows[i].category === activeFilter) out.push(rows[i]);
         }
         return out;
     }
+    readonly property var selection: filteredResults.length > currentIndex ? filteredResults[currentIndex] : null
+    readonly property bool armed: selection !== null && SpotlightEngine.armedId !== "" && SpotlightEngine.armedId === selection.id
 
-    onFilteredResultsChanged: {
-        if (currentIndex >= filteredResults.length) currentIndex = 0;
-        if (filteredResults.length > 0) previewExpanded = true;
+    onOpenChanged: {
+        settle();
+        if (open) {
+            activeFilter = "All";
+            currentIndex = 0;
+        }
+    }
+    onActiveFilterChanged: {
+        currentIndex = 0;
+        filterBar.reveal();
+    }
+    onFilteredResultsChanged: if (currentIndex >= filteredResults.length) currentIndex = 0
+    onSelectionChanged: settle()
+    onCurrentIndexChanged: resultsList.currentIndex = currentIndex
+
+    // Moving on takes back a pending confirmation and keeps the panel open after a copy.
+    function settle() {
+        copied = false;
+        closeAfterCopy.stop();
+        SpotlightEngine.disarm();
+    }
+
+    function move(step, held) {
+        const count = filteredResults.length;
+        if (count === 0) return;
+        const next = currentIndex + step;
+        // Holding the key stops at the end; a new press wraps around.
+        if (held && (next < 0 || next >= count)) return;
+        currentIndex = (next + count) % count;
+    }
+
+    function hasCategory(name) {
+        if (name === "All") return true;
+        for (let i = 0; i < rows.length; ++i) {
+            if (rows[i].category === name) return true;
+        }
+        return false;
+    }
+
+    function cycleFilter(step) {
+        const usable = filters.filter(name => hasCategory(name));
+        const at = usable.indexOf(activeFilter);
+        activeFilter = at < 0 ? "All" : usable[(at + step + usable.length) % usable.length];
+    }
+
+    function activate(index) {
+        if (index < 0 || index >= filteredResults.length) return;
+        if (copied && index === currentIndex) {
+            ShellState.spotlightVisible = false;
+            return;
+        }
+        currentIndex = index;
+        // The engine runs the action before the panel goes away (L07).
+        if (SpotlightEngine.activate(filteredResults[index].row) === "copied") {
+            copied = true;
+            closeAfterCopy.restart();
+        }
+    }
+
+    Timer {
+        id: closeAfterCopy
+        interval: 800
+        onTriggered: ShellState.spotlightVisible = false
+    }
+
+    Keys.onEscapePressed: {
+        if (queryInput.text !== "" && !copied) {
+            ShellState.searchQuery = "";
+            activeFilter = "All";
+            currentIndex = 0;
+        } else {
+            ShellState.spotlightVisible = false;
+        }
     }
 
     width: Math.min(680, parent ? parent.width - 32 : 680)
-    height: Math.min(hasResults || queryInput.text !== "" ? 430 : 54, parent ? parent.height - 148 : 430)
+    height: Math.min(expanded ? 430 : 54, parent ? parent.height - 148 : 430)
     Behavior on height {
-        enabled: root.open && !Appearance.reducedMotion
+        enabled: root.open && !root.calm
         NumberAnimation { duration: Motion.quickSearchOpen; easing.type: Motion.easingStandard }
     }
 
@@ -70,6 +142,7 @@ OverlayPanel {
 
                     TextInput {
                         id: queryInput
+                        objectName: "spotlightInput"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 80
                         Binding on text {
@@ -82,11 +155,13 @@ OverlayPanel {
                         font: Typography.makeSpecFont(20, Font.Normal, -0.002, false, false)
                         clip: true
                         focus: root.open
+                        Accessible.name: "Quick Search"
                         onTextChanged: {
                             if (!activeFocus) cursorPosition = 0;
                         }
                         onTextEdited: {
                             if (ShellState.searchQuery !== text) {
+                                root.settle();
                                 ShellState.searchQuery = text;
                                 root.currentIndex = 0;
                             }
@@ -103,55 +178,64 @@ OverlayPanel {
                             anchors.verticalCenter: parent.verticalCenter
                         }
 
-                        Keys.onUpPressed: root.currentIndex = Math.max(0, root.currentIndex - 1)
-                        Keys.onDownPressed: root.currentIndex = Math.min(root.filteredResults.length - 1, root.currentIndex + 1)
-                        Keys.onTabPressed: (ev) => {
-                            ev.accepted = true;
-                            root.previewExpanded = !root.previewExpanded;
-                            if (root.previewExpanded) ShellState.openQuickLook(root.currentIndex);
-                        }
-                        Keys.onReturnPressed: {
-                            if (root.filteredResults.length > 0) {
-                                var origIdx = root.displayedModel.indexOf(root.filteredResults[root.currentIndex]);
-                                ShellState.activateSearchResult(origIdx >= 0 ? origIdx : root.currentIndex);
-                            }
-                        }
+                        Keys.onUpPressed: event => root.move(-1, event.isAutoRepeat)
+                        Keys.onDownPressed: event => root.move(1, event.isAutoRepeat)
+                        Keys.onTabPressed: root.cycleFilter(1)
+                        Keys.onBacktabPressed: root.cycleFilter(-1)
+                        // A held Enter must not confirm its own question.
+                        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) root.activate(root.currentIndex) }
+                        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) root.activate(root.currentIndex) }
                     }
 
                     // Quick category filter pills (64x30 condensed pills)
                     Flickable {
+                        id: filterBar
                         visible: root.height > 80
-                        Layout.maximumWidth: Math.min(filterRow.implicitWidth, Math.round(root.width * 0.44))
+                        Layout.maximumWidth: Math.min(filterRow.implicitWidth, Math.round(root.width * 0.5))
                         Layout.preferredWidth: Layout.maximumWidth
                         Layout.preferredHeight: 28
                         contentWidth: filterRow.implicitWidth
                         contentHeight: 28
+                        boundsBehavior: Flickable.StopAtBounds
                         clip: true
+
+                        function reveal() {
+                            const pill = filterRow.children[root.filters.indexOf(root.activeFilter)];
+                            if (!pill) return;
+                            contentX = Math.max(0, Math.min(contentWidth - width, pill.x + pill.width / 2 - width / 2));
+                        }
 
                         Row {
                             id: filterRow
                             spacing: 4
                             Repeater {
-                                model: ["All", "Apps", "Files", "Settings"]
+                                model: root.filters
                                 delegate: Item {
-                                    width: Math.max(54, Math.min(86, filterLabel.implicitWidth + 16))
+                                    id: pill
+                                    required property string modelData
+                                    readonly property bool active: root.activeFilter === modelData
+                                    width: Math.max(48, Math.min(86, filterLabel.implicitWidth + 16))
                                     height: 28
+                                    opacity: active || root.hasCategory(modelData) ? 1 : 0.45
+                                    Accessible.role: Accessible.PageTab
+                                    Accessible.name: modelData
+                                    Accessible.selected: active
                                     Rectangle {
                                         anchors.fill: parent; radius: 14
-                                        color: root.activeFilter === modelData ? Theme.systemBlue
+                                        color: pill.active ? Theme.systemBlue
                                             : (Appearance.isDark ? Qt.rgba(1,1,1,0.09) : Qt.rgba(0,0,0,0.06))
                                     }
                                     Text {
                                         id: filterLabel
                                         width: Math.min(implicitWidth, parent.width - 8)
                                         anchors.centerIn: parent
-                                        text: modelData
-                                        color: root.activeFilter === modelData ? "#FFFFFF" : Theme.labelColor
+                                        text: pill.modelData
+                                        color: pill.active ? "#FFFFFF" : Theme.labelColor
                                         font: Typography.caption2
                                         elide: Text.ElideRight
                                         horizontalAlignment: Text.AlignHCenter
                                     }
-                                    MouseArea { anchors.fill: parent; onClicked: root.activeFilter = modelData }
+                                    MouseArea { anchors.fill: parent; onClicked: root.activeFilter = pill.modelData }
                                 }
                             }
                         }
@@ -168,7 +252,7 @@ OverlayPanel {
                 }
             }
 
-            // Expanded Two-Pane Body (Left Results + Right Quick Look Inspector)
+            // Expanded Two-Pane Body (Left Results + Right Preview)
             RowLayout {
                 visible: root.height > 80
                 Layout.fillWidth: true
@@ -177,79 +261,131 @@ OverlayPanel {
 
                 ListView {
                     id: resultsList
+                    objectName: "spotlightResults"
                     visible: root.filteredResults.length > 0
-                    Layout.preferredWidth: root.previewExpanded ? Math.min(340, Math.round(root.width * 0.50)) : root.width
+                    Layout.preferredWidth: preview.visible ? Math.min(340, Math.round(root.width * 0.50)) : root.width
                     Layout.minimumWidth: 160
                     Layout.fillHeight: true
                     clip: true
-                    topMargin: 8
+                    topMargin: 6
                     bottomMargin: 8
                     leftMargin: 10
                     rightMargin: 10
                     spacing: 2
+                    boundsBehavior: Flickable.StopAtBounds
                     model: root.filteredResults
-                    currentIndex: root.currentIndex
+                    // Resetting the model moves ListView's own index.
+                    onModelChanged: Qt.callLater(() => { resultsList.currentIndex = root.currentIndex })
+                    highlightRangeMode: ListView.ApplyRange
+                    preferredHighlightBegin: topMargin
+                    preferredHighlightEnd: height - bottomMargin
+                    highlightMoveVelocity: -1
+                    highlightMoveDuration: root.calm ? 0 : Motion.fast
+                    Accessible.role: Accessible.List
+                    Accessible.name: "Results"
 
                     delegate: Item {
-                        width: resultsList.width - 20
-                        height: 44
-
+                        id: row
+                        required property int index
+                        required property var modelData
                         readonly property bool selected: index === root.currentIndex
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: 10
-                            color: selected ? Theme.systemBlue : (rowHover.containsMouse ? Theme.controlFillHover : "transparent")
+                        readonly property bool answer: modelData.kind === "answer"
+                        readonly property bool armed: selected && root.armed
+                        readonly property bool headed: index === 0 || root.filteredResults.length <= index
+                            || root.filteredResults[index - 1].section !== modelData.section
+                        readonly property color detailColor: selected ? Qt.rgba(1, 1, 1, 0.80) : Theme.secondaryLabelColor
+
+                        width: resultsList.width - 20
+                        height: (headed ? heading.height : 0) + plate.height
+                        opacity: modelData.disabled ? 0.55 : 1
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: (modelData.title || "") + ", " + subtitle.text
+                        Accessible.selected: selected
+                        Accessible.onPressAction: root.activate(index)
+
+                        Text {
+                            id: heading
+                            visible: row.headed
+                            x: 10
+                            width: parent.width - 20
+                            height: Math.max(22, implicitHeight + 6)
+                            verticalAlignment: Text.AlignVCenter
+                            text: row.modelData.section || ""
+                            color: Theme.secondaryLabelColor
+                            font: Typography.subheadlineBold
+                            elide: Text.ElideRight
                         }
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            spacing: 10
+                        Rectangle {
+                            id: plate
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: Math.max(row.answer ? 52 : 44, labels.implicitHeight + 10)
+                            radius: 10
+                            color: row.selected ? Theme.systemBlue : (rowHover.containsMouse ? Theme.controlFillHover : "transparent")
 
-                            AppIcon {
-                                width: 30; height: 30
-                                appId: (modelData.category === "Apps" || modelData.category === "Top Hits" || modelData.category === "Applications") ? (modelData.id || "") : ""
-                                iconName: modelData.icon || "applications"
-                            }
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 10
 
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                spacing: 0
-                                Text {
-                                    text: modelData.title || ""
-                                    color: selected ? "#FFFFFF" : Theme.labelColor
-                                    font: Typography.headline
-                                    elide: Text.ElideRight
+                                SpotlightIcon { item: row.modelData; size: 30 }
+
+                                ColumnLayout {
+                                    id: labels
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
+                                    spacing: 0
+                                    Text {
+                                        text: row.modelData.title || ""
+                                        textFormat: Text.PlainText
+                                        color: row.selected ? "#FFFFFF" : Theme.labelColor
+                                        font: row.answer ? Typography.title2Bold : Typography.headline
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                    }
+                                    Text {
+                                        id: subtitle
+                                        text: row.armed ? row.modelData.confirm : (row.modelData.subtitle || "")
+                                        textFormat: Text.PlainText
+                                        color: row.detailColor
+                                        font: Typography.caption1
+                                        wrapMode: row.armed ? Text.Wrap : Text.NoWrap
+                                        maximumLineCount: row.armed ? 2 : 1
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                    }
                                 }
-                                Text {
-                                    text: modelData.subtitle || ""
-                                    color: selected ? Qt.rgba(1,1,1,0.80) : Theme.secondaryLabelColor
-                                    font: Typography.caption1
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                            }
-                        }
 
-                        MouseArea {
-                            id: rowHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            // Results appearing under a still pointer must not steal the selection.
-                            property point last: Qt.point(-1, -1)
-                            onPositionChanged: (mouse) => {
-                                const p = mapToGlobal(mouse.x, mouse.y);
-                                if (last.x >= 0 && (p.x !== last.x || p.y !== last.y)) root.currentIndex = index;
-                                last = p;
+                                // Without the preview pane the row itself says what Enter does.
+                                Text {
+                                    visible: row.selected && !preview.visible && row.answer && !root.copied
+                                    text: "Enter to Copy"
+                                    color: row.detailColor
+                                    font: Typography.caption1
+                                }
+                                SpotlightCopied {
+                                    shown: row.selected && root.copied
+                                    color: "#FFFFFF"
+                                }
                             }
-                            onClicked: {
-                                root.currentIndex = index;
-                                var origIdx = root.displayedModel.indexOf(modelData);
-                                ShellState.activateSearchResult(origIdx >= 0 ? origIdx : index);
+
+                            MouseArea {
+                                id: rowHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                // Results appearing under a still pointer must not steal the selection.
+                                property point last: Qt.point(-1, -1)
+                                onPositionChanged: (mouse) => {
+                                    const p = mapToGlobal(mouse.x, mouse.y);
+                                    if (last.x >= 0 && (p.x !== last.x || p.y !== last.y)) root.currentIndex = row.index;
+                                    last = p;
+                                }
+                                onClicked: root.activate(row.index)
                             }
                         }
                     }
@@ -273,7 +409,7 @@ OverlayPanel {
                         Text {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
-                            text: "No Results Found"
+                            text: root.activeFilter === "All" ? "No Results Found" : "No Results in " + root.activeFilter
                             font: Typography.headline
                             color: Theme.labelColor
                             elide: Text.ElideRight
@@ -281,7 +417,8 @@ OverlayPanel {
                         Text {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
-                            text: queryInput.text
+                            text: root.activeFilter === "All" ? queryInput.text : "Press Tab to see everything"
+                            textFormat: Text.PlainText
                             font: Typography.callout
                             color: Theme.secondaryLabelColor
                             elide: Text.ElideMiddle
@@ -290,83 +427,22 @@ OverlayPanel {
                 }
 
                 Rectangle {
-                    visible: root.previewExpanded && root.filteredResults.length > 0
+                    visible: preview.visible
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
                     color: Theme.separatorColor
                 }
 
-                // Quick Look / Preview Pane (SPEC §4.5)
-                Item {
-                    visible: root.previewExpanded && root.filteredResults.length > 0
+                SpotlightPreview {
+                    id: preview
+                    objectName: "spotlightPreview"
+                    visible: root.previewFits && root.selection !== null
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    readonly property var cur: root.filteredResults.length > 0 && root.currentIndex < root.filteredResults.length
-                        ? root.filteredResults[root.currentIndex] : null
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 20
-                        spacing: 10
-                        visible: parent.cur !== null
-
-                        AppIcon {
-                            Layout.alignment: Qt.AlignHCenter
-                            width: 72; height: 72
-                            appId: parent.parent.cur ? (parent.parent.cur.id || "") : ""
-                            iconName: parent.parent.cur ? (parent.parent.cur.icon || "applications") : "applications"
-                        }
-
-                        Text {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: parent.parent.cur ? (parent.parent.cur.title || "") : ""
-                            color: Theme.labelColor
-                            font: Typography.title2Bold
-                            horizontalAlignment: Text.AlignHCenter
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                        }
-
-                        Text {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: parent.parent.cur ? (parent.parent.cur.subtitle || "") : ""
-                            color: Theme.secondaryLabelColor
-                            font: Typography.callout
-                            horizontalAlignment: Text.AlignHCenter
-                            Layout.fillWidth: true
-                            elide: Text.ElideMiddle
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: Theme.separatorColor
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            text: parent.parent.cur ? (parent.parent.cur.previewDetail || "") : ""
-                            color: Theme.secondaryLabelColor
-                            font: Typography.callout
-                            wrapMode: Text.Wrap
-                            elide: Text.ElideRight
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Item { Layout.fillWidth: true }
-                            C.Button {
-                                text: "Open"
-                                isDefault: true
-                                sizeClass: "regular"
-                                onClicked: {
-                                    var origIdx = root.displayedModel.indexOf(root.filteredResults[root.currentIndex]);
-                                    ShellState.activateSearchResult(origIdx >= 0 ? origIdx : root.currentIndex);
-                                }
-                            }
-                        }
-                    }
+                    item: visible ? root.selection : null
+                    copied: root.copied
+                    armed: root.armed
+                    onActivated: root.activate(root.currentIndex)
                 }
             }
         }
