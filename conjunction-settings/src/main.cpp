@@ -23,6 +23,8 @@
 #include "windows_backend.h"
 #include "updates_backend.h"
 #include "startup_disk_backend.h"
+#include "bt_sync_backend.h"
+#include "boot_health_backend.h"
 
 class AvatarImageProvider : public QQuickImageProvider {
 public:
@@ -161,6 +163,8 @@ int main(int argc, char *argv[])
     auto *windowsBackend = new WindowsBackend(&app);
     auto *updatesBackend = new UpdatesBackend(&app);
     auto *startupDiskBackend = new StartupDiskBackend(&app);
+    auto *btSyncBackend = new BtSyncBackend(&app);
+    auto *bootHealthBackend = new BootHealthBackend(&app);
 
     if (parser.isSet(darkOption)) {
         settingsMgr->setAppearanceMode("dark");
@@ -216,6 +220,8 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("WindowsBackend", windowsBackend);
     engine.rootContext()->setContextProperty("UpdatesBackend", updatesBackend);
     engine.rootContext()->setContextProperty("StartupDiskBackend", startupDiskBackend);
+    engine.rootContext()->setContextProperty("BtSyncBackend", btSyncBackend);
+    engine.rootContext()->setContextProperty("BootHealthBackend", bootHealthBackend);
     engine.rootContext()->setContextProperty("initialRtl", reqRtl);
     engine.rootContext()->setContextProperty("initialFontScale", parser.value(fontScaleOption).toDouble());
     engine.rootContext()->setContextProperty("initialStressMode", parser.isSet(stressModeOption));

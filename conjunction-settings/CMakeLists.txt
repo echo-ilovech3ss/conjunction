@@ -23,6 +23,8 @@ set(SOURCES
     src/windows_backend.cpp
     src/updates_backend.cpp
     src/startup_disk_backend.cpp
+    src/bt_sync_backend.cpp
+    src/boot_health_backend.cpp
 )
 
 set(HEADERS
@@ -35,6 +37,8 @@ set(HEADERS
     src/windows_backend.h
     src/updates_backend.h
     src/startup_disk_backend.h
+    src/bt_sync_backend.h
+    src/boot_health_backend.h
 )
 
 add_executable(conjunction-settings

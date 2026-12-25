@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QTimer>
 
 UpdatesBackend::UpdatesBackend(QObject *parent)
     : QObject(parent)
@@ -17,6 +18,7 @@ UpdatesBackend::~UpdatesBackend()
         m_proc->kill();
         m_proc->waitForFinished(500);
     }
+    if (m_statusProc) m_statusProc->disconnect(this);
 }
 
 void UpdatesBackend::refreshAll()
@@ -38,7 +40,35 @@ void UpdatesBackend::refreshUpdateStatus()
 
     QProcess p;
     p.start(bin, {QStringLiteral("status"), QStringLiteral("--json")});
-    if (!p.waitForFinished(4000) || p.exitCode() != 0) {
+    const bool ok = p.waitForFinished(4000) && p.exitCode() == 0;
+    applyUpdateStatus(ok, p.readAllStandardOutput());
+}
+
+void UpdatesBackend::refreshStatus()
+{
+    const QString bin = QStandardPaths::findExecutable(QStringLiteral("conj-update"));
+    if (m_busy || m_statusProc || bin.isEmpty()) return;
+    auto *p = new QProcess(this);
+    m_statusProc = p;
+    auto done = [this, p](bool ok) {
+        if (m_statusProc != p) return;
+        m_statusProc = nullptr;
+        p->deleteLater();
+        applyUpdateStatus(ok, p->readAllStandardOutput());
+    };
+    connect(p, &QProcess::finished, this, [done](int code, QProcess::ExitStatus status) {
+        done(status == QProcess::NormalExit && code == 0);
+    });
+    connect(p, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) done(false);
+    });
+    QTimer::singleShot(10000, p, &QProcess::kill);
+    p->start(bin, {QStringLiteral("status"), QStringLiteral("--json")});
+}
+
+void UpdatesBackend::applyUpdateStatus(bool ok, const QByteArray &json)
+{
+    if (!ok) {
         m_updateToolAvailable = true;
         m_updateState = QStringLiteral("unknown");
         m_updateMessage = QStringLiteral("Couldn't read update status right now. Try checking again.");
@@ -46,7 +76,7 @@ void UpdatesBackend::refreshUpdateStatus()
         return;
     }
 
-    const QJsonDocument doc = QJsonDocument::fromJson(p.readAllStandardOutput());
+    const QJsonDocument doc = QJsonDocument::fromJson(json);
     if (!doc.isObject()) {
         m_updateToolAvailable = true;
         m_updateState = QStringLiteral("unknown");
