@@ -442,6 +442,59 @@ def _is_btrfs(path: Path) -> bool:
         return False
 
 
+OSTREE_BOOTED = Path("/run/ostree-booted")
+
+
+def is_bootc_system() -> bool:
+    """True on image-based (bootc/ostree) installs, where / has no snapper config.
+
+    The previous OS version is kept as a second deployment there, and
+    `bootc rollback` takes the place of a system snapshot.
+    """
+    return OSTREE_BOOTED.exists()
+
+
+def _bootc_deployments() -> Optional[Dict[str, Any]]:
+    """Describe the installed OS versions, or None when they can not be read.
+
+    `bootc status` needs root, so fall back to rpm-ostree, which does not.
+    """
+    def query(cmd: List[str]) -> Dict[str, Any]:
+        try:
+            res = _run_cmd(cmd, capture=True, check=False, timeout=60)
+            data = json.loads(res.stdout) if res.returncode == 0 else {}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    status = query(["bootc", "status", "--format", "json", "--format-version", "1"]).get("status") or {}
+    if status.get("booted"):
+        def version(entry: Optional[Dict[str, Any]]) -> str:
+            image = (entry or {}).get("image") or {}
+            return image.get("version") or image.get("imageDigest") or ("unknown" if entry else "")
+
+        found = {name: version(status.get(name)) for name in ("booted", "staged", "rollback")}
+        queued = bool(status.get("rollbackQueued"))
+    else:
+        entries = query(["rpm-ostree", "status", "--json"]).get("deployments") or []
+        position = next((i for i, d in enumerate(entries) if d.get("booted")), None)
+        if position is None:
+            return None
+
+        def first(items: List[Dict[str, Any]]) -> str:
+            return (items[0].get("version") or items[0].get("checksum") or "unknown") if items else ""
+
+        # The list is in boot order: an older version ahead of the booted one starts next.
+        ahead = [d for d in entries[:position] if not d.get("staged")]
+        found = {
+            "booted": first([entries[position]]),
+            "staged": first([d for d in entries if d.get("staged")]),
+            "rollback": first(ahead or entries[position + 1:]),
+        }
+        queued = bool(ahead)
+    return {**found, "rollback_queued": queued, "count": sum(1 for v in found.values() if v)}
+
+
 def _snapshot_subvolume(source: Path, dest: Path) -> bool:
     """Create a Btrfs snapshot of *source* at *dest*. Returns True on success."""
     try:
@@ -2108,8 +2161,12 @@ class ConjunctionAPI:
         # Snapshot count
         snapshot_count = 0
         try:
-            res = _run_cmd(["snapper", "-c", "root", "list", "--columns", "number"], capture=True, check=False, timeout=10)
-            if res.returncode == 0:
+            if is_bootc_system():
+                snapshot_count = (_bootc_deployments() or {}).get("count", 0)
+                res = None
+            else:
+                res = _run_cmd(["snapper", "-c", "root", "list", "--columns", "number"], capture=True, check=False, timeout=10)
+            if res is not None and res.returncode == 0:
                 lines = res.stdout.strip().split("\n")
                 snapshot_count = sum(1 for line in lines if any(c.isdigit() for c in line))
         except Exception:
@@ -2228,31 +2285,39 @@ class ConjunctionAPI:
             log.error("AUR install failed: %s", exc)
             return False
 
-    def update(self, log_cb=None) -> Dict[str, Any]:
-        """Perform a full system update (pacman, flatpak, wineboot, yay)."""
-        report = {"success": True, "steps": {}}
-        
-        # Step 1: Trigger Btrfs snapshot via snapper
+    def _pre_update_snapshot(self, log_cb=None) -> str:
+        """Create a snapper snapshot, or on bootc report the version that is kept anyway."""
+        if is_bootc_system():
+            current = (_bootc_deployments() or {}).get("booted") or "the current version"
+            message = f"Not needed: {current} is kept and can be restored with 'bootc rollback'"
+            if log_cb:
+                log_cb(f"Step 1/5: System snapshot: {message}", 1)
+            return message
+
         if log_cb:
             log_cb("Step 1/5: Creating pre-update Btrfs system snapshot...", 1)
         try:
             res = _run_cmd(["snapper", "-c", "root", "create", "--description", "pre-update snapshot", "--print-number"], capture=True, check=False, timeout=60)
-            if res.returncode == 0:
-                raw_id = res.stdout.strip()
-                num_id = "".join(c for c in raw_id if c.isdigit())
-                if num_id:
-                    report["steps"]["snapshot"] = f"Created snapshot {num_id}"
-                    if log_cb:
-                        log_cb(f"Created pre-update system snapshot: ID {num_id}", 1)
-                else:
-                    raise Exception(f"Invalid snapshot number from snapper: {raw_id}")
-            else:
+            if res.returncode != 0:
                 raise Exception(f"snapper failed with code {res.returncode}: {res.stderr}")
+            num_id = "".join(c for c in res.stdout.strip() if c.isdigit())
+            if not num_id:
+                raise Exception(f"Invalid snapshot number from snapper: {res.stdout.strip()}")
+            if log_cb:
+                log_cb(f"Created pre-update system snapshot: ID {num_id}", 1)
+            return f"Created snapshot {num_id}"
         except Exception as exc:
             log.warning("Btrfs snapshot failed: %s", exc)
-            report["steps"]["snapshot"] = f"Warning: {exc}"
             if log_cb:
                 log_cb(f"Warning: System snapshot failed: {exc}", 1)
+            return f"Warning: {exc}"
+
+    def update(self, log_cb=None) -> Dict[str, Any]:
+        """Perform a full system update (pacman, flatpak, wineboot, yay)."""
+        report = {"success": True, "steps": {}}
+        
+        # Step 1: Make sure there is a system version to go back to
+        report["steps"]["snapshot"] = self._pre_update_snapshot(log_cb)
 
         # Step 2: Update system packages via pacman
         if log_cb:
@@ -2571,8 +2636,9 @@ class ConjunctionAPI:
         is_btr = _is_btrfs(PREFIX_DIR)
         if is_btr:
             btrfs_checks.append({"name": "Btrfs Filesystem", "status": "OK", "message": f"{PREFIX_DIR} is located on a Btrfs filesystem."})
-            snapper_bin = _which("snapper")
-            if snapper_bin:
+            if is_bootc_system():
+                btrfs_checks.append(self._check_bootc_rollback())
+            elif _which("snapper"):
                 btrfs_checks.append({"name": "Snapper Config", "status": "OK", "message": "snapper utility is installed."})
             else:
                 btrfs_checks.append({"name": "Snapper Config", "status": "WARN", "message": "snapper not installed; rollbacks will be disabled."})
@@ -2582,8 +2648,34 @@ class ConjunctionAPI:
 
         return report
 
+    @staticmethod
+    def _check_bootc_rollback() -> Dict[str, str]:
+        check = {"name": "System Rollback", "status": "WARN"}
+        deployments = _bootc_deployments()
+        if deployments is None:
+            check["message"] = "Could not read the installed system versions (try 'sudo bootc status')."
+        elif deployments["rollback_queued"]:
+            check.update(status="OK", message=f"{deployments['rollback']} starts at the next restart.")
+        elif deployments["rollback"]:
+            check.update(status="OK", message=f"'bootc rollback' can go back to {deployments['rollback']}.")
+        else:
+            check.update(status="OK", message="No older version yet; one is kept after the first update.")
+        return check
+
     def get_rollback_preview(self, target: str, snapshot_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve preview metadata for a rollback target before executing it."""
+        if target == "system" and is_bootc_system():
+            deployments = _bootc_deployments()
+            if not deployments or not deployments["rollback"]:
+                return None
+            return {
+                "Target": "Previous system version (bootc rollback)",
+                "Current version": deployments["booted"],
+                "Previous version": deployments["rollback"],
+                "Already queued": "yes" if deployments["rollback_queued"] else "no",
+                "Note": f"This system has no numbered snapshots, so '{snapshot_id}' is ignored. Restart to finish.",
+            }
+
         numeric_chars = "".join(c for c in snapshot_id if c.isdigit())
         if not numeric_chars and target == "system":
             return None
@@ -2640,10 +2732,32 @@ class ConjunctionAPI:
                 log.warning("Failed to get app prefix snapshot metadata: %s", exc)
                 return None
 
+    @staticmethod
+    def _bootc_rollback(dry_run: bool) -> bool:
+        """Make the previous OS deployment the next one to start."""
+        deployments = _bootc_deployments()
+        if not deployments or not deployments["rollback"]:
+            log.error("There is no previous system version to go back to (see 'sudo bootc status').")
+            return False
+        if deployments["rollback_queued"]:  # a second `bootc rollback` would undo the first
+            log.info("%s already starts at the next restart.", deployments["rollback"])
+            return True
+        if dry_run:
+            log.info("[dry-run] Would execute: bootc rollback")
+            return True
+        try:
+            _run_cmd(["bootc", "rollback"], timeout=300)
+            return True
+        except Exception as exc:
+            log.error("bootc rollback failed: %s", exc)
+            return False
+
     def rollback(self, target: str, snapshot_id: str, dry_run: bool = False) -> bool:
         """Rollback the system or an app prefix to a given snapshot ID or tag."""
         numeric_chars = "".join(c for c in snapshot_id if c.isdigit())
         
+        if target == "system" and is_bootc_system():
+            return self._bootc_rollback(dry_run)
         if target == "system":
             if not numeric_chars:
                 log.error("Invalid snapper snapshot ID: %s", snapshot_id)
