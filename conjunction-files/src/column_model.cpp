@@ -38,6 +38,7 @@ void ColumnBrowserModel::resetToPath(const QString &rootPath)
 {
     QString clean = QDir::cleanPath(rootPath);
     if (!QFileInfo::exists(clean)) return;
+    if (m_columnPaths == QStringList{clean} && m_previewPath.isEmpty()) return;
 
     m_columnPaths.clear();
     m_columnPaths.append(clean);
@@ -75,4 +76,19 @@ void ColumnBrowserModel::selectItem(int columnIndex, const QString &itemPath, bo
 QString ColumnBrowserModel::getColumnPath(int index) const
 {
     return m_columnPaths.value(index);
+}
+
+void ColumnBrowserModel::restoreColumns(const QStringList &paths)
+{
+    QStringList open;
+    for (const QString &path : paths) {
+        if (!QFileInfo(path).isDir()) break;
+        open.append(path);
+    }
+    if (open.isEmpty() || (open == m_columnPaths && m_previewPath.isEmpty())) return;
+    m_columnPaths = open;
+    m_previewPath.clear();
+    m_previewData.clear();
+    emit columnsChanged();
+    emit previewChanged();
 }

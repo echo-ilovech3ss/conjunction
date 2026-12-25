@@ -19,6 +19,7 @@
 #include "column_model.h"
 #include "file_operations.h"
 #include "quicklook_service.h"
+#include "tabs_model.h"
 
 #include <QQuickImageProvider>
 #include <QIcon>
@@ -87,6 +88,8 @@ int main(int argc, char *argv[])
     QCommandLineOption viewOption("view", "View mode: icon, list, column, or gallery", "mode", "icon");
     QCommandLineOption quicklookOption("quicklook", "Open Quick Look preview on target file", "file");
     QCommandLineOption getInfoOption("get-info", "Open Get Info dialog on target file", "file");
+    QCommandLineOption tabOption("tab", "Open another folder in its own tab (can be repeated)", "directory");
+    QCommandLineOption renameAllOption("rename-all", "Open Rename for everything in the folder");
     QCommandLineOption screenshotOption("screenshot", "Capture window to PNG file and exit", "file");
     QCommandLineOption darkOption("dark", "Force dark theme");
     QCommandLineOption lightOption("light", "Force light theme");
@@ -103,6 +106,8 @@ int main(int argc, char *argv[])
     parser.addOption(viewOption);
     parser.addOption(quicklookOption);
     parser.addOption(getInfoOption);
+    parser.addOption(tabOption);
+    parser.addOption(renameAllOption);
     parser.addOption(screenshotOption);
     parser.addOption(darkOption);
     parser.addOption(lightOption);
@@ -157,6 +162,8 @@ int main(int argc, char *argv[])
     auto *sidebarModel = new SidebarModel(&app);
     auto *columnModel = new ColumnBrowserModel(&app);
     columnModel->resetToPath(initialPath);
+    auto *tabsModel = new TabsModel(filesModel, columnModel, &app);
+    for (const QString &folder : parser.values(tabOption)) tabsModel->openTab(QFileInfo(folder).absoluteFilePath(), false);
 
     auto *fileOps = new FileOperations(&app);
     auto *quickLook = new QuickLookService(&app);
@@ -195,12 +202,14 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("FilesModel", filesModel);
     engine.rootContext()->setContextProperty("SidebarModel", sidebarModel);
     engine.rootContext()->setContextProperty("ColumnModel", columnModel);
+    engine.rootContext()->setContextProperty("TabsModel", tabsModel);
     engine.rootContext()->setContextProperty("FileOps", fileOps);
     engine.rootContext()->setContextProperty("QuickLook", quickLook);
     engine.rootContext()->setContextProperty("initialViewMode", parser.value(viewOption) == "all" ? QString("icon") : parser.value(viewOption));
     engine.rootContext()->setContextProperty("isDarkTheme", filesTheme->isDark());
     engine.rootContext()->setContextProperty("cliQuickLookTarget", parser.value(quicklookOption));
     engine.rootContext()->setContextProperty("cliGetInfoTarget", parser.value(getInfoOption));
+    engine.rootContext()->setContextProperty("cliRenameAll", parser.isSet(renameAllOption));
     engine.rootContext()->setContextProperty("initialRtl", reqRtl);
     engine.rootContext()->setContextProperty("initialFontScale", parser.value(fontScaleOption).toDouble());
     engine.rootContext()->setContextProperty("initialStressMode", parser.isSet(stressModeOption));

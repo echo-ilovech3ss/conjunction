@@ -1,4 +1,6 @@
 #include "file_operations.h"
+#include "batch_rename.h"
+#include "windows_drives.h"
 #include <QLocale>
 #include <QStorageInfo>
 #include "file_item.h"
@@ -25,6 +27,23 @@
 FileOperations::FileOperations(QObject *parent)
     : QObject(parent)
 {
+}
+
+bool FileOperations::refuseWindowsDrives(const QStringList &paths)
+{
+    const QByteArray table = WindowsDrives::readMountTable();
+    for (const QString &path : paths) {
+        if (!WindowsDrives::protects(path, table)) continue;
+        emit operationFinished(false, QStringLiteral("“%1” is on a Windows drive. Files never changes Windows drives.")
+                                          .arg(QFileInfo(path).fileName()));
+        return true;
+    }
+    return false;
+}
+
+bool FileOperations::isOnWindowsDrive(const QString &folder) const
+{
+    return !folder.isEmpty() && WindowsDrives::protects(QDir(folder).filePath(QStringLiteral("new item")));
 }
 
 bool FileOperations::openItem(const QString &filePath)
@@ -145,7 +164,7 @@ QString FileOperations::openPackageContents(const QString &bundlePath)
 bool FileOperations::createFolder(const QString &parentPath, const QString &folderName)
 {
     QDir dir(parentPath);
-    if (!dir.exists()) return false;
+    if (!dir.exists() || refuseWindowsDrives({dir.filePath(QStringLiteral("untitled folder"))})) return false;
 
     QString name = folderName.trimmed();
     if (name.isEmpty()) name = QStringLiteral("untitled folder");
@@ -167,7 +186,7 @@ bool FileOperations::createFolder(const QString &parentPath, const QString &fold
 bool FileOperations::renameItem(const QString &oldPath, const QString &newName)
 {
     QFileInfo info(oldPath);
-    if (!info.exists()) return false;
+    if (!info.exists() || refuseWindowsDrives({oldPath})) return false;
 
     QString trimmed = newName.trimmed();
     if (trimmed.isEmpty() || trimmed == info.fileName()) return true;
@@ -183,10 +202,32 @@ bool FileOperations::renameItem(const QString &oldPath, const QString &newName)
     return ok;
 }
 
+QVariantMap FileOperations::previewBatchRename(const QStringList &paths, const QVariantMap &options) const
+{
+    return BatchRename::plan(paths, BatchRename::Options::fromMap(options)).toMap();
+}
+
+QVariantMap FileOperations::batchRename(const QStringList &paths, const QVariantMap &options)
+{
+    if (refuseWindowsDrives(paths)) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("message"), QStringLiteral("Files never changes Windows drives.")},
+                {QStringLiteral("paths"), paths}};
+    }
+    const BatchRename::Result result = BatchRename::execute(paths, BatchRename::Options::fromMap(options));
+    QSet<QString> folders;
+    for (const QString &path : paths) folders.insert(QFileInfo(path).absolutePath());
+    for (const QString &folder : std::as_const(folders)) emit directoryChanged(folder);
+    emit operationFinished(result.ok, result.message);
+    return {{QStringLiteral("ok"), result.ok},
+            {QStringLiteral("message"), result.message},
+            {QStringLiteral("paths"), result.paths}};
+}
+
 bool FileOperations::duplicateItem(const QString &path)
 {
     QFileInfo info(path);
-    if (!info.exists()) return false;
+    if (!info.exists() || refuseWindowsDrives({info.dir().filePath(QStringLiteral("copy"))})) return false;
 
     QString dirPath = info.dir().absolutePath();
     QString base = info.completeBaseName();
@@ -220,7 +261,7 @@ bool FileOperations::duplicateItem(const QString &path)
 
 bool FileOperations::moveToTrash(const QStringList &paths)
 {
-    if (paths.isEmpty()) return false;
+    if (paths.isEmpty() || refuseWindowsDrives(paths)) return false;
 
     QString home = QDir::homePath();
     QString trashDir = home + "/.local/share/Trash";
@@ -312,6 +353,7 @@ bool FileOperations::emptyTrash()
 bool FileOperations::copyItems(const QStringList &sources, const QString &destDir)
 {
     if (sources.isEmpty() || !QDir(destDir).exists()) return false;
+    if (refuseWindowsDrives({QDir(destDir).filePath(QStringLiteral("copy"))})) return false;
 
     bool allOk = true;
     for (const QString &src : sources) {
@@ -349,6 +391,8 @@ bool FileOperations::copyItems(const QStringList &sources, const QString &destDi
 bool FileOperations::moveItems(const QStringList &sources, const QString &destDir)
 {
     if (sources.isEmpty() || !QDir(destDir).exists()) return false;
+    // Moving something away removes it from where it was, so both ends count.
+    if (refuseWindowsDrives(sources + QStringList{QDir(destDir).filePath(QStringLiteral("item"))})) return false;
 
     bool allOk = true;
     QString sourceDir;
@@ -406,6 +450,7 @@ bool FileOperations::removeApplication(const QString &appPathOrId, bool removeDa
 {
     QString idToUninstall = appPathOrId;
     QFileInfo info(appPathOrId);
+    if (info.exists() && refuseWindowsDrives({appPathOrId})) return false;
 
     // If a path was passed, check if it's a .app bundle
     if (info.exists() && info.isDir()) {
@@ -508,6 +553,7 @@ bool FileOperations::installAppBundle(const QString &bundlePath, const QString &
     if (!src.exists() || !src.isDir() || !src.fileName().endsWith(QStringLiteral(".app"))) {
         return false;
     }
+    if (refuseWindowsDrives({QDir(destApplicationsDir).filePath(src.fileName())})) return false;
     QDir().mkpath(destApplicationsDir);
     const QString target = QDir(destApplicationsDir).filePath(src.fileName());
     QProcess cp;

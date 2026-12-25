@@ -2,11 +2,13 @@
 
 #include <QAbstractListModel>
 #include <QFileSystemWatcher>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include "file_item.h"
+#include "navigation_history.h"
 
 class FilesModel : public QAbstractListModel {
     Q_OBJECT
@@ -19,6 +21,11 @@ class FilesModel : public QAbstractListModel {
     Q_PROPERTY(QString sortRole READ sortRole WRITE setSortRole NOTIFY sortChanged)
     Q_PROPERTY(int sortOrder READ sortOrder WRITE setSortOrder NOTIFY sortChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    // What is selected, by path, so it stays right when files come and go.
+    Q_PROPERTY(QStringList selectedPaths READ selectedPaths NOTIFY selectionChanged)
+    Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
+    // The selected item that was clicked last, or an empty map.
+    Q_PROPERTY(QVariantMap currentItem READ currentItem NOTIFY selectionChanged)
 
 public:
     enum Roles {
@@ -38,7 +45,14 @@ public:
         MimeTypeRole,
         IconNameRole,
         KindRole,
-        CanShowPackageContentsRole
+        CanShowPackageContentsRole,
+        SelectedRole
+    };
+
+    // Everything a tab has to remember about the folder it shows.
+    struct State {
+        NavigationHistory history;
+        QString searchFilter;
     };
 
     explicit FilesModel(QObject *parent = nullptr);
@@ -53,6 +67,12 @@ public:
     bool canGoBack() const;
     bool canGoForward() const;
     QVariantList pathComponents() const;
+    static QVariantList componentsFor(const QString &path);
+    static QString titleFor(const QString &path);
+
+    State state() const;
+    // Shows a remembered folder. If it is gone (a drive was ejected), its nearest parent.
+    void restore(const State &state);
 
     bool showHidden() const;
     void setShowHidden(bool show);
@@ -67,6 +87,16 @@ public:
     void setSortOrder(int order);
 
     int count() const;
+
+    QStringList selectedPaths() const;
+    int selectedCount() const;
+    QVariantMap currentItem() const;
+
+    // Ctrl adds or removes one item, Shift selects up to it, a plain click selects only it.
+    Q_INVOKABLE void click(int row, int modifiers = Qt::NoModifier);
+    Q_INVOKABLE void selectAll();
+    Q_INVOKABLE void clearSelection();
+    Q_INVOKABLE void selectPaths(const QStringList &paths);
 
     Q_INVOKABLE void cdUp();
     Q_INVOKABLE void cdInto(const QString &name);
@@ -84,20 +114,26 @@ signals:
     void searchFilterChanged();
     void sortChanged();
     void countChanged();
+    void selectionChanged();
 
 private:
     void loadDirectory(const QString &path);
     void applyFilterAndSort();
+    void showCurrent();
+    void setSelection(const QSet<QString> &paths, const QString &current);
 
     QFileSystemWatcher m_watcher;
     QTimer m_reload;
 
     QString m_currentPath;
-    QStringList m_history;
-    int m_historyIndex = -1;
+    NavigationHistory m_history;
 
     QList<FileItem> m_allItems;
     QList<FileItem> m_filteredItems;
+
+    QSet<QString> m_selected;
+    QString m_current; // clicked last
+    QString m_anchor;  // where a Shift selection starts
 
     bool m_showHidden = false;
     QString m_searchFilter;

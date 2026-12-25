@@ -35,6 +35,11 @@ Window {
     property bool showPathBar: true
     property bool showInspector: viewMode === 3
 
+    // While something covers the window, its shortcuts must not reach the files underneath. While
+    // typing, keys like Ctrl+Backspace belong to the text.
+    readonly property bool covered: quickLookOverlay.visible || getInfoDialog.visible || confirmDeleteDialog.visible || renameDialog.visible
+    readonly property bool typing: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
+
     function syncAppearance() {
         Appearance.setMode(FilesTheme.isDark ? "dark" : "light");
         Appearance.setAccent(FilesTheme.accent);
@@ -54,6 +59,9 @@ Window {
             quickLookOverlay.show(cliQuickLookTarget);
         } else if (cliGetInfoTarget && cliGetInfoTarget !== "") {
             getInfoDialog.show(cliGetInfoTarget);
+        } else if (typeof cliRenameAll !== "undefined" && cliRenameAll) {
+            FilesModel.selectAll();
+            window.triggerRename();
         }
     }
 
@@ -70,6 +78,33 @@ Window {
         if (viewMode === 2) return ColumnModel.hasPreview ? ColumnModel.previewData : null;
         if (viewMode === 3) return galleryView.selectedItem;
         return null;
+    }
+
+    function getSelectedPaths() {
+        if (viewMode < 2) return FilesModel.selectedPaths;
+        var it = getActiveSelectedItem();
+        return it && it.path ? [it.path] : [];
+    }
+
+    function triggerRename(paths) {
+        var list = paths || getSelectedPaths();
+        if (list.length === 0) return;
+        if (FileOps.isOnWindowsDrive(list[0].substring(0, list[0].lastIndexOf("/")) || "/")) notice.show("Files never changes Windows drives.");
+        else renameDialog.show(list);
+    }
+
+    function trashSelected() {
+        var list = getSelectedPaths();
+        if (list.length > 0) FileOps.moveToTrash(list);
+    }
+
+    function duplicateSelected() {
+        var list = getSelectedPaths();
+        for (var i = 0; i < list.length; ++i) FileOps.duplicateItem(list[i]);
+    }
+
+    function closeTab(index) {
+        if (!TabsModel.closeTab(index)) window.close();
     }
 
     function triggerQuickLook(item) {
@@ -107,6 +142,7 @@ Window {
 
     function ejectCurrentOrSelected(mountPoint) {
         var tgt = mountPoint || FilesModel.currentPath;
+        if (tgt.indexOf("/run/media/conjunction-ldm") === 0) return;
         if (tgt && (tgt.indexOf("/mnt/conj-") === 0 || tgt.indexOf("/run/media") === 0 || tgt.indexOf("/media") === 0)) {
             if (FileOps.ejectVolume(tgt)) {
                 SidebarModel.refresh();
@@ -116,40 +152,53 @@ Window {
     }
 
     Item {
-        anchors.fill: parent
-        focus: true
-
-        Keys.onSpacePressed: (event) => {
-            if (quickLookOverlay.visible) quickLookOverlay.hide();
-            else window.triggerQuickLook();
-            event.accepted = true;
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+1", "Cmd+1"]; onActivated: window.viewMode = 0 }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+2", "Cmd+2"]; onActivated: window.viewMode = 1 }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+3", "Cmd+3"]; onActivated: window.viewMode = 2 }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+4", "Cmd+4"]; onActivated: window.viewMode = 3 }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+I", "Cmd+I"]; onActivated: window.triggerGetInfo() }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+N", "Cmd+N"]; onActivated: FileOps.createFolder(FilesModel.currentPath, "untitled folder") }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+E", "Cmd+E"]; onActivated: window.ejectCurrentOrSelected("") }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+Alt+P", "Cmd+Alt+P"]; onActivated: window.showPathBar = !window.showPathBar }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+H"]; onActivated: FilesModel.showHidden = !FilesModel.showHidden }
+        Shortcut { enabled: !window.covered; sequences: ["Alt+Left", "Ctrl+[", "Cmd+["]; onActivated: FilesModel.goBack() }
+        Shortcut { enabled: !window.covered; sequences: ["Alt+Right", "Ctrl+]", "Cmd+]"]; onActivated: FilesModel.goForward() }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+Up", "Cmd+Up"]; onActivated: FilesModel.cdUp() }
+        Shortcut { enabled: !window.covered && !window.typing; sequences: ["Ctrl+A"]; onActivated: if (window.viewMode < 2) FilesModel.selectAll() }
+        Shortcut { enabled: !window.covered; sequences: ["F2"]; onActivated: window.triggerRename() }
+        Shortcut {
+            enabled: !window.covered && !window.typing
+            sequences: ["Ctrl+BackSpace", "Ctrl+Delete", "Cmd+Delete"]
+            onActivated: window.trashSelected()
         }
 
-        Shortcut { sequences: ["Ctrl+1", "Cmd+1"]; onActivated: window.viewMode = 0 }
-        Shortcut { sequences: ["Ctrl+2", "Cmd+2"]; onActivated: window.viewMode = 1 }
-        Shortcut { sequences: ["Ctrl+3", "Cmd+3"]; onActivated: window.viewMode = 2 }
-        Shortcut { sequences: ["Ctrl+4", "Cmd+4"]; onActivated: window.viewMode = 3 }
-        Shortcut { sequences: ["Ctrl+I", "Cmd+I"]; onActivated: window.triggerGetInfo() }
-        Shortcut { sequences: ["Ctrl+N", "Cmd+N"]; onActivated: FileOps.createFolder(FilesModel.currentPath, "untitled folder") }
-        Shortcut { sequences: ["Ctrl+E", "Cmd+E"]; onActivated: window.ejectCurrentOrSelected("") }
-        Shortcut { sequences: ["Ctrl+Alt+P", "Cmd+Alt+P"]; onActivated: window.showPathBar = !window.showPathBar }
-        Shortcut { sequences: ["Ctrl+W"]; onActivated: window.close() }
-        Shortcut { sequences: ["Ctrl+H"]; onActivated: FilesModel.showHidden = !FilesModel.showHidden }
-        Shortcut { sequences: ["Alt+Left", "Ctrl+[", "Cmd+["]; onActivated: FilesModel.goBack() }
-        Shortcut { sequences: ["Alt+Right", "Ctrl+]", "Cmd+]"]; onActivated: FilesModel.goForward() }
-        Shortcut { sequences: ["Ctrl+Up", "Cmd+Up"]; onActivated: FilesModel.cdUp() }
-        Shortcut {
-            sequences: ["Ctrl+BackSpace", "Ctrl+Delete", "Cmd+Delete"]
-            onActivated: {
-                var it = window.getActiveSelectedItem();
-                if (it && it.path) FileOps.moveToTrash([it.path]);
-            }
+        // Tabs
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+T"]; onActivated: TabsModel.openTab() }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+W"]; onActivated: window.closeTab(TabsModel.currentIndex) }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; onActivated: TabsModel.activateNext() }
+        Shortcut { enabled: !window.covered; sequences: ["Ctrl+Shift+Tab", "Ctrl+PgUp"]; onActivated: TabsModel.activatePrevious() }
+    }
+
+    Connections {
+        target: FileOps
+        function onOperationFinished(success, message) {
+            if (!success && !renameDialog.visible) notice.show(message);
         }
     }
 
     QQC2.SplitView {
+        id: panes
         anchors.fill: parent
         orientation: Qt.Horizontal
+        focus: true
+
+        // Keys that the focused view, button or text field did not use end up here.
+        Keys.onSpacePressed: (event) => {
+            if (event.isAutoRepeat) return;
+            window.triggerQuickLook();
+            event.accepted = true;
+        }
+        Keys.onEscapePressed: FilesModel.clearSelection()
 
         handle: Rectangle {
             id: splitHandle
@@ -183,6 +232,7 @@ Window {
                 inspectorOpen: window.showInspector
                 onViewModeChanged: (mode) => window.viewMode = mode
                 onNewFolderRequested: FileOps.createFolder(FilesModel.currentPath, "untitled folder")
+                onRenameRequested: window.triggerRename()
                 onEjectRequested: window.ejectCurrentOrSelected("")
                 onToggleInspectorRequested: window.showInspector = !window.showInspector
             }
@@ -193,9 +243,17 @@ Window {
                 color: Theme.separatorColor
             }
 
+            FilesTabBar {
+                id: tabBar
+                anchors { left: parent.left; right: parent.right; top: toolbar.bottom }
+                height: implicitHeight
+                onNewTabRequested: TabsModel.openTab()
+                onCloseRequested: (index) => window.closeTab(index)
+            }
+
             Item {
                 id: content
-                anchors { left: parent.left; right: inspector.left; top: toolbar.bottom; bottom: pathBar.top }
+                anchors { left: parent.left; right: inspector.left; top: tabBar.bottom; bottom: pathBar.top }
                 clip: true
 
                 FilesIconView {
@@ -206,6 +264,9 @@ Window {
                     onGetInfoRequested: (it) => window.triggerGetInfo(it)
                     onQuickLookRequested: (it) => window.triggerQuickLook(it)
                     onShowPackageContentsRequested: (it) => window.showPackageContents(it)
+                    onRenameRequested: window.triggerRename()
+                    onTrashRequested: window.trashSelected()
+                    onDuplicateRequested: window.duplicateSelected()
                 }
 
                 FilesListView {
@@ -216,6 +277,9 @@ Window {
                     onGetInfoRequested: (it) => window.triggerGetInfo(it)
                     onQuickLookRequested: (it) => window.triggerQuickLook(it)
                     onShowPackageContentsRequested: (it) => window.showPackageContents(it)
+                    onRenameRequested: window.triggerRename()
+                    onTrashRequested: window.trashSelected()
+                    onDuplicateRequested: window.duplicateSelected()
                 }
 
                 FilesColumnView {
@@ -225,6 +289,7 @@ Window {
                     onOpenRequested: (it) => window.openItem(it)
                     onGetInfoRequested: (it) => window.triggerGetInfo(it)
                     onQuickLookRequested: (it) => window.triggerQuickLook(it)
+                    onRenameRequested: (paths) => window.triggerRename(paths)
                 }
 
                 FilesGalleryView {
@@ -271,12 +336,44 @@ Window {
                         text: "Get apps from Software, or open one you downloaded."
                     }
                 }
+
+                // Says why something didn't happen, then leaves.
+                Rectangle {
+                    id: notice
+                    property string message: ""
+                    function show(text) {
+                        message = text;
+                        noticeTimer.restart();
+                    }
+                    anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 14 }
+                    width: Math.min(noticeText.implicitWidth + 28, parent.width - 28)
+                    height: noticeText.implicitHeight + 14
+                    radius: Geometry.radiusSmall
+                    visible: noticeTimer.running
+                    color: Theme.popoverBackgroundColor
+                    border.width: 1
+                    border.color: Appearance.shouldIncreaseContrast ? Theme.highContrastBorderColor : Theme.separatorColor
+                    Accessible.role: Accessible.AlertMessage
+                    Accessible.name: message
+                    Timer { id: noticeTimer; interval: 6000 }
+                    Text {
+                        id: noticeText
+                        anchors.centerIn: parent
+                        width: parent.width - 28
+                        text: notice.message
+                        textFormat: Text.PlainText
+                        font: Typography.body
+                        color: Theme.labelColor
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
             }
 
             // Details of the selected item, or of this folder.
             Item {
                 id: inspector
-                anchors { right: parent.right; top: toolbar.bottom; bottom: pathBar.top }
+                anchors { right: parent.right; top: tabBar.bottom; bottom: pathBar.top }
                 width: visible ? 250 : 0
                 visible: window.showInspector
 
@@ -387,6 +484,8 @@ Window {
                     anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
                     text: {
                         var items = FilesModel.count === 1 ? "1 item" : FilesModel.count + " items";
+                        if (FilesModel.selectedCount > 1 && window.viewMode < 2)
+                            items = FilesModel.selectedCount + " of " + FilesModel.count + " selected";
                         var free = FileOps.freeSpace(FilesModel.currentPath);
                         return free !== "" ? items + " · " + free : items;
                     }
@@ -397,7 +496,16 @@ Window {
         }
     }
 
-    QuickLookOverlay { id: quickLookOverlay }
+    QuickLookOverlay {
+        id: quickLookOverlay
+        // Back to the files, so Space works again straight away.
+        onVisibleChanged: if (!visible) panes.forceActiveFocus()
+    }
     GetInfoDialog { id: getInfoDialog }
+    BatchRenameDialog {
+        id: renameDialog
+        onRenamed: (newPaths) => FilesModel.selectPaths(newPaths)
+        onClosed: panes.forceActiveFocus()
+    }
     ConfirmDeleteDialog { id: confirmDeleteDialog; onConfirmed: FileOps.emptyTrash() }
 }

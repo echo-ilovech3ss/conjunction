@@ -12,18 +12,34 @@ Rectangle {
 
     property string targetPath: ""
     property var previewData: ({})
+    // Filled in a moment later by the background reader: { archive: … } or { image: … }.
+    property var details: ({})
+    readonly property bool isImage: previewData.previewType === "image"
+    readonly property var imageInfo: details.image || ({})
+    readonly property var archiveInfo: details.archive || ({ entries: [], summary: "", error: "", format: "" })
 
     function show(path) {
         targetPath = path;
+        details = ({});
         previewData = QuickLook.inspect(path);
+        if (previewData.loading) QuickLook.requestDetails(path);
         visible = true;
         card.forceActiveFocus();
     }
 
     function hide() {
+        QuickLook.cancelDetails();
         visible = false;
         targetPath = "";
         previewData = ({});
+        details = ({});
+    }
+
+    Connections {
+        target: QuickLook
+        function onDetailsReady(path, found) {
+            if (root.visible && path === root.targetPath) root.details = found;
+        }
     }
 
     MouseArea {
@@ -73,6 +89,7 @@ Rectangle {
                     Text {
                         Layout.fillWidth: true
                         text: root.previewData.name || ""
+                        textFormat: Text.PlainText
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
                         elide: Text.ElideMiddle
@@ -110,17 +127,160 @@ Rectangle {
                 clip: true
 
                 // Image Preview
-                Item {
-                    visible: root.previewData.previewType === "image"
+                ColumnLayout {
+                    visible: root.isImage
                     anchors.fill: parent
                     anchors.margins: 16
+                    anchors.bottomMargin: 12
+                    spacing: 10
 
                     Image {
-                        anchors.fill: parent
+                        id: picture
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        // Decoded in the background and no larger than it is shown.
+                        asynchronous: true
+                        autoTransform: true
+                        sourceSize: Qt.size(card.width * Screen.devicePixelRatio, card.height * Screen.devicePixelRatio)
                         fillMode: Image.PreserveAspectFit
-                        source: root.previewData.previewType === "image" ? ("file://" + root.targetPath) : ""
+                        source: root.isImage ? root.previewData.fileUrl : ""
                         smooth: true
+                        Text {
+                            anchors.centerIn: parent
+                            visible: picture.status === Image.Error
+                            text: "This picture can’t be shown."
+                            font: Typography.body
+                            color: Theme.secondaryLabelColor
+                        }
                     }
+
+                    Repeater {
+                        // Size and format, then what the camera wrote down, if anything.
+                        model: [
+                            root.imageInfo.details || "",
+                            [root.imageInfo.camera, root.imageInfo.lens, root.imageInfo.taken].filter(Boolean).join(" · "),
+                            [root.imageInfo.exposure, root.imageInfo.hasLocation ? "Contains its location" : ""].filter(Boolean).join(" · ")
+                        ]
+                        delegate: Text {
+                            required property string modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            Layout.topMargin: index === 0 ? 0 : -6
+                            visible: modelData !== ""
+                            text: modelData
+                            textFormat: Text.PlainText
+                            font: index === 0 ? Typography.bodyMedium : Typography.callout
+                            color: index === 0 ? Theme.labelColor : Theme.secondaryLabelColor
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+
+                // Archive contents: names and sizes only, nothing is unpacked
+                ColumnLayout {
+                    visible: root.previewData.previewType === "archive"
+                    anchors.fill: parent
+                    anchors.margins: 16
+                    spacing: 10
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Image {
+                            Layout.preferredWidth: 44
+                            Layout.preferredHeight: 44
+                            sourceSize: Qt.size(88, 88)
+                            fillMode: Image.PreserveAspectFit
+                            source: root.previewData.previewType === "archive" ? "image://icon/package-x-generic" : ""
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.archiveInfo.format || "Archive"
+                                font: Typography.headline
+                                color: Theme.labelColor
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.details.archive ? root.archiveInfo.summary : "Reading the contents…"
+                                font: Typography.callout
+                                color: Theme.secondaryLabelColor
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!root.archiveInfo.error
+                        text: root.archiveInfo.error || ""
+                        font: Typography.body
+                        color: Theme.secondaryLabelColor
+                        wrapMode: Text.Wrap
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        visible: root.archiveInfo.entries.length > 0
+                        radius: Geometry.radiusSmall
+                        color: Theme.controlFill
+                        border.width: 1
+                        border.color: Theme.separatorColor
+
+                        ListView {
+                            id: entryList
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: root.archiveInfo.entries
+                            QQC2.ScrollBar.vertical: ScrollBar {}
+                            delegate: RowLayout {
+                                required property var modelData
+                                width: entryList.width - 20 // clear of the scroll bar
+                                height: 24
+                                spacing: 8
+                                Icon {
+                                    Layout.leftMargin: 6
+                                    Layout.preferredWidth: 14
+                                    Layout.preferredHeight: 14
+                                    name: modelData.isDir ? "folder" : "file"
+                                    size: 14
+                                    color: modelData.isDir ? Theme.accent : Theme.secondaryLabelColor
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: modelData.name
+                                    textFormat: Text.PlainText // names in an archive can be anything
+                                    font: Typography.callout
+                                    color: Theme.labelColor
+                                    elide: Text.ElideMiddle
+                                }
+                                Text {
+                                    text: modelData.size
+                                    font: Typography.callout
+                                    color: Theme.secondaryLabelColor
+                                }
+                            }
+                            footer: Text {
+                                width: entryList.width
+                                height: visible ? 26 : 0
+                                visible: root.archiveInfo.entries.length < (root.archiveInfo.totalEntries || 0)
+                                text: "Showing the first " + root.archiveInfo.entries.length
+                                font: Typography.subheadline
+                                color: Theme.tertiaryLabelColor
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                    }
+                    Item { Layout.fillHeight: true; visible: root.archiveInfo.entries.length === 0 }
                 }
 
                 // Text / Code Preview

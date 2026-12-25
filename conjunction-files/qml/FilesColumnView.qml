@@ -11,6 +11,7 @@ Item {
     signal openRequested(var item)
     signal getInfoRequested(var item)
     signal quickLookRequested(var item)
+    signal renameRequested(var paths)
 
     QQC2.ScrollView {
         id: scroll
@@ -131,6 +132,18 @@ Item {
                                         var it = colModel.get(index);
                                         root.openRequested(it);
                                     }
+                                }
+
+                                QQC2.MenuItem {
+                                    text: "Open in New Tab"
+                                    visible: model.isDir && !model.isAppBundle
+                                    height: visible ? implicitHeight : 0
+                                    onTriggered: TabsModel.openTab(model.path)
+                                }
+
+                                QQC2.MenuItem {
+                                    text: "Rename…"
+                                    onTriggered: root.renameRequested([model.path])
                                 }
 
                                 QQC2.MenuItem {

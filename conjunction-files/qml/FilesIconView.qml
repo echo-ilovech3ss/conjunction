@@ -7,13 +7,15 @@ import Conjunction.Controls 1.0
 Item {
     id: root
 
-    property int selectedIndex: -1
-    property var selectedItem: (selectedIndex >= 0 && selectedIndex < FilesModel.count) ? FilesModel.get(selectedIndex) : null
+    readonly property var selectedItem: FilesModel.selectedCount > 0 ? FilesModel.currentItem : null
 
     signal openRequested(var item)
     signal getInfoRequested(var item)
     signal quickLookRequested(var item)
     signal showPackageContentsRequested(var item)
+    signal renameRequested()
+    signal trashRequested()
+    signal duplicateRequested()
 
     GridView {
         id: grid
@@ -31,11 +33,12 @@ Item {
 
         // Clicking empty space clears the selection; right-clicking it offers a new folder.
         MouseArea {
+            parent: grid
             anchors.fill: parent
             z: -1
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             onClicked: (mouse) => {
-                root.selectedIndex = -1;
+                FilesModel.clearSelection();
                 grid.forceActiveFocus();
                 if (mouse.button === Qt.RightButton) emptyMenu.popup();
             }
@@ -44,6 +47,7 @@ Item {
             id: emptyMenu
             QQC2.MenuItem {
                 text: "New Folder"
+                enabled: !FileOps.isOnWindowsDrive(FilesModel.currentPath)
                 onTriggered: FileOps.createFolder(FilesModel.currentPath, "untitled folder")
             }
             QQC2.MenuItem {
@@ -57,7 +61,7 @@ Item {
             width: grid.cellWidth
             height: grid.cellHeight
 
-            readonly property bool isSelected: root.selectedIndex === index
+            readonly property bool isSelected: model.selected
             readonly property bool isHovered: mouseArea.containsMouse
 
             Rectangle {
@@ -110,6 +114,7 @@ Item {
                 width: parent.width - 16
                 // Apps are shown by name; ".app" means nothing to the person using them.
                 text: model.isAppBundle ? model.name.replace(/\.app$/i, "") : model.name
+                textFormat: Text.PlainText
                 font: Typography.callout
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
@@ -122,10 +127,15 @@ Item {
                 id: mouseArea
                 anchors.fill: parent
                 hoverEnabled: true
-                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
 
                 onClicked: (mouse) => {
-                    root.selectedIndex = index;
+                    if (mouse.button === Qt.MiddleButton) {
+                        if (model.isDir && !model.isAppBundle) TabsModel.openTab(model.path, false);
+                        return;
+                    }
+                    // Right-clicking something already selected keeps the rest selected too.
+                    if (mouse.button === Qt.LeftButton || !model.selected) FilesModel.click(index, mouse.modifiers);
                     grid.forceActiveFocus();
                     if (mouse.button === Qt.RightButton) {
                         contextMenu.popup();
@@ -149,6 +159,13 @@ Item {
                         var it = FilesModel.get(index);
                         root.openRequested(it);
                     }
+                }
+
+                QQC2.MenuItem {
+                    text: "Open in New Tab"
+                    visible: model.isDir && !model.isAppBundle
+                    height: visible ? implicitHeight : 0
+                    onTriggered: TabsModel.openTab(model.path)
                 }
 
                 QQC2.MenuItem {
@@ -184,15 +201,20 @@ Item {
                 }
 
                 QQC2.MenuItem {
+                    text: FilesModel.selectedCount > 1 ? "Rename " + FilesModel.selectedCount + " Items…" : "Rename…"
+                    onTriggered: root.renameRequested()
+                }
+
+                QQC2.MenuItem {
                     text: "Duplicate"
-                    onTriggered: FileOps.duplicateItem(model.path)
+                    onTriggered: root.duplicateRequested()
                 }
 
                 QQC2.MenuSeparator {}
 
                 QQC2.MenuItem {
                     text: "Move to Trash"
-                    onTriggered: FileOps.moveToTrash([model.path])
+                    onTriggered: root.trashRequested()
                 }
             }
         }
