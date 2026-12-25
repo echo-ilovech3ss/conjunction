@@ -1,0 +1,11 @@
+[Unit]
+Description=Conjunction: prepare system updates in the background
+Documentation=https://github.com/echo-ilovech3ss/conjunction/blob/main/docs/daily-driver-readiness.md
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=6h
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

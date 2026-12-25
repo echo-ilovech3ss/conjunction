@@ -1,0 +1,17 @@
+[Unit]
+Description=Conjunction: go back to the previous version when a new one does not work
+Documentation=https://github.com/echo-ilovech3ss/conjunction/blob/main/docs/daily-driver-readiness.md
+ConditionPathExists=/run/ostree-booted
+After=conj-boot-guard.service
+# greenboot restarts the PC after a failed start, so count the failure first.
+Before=greenboot-healthcheck.service
+RequiresMountsFor=/boot /var/lib/conjunction
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/conj-health-check --check
+TimeoutStartSec=15min
+PrivateMounts=yes
+
+[Install]
+WantedBy=multi-user.target

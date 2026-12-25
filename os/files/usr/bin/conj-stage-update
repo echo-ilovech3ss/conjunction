@@ -1,0 +1,80 @@
+#!/usr/bin/python3 -I
+"""conj-stage-update: prepare system updates in the background and say when one is ready.
+
+Run by conj-stage-update.timer. An update is only downloaded and staged; it starts being used when the
+user restarts. This never restarts the PC, which would land a shared PC in Windows.
+
+`conj-update auto` does the work (`bootc upgrade --check`, then `bootc upgrade`). It also skips low
+batteries and metered connections, and never fetches a version again that this PC went back from.
+Calling `bootc upgrade` here instead would undo a rollback by conj-health-check.
+"""
+import json
+import os
+import subprocess
+import sys
+
+CONJ_UPDATE = "/usr/bin/conj-update"
+STATE_DIR = "/var/lib/conjunction"
+NOTIFIED = "update-notified"    # digest of the last update somebody was told about
+RUN_USER = "/run/user"
+FIRST_USER_ID = 1000            # below: system accounts such as the login screen
+TITLE = "Update ready"
+BODY = "It finishes the next time you restart. You can keep using your PC."
+
+
+def read(name):
+    try:
+        with open(os.path.join(STATE_DIR, name), encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def staged_digest():
+    """Digest of the update that starts at the next restart, or empty."""
+    try:
+        state = json.loads(read("os-state.json"))
+        if state.get("rollback_queued"):
+            return ""
+        return (state.get("staged") or {}).get("digest") or ""
+    except (ValueError, AttributeError):
+        return ""
+
+
+def signed_in_users():
+    try:
+        ids = [int(name) for name in os.listdir(RUN_USER) if name.isdigit()]
+    except OSError:
+        return []
+    return [uid for uid in sorted(ids)
+            if uid >= FIRST_USER_ID and os.path.exists(os.path.join(RUN_USER, str(uid), "bus"))]
+
+
+def notify(uid):
+    """Show the message on one user's desktop. True when their desktop accepted it."""
+    # "--": the last value, -1, is not an option.
+    command = ["busctl", "--user", "--", "call", "org.freedesktop.Notifications",
+               "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
+               "susssasa{sv}i", "Conjunction", "0", "system-software-update", TITLE, BODY, "0", "0", "-1"]
+    try:
+        return subprocess.run(
+            command, stdout=subprocess.DEVNULL, timeout=30, user=uid, group=uid, extra_groups=[],
+            env={"PATH": "/usr/bin", "DBUS_SESSION_BUS_ADDRESS": f"unix:path={RUN_USER}/{uid}/bus"},
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def main():
+    code = subprocess.run([CONJ_UPDATE, "auto"]).returncode
+    digest = staged_digest()
+    if digest and digest != read(NOTIFIED).strip():
+        # Nobody signed in yet: try again at the next run.
+        if any([notify(uid) for uid in signed_in_users()]):
+            with open(os.path.join(STATE_DIR, NOTIFIED), "w", encoding="utf-8") as handle:
+                handle.write(digest + "\n")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

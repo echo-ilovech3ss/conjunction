@@ -1,0 +1,12 @@
+[Unit]
+Description=Conjunction: prepare system updates for the next restart
+Documentation=https://github.com/echo-ilovech3ss/conjunction/blob/main/docs/daily-driver-readiness.md
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Downloads and stages only. Never restarts the PC.
+ExecStart=/usr/bin/conj-stage-update
+Nice=15
+IOSchedulingClass=idle
