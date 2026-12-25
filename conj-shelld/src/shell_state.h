@@ -63,6 +63,7 @@ class ShellState : public QObject {
     Q_PROPERTY(QString desktopWallpaper READ desktopWallpaper WRITE setDesktopWallpaper NOTIFY desktopWallpaperChanged)
     Q_PROPERTY(bool notchBar READ notchBar WRITE setNotchBar NOTIFY notchBarChanged)
     Q_PROPERTY(QVariantList otherSystems READ otherSystems NOTIFY otherSystemsChanged)
+    Q_PROPERTY(bool windowsDualBootAvailable READ windowsDualBootAvailable NOTIFY windowsDualBootChanged)
     Q_PROPERTY(bool trashFull READ trashFull NOTIFY trashFullChanged)
 
     // Search / Quick Search + Quick Look
@@ -157,6 +158,8 @@ public:
     void setNotchBar(bool notch);
     QVariantList otherSystems() const;
     Q_INVOKABLE void restartInto(const QString &entry);
+    bool windowsDualBootAvailable() const;
+    Q_INVOKABLE void restartIntoWindows();
     bool trashFull() const;
 
     bool spotlightVisible() const;
@@ -388,6 +391,7 @@ Q_SIGNALS:
     void desktopWallpaperChanged();
     void notchBarChanged();
     void otherSystemsChanged();
+    void windowsDualBootChanged();
     void trashFullChanged();
     void systemActionTriggered(const QString &action);
 
@@ -459,6 +463,7 @@ private:
     void loadQuickNote();
     void saveQuickNote();
     void probeOtherSystems();
+    void probeWindowsDualBoot();
     void subscribeHardwareEvents();
     void watchTrashDirectory();
     void scheduleClockTick();
@@ -505,6 +510,7 @@ private:
     QString m_desktopWallpaper = "cosmic-dark";
     bool m_notchBar = false;
     QVariantList m_otherSystems;
+    QString m_windowsBootEntry; // firmware entry conj-reboot-windows starts; empty = no Windows
     bool m_windowsBootMenuEnabled = true;
     bool m_trashFull = false;
 

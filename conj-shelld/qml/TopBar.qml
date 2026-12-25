@@ -393,6 +393,9 @@ Item {
             { "id": -13, "label": "Sleep", "action": "suspend", "shortcut": "", "enabled": true },
             { "id": -14, "label": "Restart...", "action": "restart", "shortcut": "", "enabled": true }
         ];
+        if (ShellState.windowsDualBootAvailable) {
+            items.push({ "id": -140, "label": "Restart into Windows…", "action": "restartIntoWindows", "shortcut": "", "enabled": true });
+        }
         ShellState.otherSystems.forEach(function(os, i) {
             items.push({ "id": -200 - i, "label": "Restart into " + os.name + "...", "action": "restartInto:" + os.entry, "shortcut": "", "enabled": true });
         });
@@ -547,6 +550,7 @@ Item {
                             else if (act === "quitApp") ShellState.quitCurrentApp();
                             else if (act === "closeWindow") ShellState.closeWindow(ShellState.activeWindowId);
                             else if (act === "minimizeWindow") ShellState.minimizeWindow(ShellState.activeWindowId);
+                            else if (act === "restartIntoWindows") ShellState.restartIntoWindows();
                             else if (act !== "") ShellState.requestSystemAction(act);
                             else if (id !== undefined) ShellState.triggerMenuAction(id);
                             root.closeMenus();

@@ -276,6 +276,7 @@ ShellState::ShellState(WindowManager *winMgr, MenuRegistrar *menuReg, QObject *p
     loadDockConfig();
     updateDockItems();
     probeOtherSystems();
+    probeWindowsDualBoot();
     subscribeHardwareEvents();
     QTimer::singleShot(300, this, &ShellState::refreshHardwareState);
     QTimer::singleShot(0, this, &ShellState::applyLiteMode);
@@ -934,6 +935,7 @@ bool ShellState::SetSetting(const QString &key, const QDBusVariant &dbusValue)
             m_windowsBootMenuEnabled = enabled;
             saveSetting("system.windowsBootMenu", enabled);
             Q_EMIT otherSystemsChanged();
+            Q_EMIT windowsDualBootChanged();
         }
         return true;
     }
@@ -2548,7 +2550,44 @@ void ShellState::setNotchBar(bool notch)
 
 QVariantList ShellState::otherSystems() const
 {
-    return m_windowsBootMenuEnabled ? m_otherSystems : QVariantList();
+    QVariantList list;
+    if (!m_windowsBootMenuEnabled) return list;
+    for (const QVariant &os : m_otherSystems) {
+        // "Restart into Windows" already covers this one; don't list it twice.
+        if (os.toMap().value(QStringLiteral("entry")).toString() != m_windowsBootEntry) list.append(os);
+    }
+    return list;
+}
+
+bool ShellState::windowsDualBootAvailable() const
+{
+    return m_windowsBootMenuEnabled && !m_windowsBootEntry.isEmpty();
+}
+
+// Runs in the background; the menu item stays hidden until (and unless) Windows is found.
+void ShellState::probeWindowsDualBoot()
+{
+    if (!QDir(QStringLiteral("/sys/firmware/efi")).exists()) return;
+    auto *p = new QProcess(this);
+    connect(p, &QProcess::finished, this, [this, p](int code, QProcess::ExitStatus status) {
+        p->deleteLater();
+        if (status != QProcess::NormalExit || code != 0) return;
+        m_windowsBootEntry = QJsonDocument::fromJson(p->readAllStandardOutput())
+                                 .object().value(QLatin1String("windows_entry")).toString();
+        if (m_windowsBootEntry.isEmpty()) return;
+        Q_EMIT windowsDualBootChanged();
+        Q_EMIT otherSystemsChanged();
+    });
+    connect(p, &QProcess::errorOccurred, p, &QObject::deleteLater);
+    p->start(QStringLiteral("/usr/bin/conj-dualboot"), {QStringLiteral("status")});
+}
+
+void ShellState::restartIntoWindows()
+{
+    if (!windowsDualBootAvailable()) return;
+    // The helper asks for confirmation, sets a one-time BootNext and restarts.
+    QProcess::startDetached(QStringLiteral("/usr/bin/conj-reboot-windows"), {QStringLiteral("--confirm")});
+    Q_EMIT systemActionTriggered("restartIntoWindows");
 }
 
 // Windows, another Linux, macOS...: whatever the firmware can start besides Conjunction.

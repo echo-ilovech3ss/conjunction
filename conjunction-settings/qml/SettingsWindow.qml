@@ -143,6 +143,7 @@ ApplicationWindow {
                         switch (SettingsManager.activePage) {
                         case "about": return aboutComponent;
                         case "updates": return updatesComponent;
+                        case "startup-disk": return startupDiskComponent;
                         case "windows": return windowsComponent;
                         case "appearance": return appearanceComponent;
                         case "default-apps": return defaultAppsComponent;
@@ -160,6 +161,7 @@ ApplicationWindow {
                 Component { id: searchComponent; Pages.SearchResultsPage {} }
                 Component { id: aboutComponent; Pages.GeneralAboutPage {} }
                 Component { id: updatesComponent; Pages.UpdatesPage {} }
+                Component { id: startupDiskComponent; Pages.StartupDiskPage {} }
                 Component { id: windowsComponent; Pages.WindowsCompatPage {} }
                 Component { id: appearanceComponent; Pages.AppearancePage {} }
                 Component { id: defaultAppsComponent; Pages.DefaultAppsPage {} }

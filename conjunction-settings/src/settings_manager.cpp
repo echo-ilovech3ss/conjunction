@@ -497,6 +497,7 @@ QVariantList SettingsManager::pages() const
 
     addPage("about", "General", "System", "help-about");
     addPage("updates", "Updates", "System", "system-software-update");
+    addPage("startup-disk", "Startup Disk", "System", "drive-harddisk");
     addPage("windows", "Windows Apps", "System", "application-x-ms-dos-executable");
     addPage("appearance", "Appearance", "Personalization", "preferences-desktop-theme");
     addPage("default-apps", "Default Apps", "Personalization", "preferences-desktop-default-applications");
@@ -575,6 +576,7 @@ void SettingsManager::handleUrl(const QString &url)
         else if (settingId.startsWith("sound.")) page = "sound";
         else if (settingId.startsWith("network.")) page = "network";
         else if (settingId.startsWith("bluetooth.")) page = "bluetooth";
+        else if (settingId.startsWith("startup-disk.")) page = "startup-disk";
         else if (settingId.startsWith("default-apps.")) page = "default-apps";
         else if (settingId.startsWith("shortcuts.")) page = "shortcuts";
         else if (settingId.startsWith("accessibility.")) page = "appearance";
@@ -881,6 +883,7 @@ void SettingsManager::performSearch(const QString &query)
         {"shortcuts.lock", "shortcuts", "Shortcuts", "Lock Screen Shortcut", "Global keyboard shortcut to lock the screen", "preferences-desktop-keyboard", "shortcut key lock screen lockscreen hotkey"},
         {"general.about", "about", "System", "About Conjunction", "OS version, processor, memory, and specs", "help-about", "about system cpu ram specs info version"},
         {"system.updates", "updates", "System", "Updates & Graphics Driver", "Check for system updates, roll back, or install graphics drivers", "system-software-update", "update upgrade restart rollback previous version nvidia gpu driver graphics"},
+        {"startup-disk.default", "startup-disk", "System", "Startup Disk", "Choose whether Conjunction OS or Windows starts first, or restart into Windows", "drive-harddisk", "startup disk boot order dual boot bootnext efi windows restart default os"},
         {"windows.apps", "windows", "System", "Windows Apps", "Run Windows installers and adjust compatibility settings", "application-x-ms-dos-executable", "windows exe msi wine proton apps"}
     };
 
