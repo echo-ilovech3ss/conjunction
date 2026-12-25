@@ -3,9 +3,6 @@
 #include "theme_bridge.h"
 
 #include <QKeyEvent>
-#include <KParts/ReadOnlyPart>
-#include <KActionCollection>
-#include <QAction>
 
 namespace Conjunction {
 
@@ -40,6 +37,11 @@ TerminalFindBar::TerminalFindBar(QWidget *parent)
     layout->addWidget(m_statusLabel);
     layout->addWidget(m_closeButton);
 
+    connect(m_findInput, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (m_session) {
+            m_session->setFindText(text);
+        }
+    });
     connect(m_nextButton, &QPushButton::clicked, this, &TerminalFindBar::onNextClicked);
     connect(m_prevButton, &QPushButton::clicked, this, &TerminalFindBar::onPrevClicked);
     connect(m_findInput, &QLineEdit::returnPressed, this, &TerminalFindBar::onNextClicked);
@@ -50,28 +52,35 @@ TerminalFindBar::TerminalFindBar(QWidget *parent)
 
 void TerminalFindBar::showForSession(TerminalSession *session)
 {
+    if (!session) {
+        return;
+    }
     m_session = session;
+    const QString selected = session->beginFind();
+    if (!selected.isEmpty()) {
+        m_findInput->setText(selected);
+    }
     show();
     m_findInput->setFocus();
     m_findInput->selectAll();
-
-    // Trigger KonsolePart native find action if available
-    if (m_session && m_session->part()) {
-        KActionCollection *coll = m_session->part()->actionCollection();
-        if (coll) {
-            QAction *findAct = coll->action(QStringLiteral("edit_find"));
-            if (findAct) {
-                findAct->trigger();
-            }
-        }
-    }
+    session->setFindText(m_findInput->text());
 }
 
 void TerminalFindBar::hideAndReturnFocus()
 {
+    const QPointer<TerminalSession> session = m_session;
+    dismiss();
+    if (session) {
+        session->focusTerminal();
+    }
+}
+
+void TerminalFindBar::dismiss()
+{
     hide();
-    if (m_session && m_session->widget()) {
-        m_session->widget()->setFocus();
+    if (m_session) {
+        m_session->endFind();
+        m_session = nullptr;
     }
 }
 
@@ -89,38 +98,16 @@ bool TerminalFindBar::eventFilter(QObject *watched, QEvent *event)
 
 void TerminalFindBar::onNextClicked()
 {
-    QString text = m_findInput->text();
-    if (text.isEmpty()) return;
-
-    if (m_session && m_session->part()) {
-        KActionCollection *coll = m_session->part()->actionCollection();
-        if (coll) {
-            QAction *nextAct = coll->action(QStringLiteral("edit_find_next"));
-            if (nextAct) {
-                nextAct->trigger();
-                return;
-            }
-        }
+    if (m_session && !m_findInput->text().isEmpty()) {
+        m_session->findNext();
     }
-    emit findNextRequested(text);
 }
 
 void TerminalFindBar::onPrevClicked()
 {
-    QString text = m_findInput->text();
-    if (text.isEmpty()) return;
-
-    if (m_session && m_session->part()) {
-        KActionCollection *coll = m_session->part()->actionCollection();
-        if (coll) {
-            QAction *prevAct = coll->action(QStringLiteral("edit_find_prev"));
-            if (prevAct) {
-                prevAct->trigger();
-                return;
-            }
-        }
+    if (m_session && !m_findInput->text().isEmpty()) {
+        m_session->findPrevious();
     }
-    emit findPrevRequested(text);
 }
 
 } // namespace Conjunction

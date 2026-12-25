@@ -6,10 +6,18 @@
 #include <QDropEvent>
 #include <QList>
 
+class QTimer;
+class QToolButton;
+
 namespace Conjunction {
 
-class TerminalSession;
+class PaneArea;
+class PasteGuardBar;
 class TerminalFindBar;
+class TerminalPane;
+class TerminalSession;
+enum class PaneDirection;
+struct PasteRequest;
 
 class TerminalWindow : public QMainWindow {
     Q_OBJECT
@@ -32,6 +40,10 @@ public slots:
     void selectPreviousTab();
     void moveTabToNewWindow();
 
+    void splitActivePane(Qt::Orientation orientation);
+    void closeActivePane();
+    void focusPane(Conjunction::PaneDirection direction);
+
     void copyText();
     void pasteText();
     void selectAllText();
@@ -43,7 +55,8 @@ public slots:
     void toggleFullScreenMode();
 
     void clearScrollback();
-    void resetTerminal();
+    void clearScrollbackAndReset();
+    void openCurrentFolder();
     void switchProfile(const QString &name);
 
     void applyTheme();
@@ -56,17 +69,39 @@ protected:
 private slots:
     void onTabCloseRequested(int index);
     void onCurrentTabChanged(int index);
-    void onSessionTitleChanged(const QString &title);
-    void onSessionFinished();
 
 private:
     void setupUi();
     void setupMenus();
     void populateProfilesMenu();
 
+    PaneArea *areaAt(int index) const;
+    PaneArea *activeArea() const;
+    TerminalPane *activePane() const;
+    PaneArea *areaOf(TerminalPane *pane) const;
+    QList<TerminalPane *> allPanes() const;
+
+    void addTab(TerminalSession *session);
+    void adoptArea(PaneArea *area);
+    TerminalPane *createPane(TerminalSession *session);
+    void connectPane(TerminalPane *pane);
+    void removePane(TerminalPane *pane);
+    void closePane(TerminalPane *pane);
+    bool confirmTermination(const QList<TerminalPane *> &panes, const QString &title, const QString &closing);
+
+    void onActivePaneChanged(PaneArea *area);
+    void onPasteConfirmationNeeded(TerminalSession *session, const PasteRequest &request);
+    void updateTab(PaneArea *area);
+    void refreshTabs();
+    void updatePaneActions();
+    void zoomBy(int steps);
+
     QTabWidget *m_tabWidget = nullptr;
     TerminalFindBar *m_findBar = nullptr;
-    QList<TerminalSession *> m_sessions;
+    PasteGuardBar *m_pasteGuard = nullptr;
+    QToolButton *m_splitRightButton = nullptr;
+    QToolButton *m_splitDownButton = nullptr;
+    QTimer *m_refreshTimer = nullptr;
 
     QMenu *m_fileMenu = nullptr;
     QMenu *m_editMenu = nullptr;
@@ -77,7 +112,9 @@ private:
     QMenu *m_helpMenu = nullptr;
 
     QAction *m_toggleTabBarAction = nullptr;
-    QString m_initialDir;
+    QList<QAction *> m_paneFocusActions;
+    QList<QKeySequence> m_shortcuts;
+    int m_zoomLevel = 0;
 };
 
 } // namespace Conjunction

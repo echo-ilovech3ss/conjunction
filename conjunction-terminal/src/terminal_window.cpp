@@ -1,6 +1,9 @@
 #include "terminal_window.h"
 #include "terminal_session.h"
 #include "terminal_find_bar.h"
+#include "pane_area.h"
+#include "paste_guard_bar.h"
+#include "display_text.h"
 #include "theme_bridge.h"
 #include "shell_escape.h"
 
@@ -12,15 +15,71 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QUrl>
-#include <QFileInfo>
+#include <QDir>
 #include <QApplication>
-#include <QClipboard>
+#include <QCloseEvent>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
-#include <KParts/ReadOnlyPart>
-#include <KActionCollection>
+#include <QDesktopServices>
+#include <QHBoxLayout>
+#include <QPainter>
+#include <QPointer>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QVBoxLayout>
 
 namespace Conjunction {
+
+// A pane that shows a terminal and owns its session.
+class TerminalPane : public Pane {
+public:
+    explicit TerminalPane(TerminalSession *session)
+        : Pane(session->widget())
+        , m_session(session)
+    {
+        session->setParent(this);
+    }
+
+    ~TerminalPane() override
+    {
+        delete m_session; // takes the terminal widget with it, before ~QWidget would
+    }
+
+    TerminalSession *session() const { return m_session; }
+
+private:
+    TerminalSession *m_session;
+};
+
+namespace {
+
+constexpr int kRefreshIntervalMs = 1000;
+constexpr QSize kMinimumPaneSize(160, 80);
+
+// A window outline with a divider: | for "split right", - for "split down".
+QIcon splitIcon(Qt::Orientation orientation, const QColor &color)
+{
+    constexpr int size = 16;
+    constexpr int scale = 3; // stays sharp up to 300 %
+    QPixmap pixmap(size * scale, size * scale);
+    pixmap.setDevicePixelRatio(scale);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(color, 1.4));
+    const QRectF frame(2, 3, 12, 10);
+    painter.drawRoundedRect(frame, 2, 2);
+    if (orientation == Qt::Horizontal) {
+        painter.drawLine(QPointF(frame.center().x(), frame.top()), QPointF(frame.center().x(), frame.bottom()));
+    } else {
+        painter.drawLine(QPointF(frame.left(), frame.center().y()), QPointF(frame.right(), frame.center().y()));
+    }
+    return QIcon(pixmap);
+}
+
+} // namespace
 
 TerminalWindow::TerminalWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -35,12 +94,18 @@ TerminalWindow::TerminalWindow(QWidget *parent)
     setupUi();
     setupMenus();
 
+    m_refreshTimer = new QTimer(this);
+    m_refreshTimer->setInterval(kRefreshIntervalMs);
+    connect(m_refreshTimer, &QTimer::timeout, this, &TerminalWindow::refreshTabs);
+    m_refreshTimer->start();
+
     connect(&ThemeBridge::instance(), &ThemeBridge::themeChanged, this, &TerminalWindow::applyTheme);
     applyTheme();
 }
 
 TerminalWindow::~TerminalWindow()
 {
+    m_tabWidget->disconnect(this); // the tabs go away in ~QWidget, when our slots no longer work
 }
 
 void TerminalWindow::setupUi()
@@ -51,24 +116,48 @@ void TerminalWindow::setupUi()
     mainLayout->setSpacing(0);
 
     m_tabWidget = new QTabWidget(centralWidget);
+    m_tabWidget->setObjectName(QStringLiteral("TerminalTabs"));
+    m_tabWidget->setAttribute(Qt::WA_StyledBackground);
     m_tabWidget->setDocumentMode(true);
     m_tabWidget->setTabsClosable(true);
     m_tabWidget->setMovable(true);
 
-    // New Tab "+" button in corner of tab bar
-    QToolButton *newTabBtn = new QToolButton(m_tabWidget);
+    // Split and new tab buttons in the corner of the tab bar
+    auto *corner = new QWidget(m_tabWidget);
+    auto *cornerLayout = new QHBoxLayout(corner);
+    cornerLayout->setContentsMargins(4, 0, 4, 0);
+    cornerLayout->setSpacing(2);
+
+    m_splitRightButton = new QToolButton(corner);
+    m_splitRightButton->setToolTip(QStringLiteral("Split Right (Ctrl+Shift+D)"));
+    m_splitRightButton->setAccessibleName(QStringLiteral("Split Right"));
+    connect(m_splitRightButton, &QToolButton::clicked, this, [this]() { splitActivePane(Qt::Horizontal); });
+
+    m_splitDownButton = new QToolButton(corner);
+    m_splitDownButton->setToolTip(QStringLiteral("Split Down (Ctrl+Shift+E)"));
+    m_splitDownButton->setAccessibleName(QStringLiteral("Split Down"));
+    connect(m_splitDownButton, &QToolButton::clicked, this, [this]() { splitActivePane(Qt::Vertical); });
+
+    QToolButton *newTabBtn = new QToolButton(corner);
     newTabBtn->setText(QStringLiteral("+"));
     newTabBtn->setToolTip(QStringLiteral("New Tab (Ctrl+Shift+T)"));
-    newTabBtn->setCursor(Qt::PointingHandCursor);
     newTabBtn->setStyleSheet("font-size: 16px; font-weight: bold; padding: 2px 8px;");
     connect(newTabBtn, &QToolButton::clicked, this, [this]() {
         newTab();
     });
-    m_tabWidget->setCornerWidget(newTabBtn, Qt::TopRightCorner);
+
+    for (QToolButton *button : {m_splitRightButton, m_splitDownButton, newTabBtn}) {
+        button->setCursor(Qt::PointingHandCursor);
+        button->setFocusPolicy(Qt::NoFocus);
+        cornerLayout->addWidget(button);
+    }
+    m_tabWidget->setCornerWidget(corner, Qt::TopRightCorner);
 
     m_findBar = new TerminalFindBar(centralWidget);
+    m_pasteGuard = new PasteGuardBar(centralWidget);
 
     mainLayout->addWidget(m_tabWidget, 1);
+    mainLayout->addWidget(m_pasteGuard);
     mainLayout->addWidget(m_findBar);
 
     setCentralWidget(centralWidget);
@@ -96,8 +185,12 @@ void TerminalWindow::setupMenus()
     newTabAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+T")));
 
     m_fileMenu->addSeparator();
-    QAction *closeTabAct = m_fileMenu->addAction(QStringLiteral("Close Tab"), this, &TerminalWindow::closeCurrentTab);
-    closeTabAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+W")));
+    m_fileMenu->addAction(QStringLiteral("Open Current Folder in Files"), this, &TerminalWindow::openCurrentFolder);
+
+    m_fileMenu->addSeparator();
+    QAction *closePaneAct = m_fileMenu->addAction(QStringLiteral("Close Pane"), this, &TerminalWindow::closeActivePane);
+    closePaneAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+W")));
+    m_fileMenu->addAction(QStringLiteral("Close Tab"), this, &TerminalWindow::closeCurrentTab);
 
     QAction *closeWinAct = m_fileMenu->addAction(QStringLiteral("Close Window"), this, &QWidget::close);
     closeWinAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+Q")));
@@ -127,7 +220,7 @@ void TerminalWindow::setupMenus()
 
     m_viewMenu->addSeparator();
     QAction *zoomInAct = m_viewMenu->addAction(QStringLiteral("Zoom In"), this, &TerminalWindow::zoomIn);
-    zoomInAct->setShortcut(QKeySequence(QStringLiteral("Ctrl++")));
+    zoomInAct->setShortcuts({QKeySequence(QStringLiteral("Ctrl++")), QKeySequence(QStringLiteral("Ctrl+="))});
 
     QAction *zoomOutAct = m_viewMenu->addAction(QStringLiteral("Zoom Out"), this, &TerminalWindow::zoomOut);
     zoomOutAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+-")));
@@ -141,9 +234,15 @@ void TerminalWindow::setupMenus()
 
     // 4. Shell Menu
     m_shellMenu = mb->addMenu(QStringLiteral("&Shell"));
-    QAction *clearAct = m_shellMenu->addAction(QStringLiteral("Clear Scrollback"), this, &TerminalWindow::clearScrollback);
+    QAction *splitRightAct = m_shellMenu->addAction(QStringLiteral("Split Right"), this, [this]() { splitActivePane(Qt::Horizontal); });
+    splitRightAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
+    QAction *splitDownAct = m_shellMenu->addAction(QStringLiteral("Split Down"), this, [this]() { splitActivePane(Qt::Vertical); });
+    splitDownAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+E")));
+
+    m_shellMenu->addSeparator();
+    m_shellMenu->addAction(QStringLiteral("Clear Scrollback"), this, &TerminalWindow::clearScrollback);
+    QAction *clearAct = m_shellMenu->addAction(QStringLiteral("Clear Scrollback && Reset"), this, &TerminalWindow::clearScrollbackAndReset);
     clearAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+K")));
-    m_shellMenu->addAction(QStringLiteral("Reset Terminal"), this, &TerminalWindow::resetTerminal);
     m_shellMenu->addSeparator();
 
     m_profilesMenu = m_shellMenu->addMenu(QStringLiteral("Profiles"));
@@ -158,6 +257,17 @@ void TerminalWindow::setupMenus()
     prevTabAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+[")));
 
     m_windowMenu->addSeparator();
+    const auto addPaneAction = [this](const QString &text, const QString &shortcut, PaneDirection direction) {
+        QAction *action = m_windowMenu->addAction(text, this, [this, direction]() { focusPane(direction); });
+        action->setShortcut(QKeySequence(shortcut));
+        m_paneFocusActions.append(action);
+    };
+    addPaneAction(QStringLiteral("Focus Pane Left"), QStringLiteral("Ctrl+Alt+Left"), PaneDirection::Left);
+    addPaneAction(QStringLiteral("Focus Pane Right"), QStringLiteral("Ctrl+Alt+Right"), PaneDirection::Right);
+    addPaneAction(QStringLiteral("Focus Pane Up"), QStringLiteral("Ctrl+Alt+Up"), PaneDirection::Up);
+    addPaneAction(QStringLiteral("Focus Pane Down"), QStringLiteral("Ctrl+Alt+Down"), PaneDirection::Down);
+
+    m_windowMenu->addSeparator();
     m_windowMenu->addAction(QStringLiteral("Move Tab to New Window"), this, &TerminalWindow::moveTabToNewWindow);
 
     // 6. Help Menu
@@ -169,6 +279,14 @@ void TerminalWindow::setupMenus()
                            "<p>A modern Liquid Glass desktop terminal for Conjunction OS.<br>"
                            "Powered by KDE KonsolePart architecture.</p>"));
     });
+
+    const QList<QAction *> menus = mb->actions();
+    for (const QAction *menu : menus) {
+        const QList<QAction *> actions = menu->menu()->actions();
+        for (const QAction *action : actions) {
+            m_shortcuts += action->shortcuts();
+        }
+    }
 }
 
 void TerminalWindow::populateProfilesMenu()
@@ -195,62 +313,312 @@ void TerminalWindow::populateProfilesMenu()
 
 bool TerminalWindow::openSession(const QString &workingDir, const QString &profile)
 {
-    TerminalSession *session = new TerminalSession(m_tabWidget, this);
+    TerminalSession *session = new TerminalSession(this);
     if (!session->initialize(workingDir, profile)) {
         delete session;
         return false;
     }
-
-    m_sessions.append(session);
-    QWidget *w = session->widget();
-    int idx = m_tabWidget->addTab(w, session->sessionTitle());
-    m_tabWidget->setCurrentIndex(idx);
-
-    connect(session, &TerminalSession::titleChanged, this, &TerminalWindow::onSessionTitleChanged);
-    connect(session, &TerminalSession::finished, this, &TerminalWindow::onSessionFinished);
-
-    if (w) {
-        w->setFocus();
-    }
-    populateProfilesMenu();
+    addTab(session);
     return true;
 }
 
 bool TerminalWindow::openProgram(const QString &program, const QStringList &args, const QString &workingDir)
 {
-    TerminalSession *session = new TerminalSession(m_tabWidget, this);
+    TerminalSession *session = new TerminalSession(this);
     if (!session->startProgram(program, args, workingDir)) {
         delete session;
         return false;
     }
-
-    m_sessions.append(session);
-    QWidget *w = session->widget();
-    int idx = m_tabWidget->addTab(w, session->sessionTitle());
-    m_tabWidget->setCurrentIndex(idx);
-
-    connect(session, &TerminalSession::titleChanged, this, &TerminalWindow::onSessionTitleChanged);
-    connect(session, &TerminalSession::finished, this, &TerminalWindow::onSessionFinished);
-
-    if (w) {
-        w->setFocus();
-    }
-    populateProfilesMenu();
+    addTab(session);
     return true;
 }
 
-TerminalSession *TerminalWindow::activeSession() const
+PaneArea *TerminalWindow::areaAt(int index) const
 {
-    int idx = m_tabWidget->currentIndex();
-    if (idx >= 0 && idx < m_sessions.size()) {
-        return m_sessions.at(idx);
+    return qobject_cast<PaneArea *>(m_tabWidget->widget(index));
+}
+
+PaneArea *TerminalWindow::activeArea() const
+{
+    return areaAt(m_tabWidget->currentIndex());
+}
+
+TerminalPane *TerminalWindow::activePane() const
+{
+    PaneArea *area = activeArea();
+    return area ? static_cast<TerminalPane *>(area->activePane()) : nullptr;
+}
+
+PaneArea *TerminalWindow::areaOf(TerminalPane *pane) const
+{
+    for (int i = 0; i < m_tabWidget->count(); ++i) {
+        if (areaAt(i)->panes().contains(pane)) {
+            return areaAt(i);
+        }
     }
     return nullptr;
 }
 
+QList<TerminalPane *> TerminalWindow::allPanes() const
+{
+    QList<TerminalPane *> panes;
+    for (int i = 0; i < m_tabWidget->count(); ++i) {
+        const QList<Pane *> inTab = areaAt(i)->panes();
+        for (Pane *pane : inTab) {
+            panes.append(static_cast<TerminalPane *>(pane));
+        }
+    }
+    return panes;
+}
+
+TerminalSession *TerminalWindow::activeSession() const
+{
+    TerminalPane *pane = activePane();
+    return pane ? pane->session() : nullptr;
+}
+
 int TerminalWindow::sessionCount() const
 {
-    return m_sessions.size();
+    return allPanes().size();
+}
+
+void TerminalWindow::addTab(TerminalSession *session)
+{
+    adoptArea(new PaneArea(createPane(session)));
+}
+
+// Shows a tab's panes in this window, whether they are new or come from another window.
+void TerminalWindow::adoptArea(PaneArea *area)
+{
+    const QList<Pane *> panes = area->panes();
+    for (Pane *pane : panes) {
+        connectPane(static_cast<TerminalPane *>(pane));
+    }
+    area->setAccentColor(ThemeBridge::instance().accentColor());
+    connect(area, &PaneArea::activePaneChanged, this, [this, area]() { onActivePaneChanged(area); });
+
+    m_tabWidget->setCurrentIndex(m_tabWidget->addTab(area, QString()));
+    onActivePaneChanged(area);
+    activeSession()->focusTerminal();
+}
+
+TerminalPane *TerminalWindow::createPane(TerminalSession *session)
+{
+    session->setHostShortcuts(m_shortcuts);
+    if (m_zoomLevel != 0) {
+        session->zoom(m_zoomLevel);
+    }
+    return new TerminalPane(session);
+}
+
+void TerminalWindow::connectPane(TerminalPane *pane)
+{
+    TerminalSession *session = pane->session();
+    const auto update = [this, pane]() {
+        if (PaneArea *area = areaOf(pane)) {
+            updateTab(area);
+        }
+    };
+    connect(session, &TerminalSession::titleChanged, this, update);
+    connect(session, &TerminalSession::directoryChanged, this, update);
+    connect(session, &TerminalSession::gitHeadChanged, this, update);
+    connect(session, &TerminalSession::finished, this, [this, pane]() { removePane(pane); });
+    connect(session, &TerminalSession::pasteConfirmationNeeded, this, [this, session](const PasteRequest &request) {
+        onPasteConfirmationNeeded(session, request);
+    });
+    connect(session, &TerminalSession::openFolderRequested, this, &TerminalWindow::openCurrentFolder);
+    // Queued: this comes from KonsolePart's context menu, which is still closing.
+    connect(session, &TerminalSession::splitRequested, this, &TerminalWindow::splitActivePane, Qt::QueuedConnection);
+}
+
+void TerminalWindow::splitActivePane(Qt::Orientation orientation)
+{
+    TerminalPane *pane = activePane();
+    if (!pane) {
+        return;
+    }
+    const bool fits = orientation == Qt::Horizontal ? pane->width() >= 2 * kMinimumPaneSize.width()
+                                                    : pane->height() >= 2 * kMinimumPaneSize.height();
+    if (isVisible() && !fits) {
+        QApplication::beep();
+        return;
+    }
+
+    TerminalSession *session = new TerminalSession(this);
+    if (!session->initialize(pane->session()->currentWorkingDirectory())) {
+        delete session;
+        return;
+    }
+    const QString profile = pane->session()->currentProfileName();
+    if (session->currentProfileName() != profile) {
+        session->setCurrentProfile(profile);
+    }
+
+    TerminalPane *added = createPane(session);
+    connectPane(added);
+    activeArea()->splitPane(pane, added, orientation);
+    session->focusTerminal();
+}
+
+void TerminalWindow::closeActivePane()
+{
+    if (TerminalPane *pane = activePane()) {
+        closePane(pane);
+    }
+}
+
+void TerminalWindow::closePane(TerminalPane *pane)
+{
+    const QPointer<TerminalPane> guarded(pane); // its shell can exit while we ask
+    if (confirmTermination({pane}, QStringLiteral("Terminate Process?"), QStringLiteral("this pane")) && guarded) {
+        removePane(guarded);
+    }
+}
+
+void TerminalWindow::removePane(TerminalPane *pane)
+{
+    PaneArea *area = areaOf(pane);
+    if (!area) {
+        return;
+    }
+    if (pane == activePane()) {
+        m_findBar->dismiss();
+        m_pasteGuard->cancel();
+    }
+
+    area->takePane(pane);
+    pane->deleteLater();
+    if (area->count() == 0) {
+        m_tabWidget->removeTab(m_tabWidget->indexOf(area));
+        area->deleteLater();
+        if (m_tabWidget->count() == 0) {
+            close();
+            return;
+        }
+    } else {
+        updateTab(area);
+        updatePaneActions();
+    }
+    if (TerminalSession *session = activeSession()) {
+        session->focusTerminal();
+    }
+}
+
+void TerminalWindow::focusPane(PaneDirection direction)
+{
+    PaneArea *area = activeArea();
+    if (!area) {
+        return;
+    }
+    if (Pane *target = area->paneTowards(area->activePane(), direction)) {
+        area->setActivePane(target);
+        static_cast<TerminalPane *>(target)->session()->focusTerminal();
+    }
+}
+
+bool TerminalWindow::confirmTermination(const QList<TerminalPane *> &panes, const QString &title, const QString &closing)
+{
+    QStringList running;
+    for (const TerminalPane *pane : panes) {
+        const TerminalSession *session = pane->session();
+        if (session->hasActiveForegroundProcess()) {
+            running.append(QStringLiteral("'%1' (PID %2)")
+                               .arg(displayText(session->foregroundProcessName()))
+                               .arg(session->foregroundProcessId()));
+        }
+    }
+    if (running.isEmpty()) {
+        return true;
+    }
+
+    const QString what = running.size() == 1
+        ? running.first()
+        : QStringLiteral("%1 running processes:\n%2").arg(running.size()).arg(running.join(QLatin1Char('\n')));
+    // If the last shell exits while we ask, this window goes away and takes the question with it.
+    const QPointer<QMessageBox> box = new QMessageBox(
+        QMessageBox::Warning, title, QStringLiteral("Closing %1 will terminate %2.\nDo you want to continue?").arg(closing, what),
+        QMessageBox::Yes | QMessageBox::Cancel, this);
+    box->setDefaultButton(QMessageBox::Cancel);
+    box->setTextFormat(Qt::PlainText);
+    const bool confirmed = box->exec() == QMessageBox::Yes;
+    delete box;
+    return confirmed;
+}
+
+void TerminalWindow::onActivePaneChanged(PaneArea *area)
+{
+    if (area != activeArea() || !activePane()) {
+        return;
+    }
+    m_findBar->dismiss();
+    m_pasteGuard->cancel();
+    activeSession()->refresh();
+    updateTab(area);
+    updatePaneActions();
+    populateProfilesMenu();
+}
+
+void TerminalWindow::onPasteConfirmationNeeded(TerminalSession *session, const PasteRequest &request)
+{
+    if (session == activeSession()) {
+        m_pasteGuard->ask(session, request);
+    }
+}
+
+void TerminalWindow::updateTab(PaneArea *area)
+{
+    const auto *pane = static_cast<TerminalPane *>(area->activePane());
+    if (!pane) {
+        return;
+    }
+    const TerminalSession *session = pane->session();
+    const GitHead head = session->gitHead();
+    const QString title = session->sessionTitle();
+
+    QString text = title;
+    if (head.isValid()) {
+        text += QLatin1Char(' ') + gitBadge(head);
+    }
+    text.replace(QLatin1Char('&'), QStringLiteral("&&")); // not a mnemonic
+    const int index = m_tabWidget->indexOf(area);
+    m_tabWidget->setTabText(index, text);
+
+    QStringList details = {session->currentWorkingDirectory()};
+    if (head.isValid()) {
+        details << (head.detached ? QStringLiteral("Detached at %1") : QStringLiteral("Branch: %1")).arg(head.name);
+    }
+    if (area->count() > 1) {
+        details << QStringLiteral("%1 panes").arg(area->count());
+    }
+    for (QString &line : details) {
+        line = displayText(line).toHtmlEscaped();
+    }
+    m_tabWidget->setTabToolTip(index, QStringLiteral("<qt>%1</qt>").arg(details.join(QStringLiteral("<br>"))));
+
+    if (area == activeArea()) {
+        setWindowTitle(QStringLiteral("%1 — Terminal").arg(title));
+    }
+}
+
+void TerminalWindow::refreshTabs()
+{
+    if (!isVisible() || isMinimized()) {
+        return;
+    }
+    for (int i = 0; i < m_tabWidget->count(); ++i) {
+        if (Pane *pane = areaAt(i)->activePane()) {
+            static_cast<TerminalPane *>(pane)->session()->refresh();
+        }
+    }
+}
+
+void TerminalWindow::updatePaneActions()
+{
+    // Disabled actions leave their keys to the program in the terminal.
+    const PaneArea *area = activeArea();
+    for (QAction *action : std::as_const(m_paneFocusActions)) {
+        action->setEnabled(area && area->count() > 1);
+    }
 }
 
 void TerminalWindow::newTab(const QString &workingDir)
@@ -271,6 +639,7 @@ void TerminalWindow::newWindow(const QString &workingDir)
         dir = cur ? cur->currentWorkingDirectory() : QDir::homePath();
     }
     TerminalWindow *win = new TerminalWindow();
+    win->setAttribute(Qt::WA_DeleteOnClose);
     win->openSession(dir);
     win->show();
 }
@@ -282,36 +651,23 @@ void TerminalWindow::closeCurrentTab()
 
 bool TerminalWindow::closeTab(int index)
 {
-    if (index < 0 || index >= m_sessions.size()) {
+    const QPointer<PaneArea> area(areaAt(index));
+    if (!area) {
         return false;
     }
 
-    TerminalSession *session = m_sessions.at(index);
-    if (session->hasActiveForegroundProcess()) {
-        QString procName = session->foregroundProcessName();
-        int pid = session->foregroundProcessId();
-        auto res = QMessageBox::warning(this,
-            QStringLiteral("Terminate Process?"),
-            QStringLiteral("Closing this tab will terminate '%1' (PID %2).\nDo you want to continue?").arg(procName).arg(pid),
-            QMessageBox::Yes | QMessageBox::Cancel,
-            QMessageBox::Cancel);
-
-        if (res != QMessageBox::Yes) {
-            return false;
-        }
+    QList<TerminalPane *> panes;
+    const QList<Pane *> inTab = area->panes();
+    for (Pane *pane : inTab) {
+        panes.append(static_cast<TerminalPane *>(pane));
+    }
+    if (!confirmTermination(panes, QStringLiteral("Terminate Process?"), QStringLiteral("this tab"))) {
+        return false;
     }
 
-    m_sessions.removeAt(index);
-    m_tabWidget->removeTab(index);
-    session->deleteLater();
-
-    if (m_sessions.isEmpty()) {
-        close();
-    } else {
-        TerminalSession *cur = activeSession();
-        if (cur && cur->widget()) {
-            cur->widget()->setFocus();
-        }
+    // Shells can have exited while we asked, so only close what is still there.
+    while (area && area->count() > 0) {
+        removePane(static_cast<TerminalPane *>(area->panes().constLast()));
     }
     return true;
 }
@@ -336,65 +692,45 @@ void TerminalWindow::selectPreviousTab()
 
 void TerminalWindow::moveTabToNewWindow()
 {
-    if (m_sessions.size() <= 1) return;
-    int idx = m_tabWidget->currentIndex();
-    if (idx < 0) return;
+    if (m_tabWidget->count() <= 1) return;
 
-    TerminalSession *s = m_sessions.at(idx);
-    QString dir = s->currentWorkingDirectory();
-    QString profile = s->currentProfileName();
-
-    closeTab(idx);
+    // The panes move as they are, with everything that runs in them.
+    PaneArea *area = activeArea();
+    m_findBar->dismiss();
+    m_pasteGuard->cancel();
+    const QList<Pane *> panes = area->panes();
+    for (Pane *pane : panes) {
+        static_cast<TerminalPane *>(pane)->session()->disconnect(this);
+    }
+    area->disconnect(this);
+    m_tabWidget->removeTab(m_tabWidget->indexOf(area));
 
     TerminalWindow *win = new TerminalWindow();
-    win->openSession(dir, profile);
+    win->setAttribute(Qt::WA_DeleteOnClose);
+    win->m_zoomLevel = m_zoomLevel;
+    win->resize(size());
+    win->adoptArea(area);
     win->show();
 }
 
 void TerminalWindow::copyText()
 {
-    TerminalSession *s = activeSession();
-    if (s && s->part()) {
-        KActionCollection *coll = s->part()->actionCollection();
-        if (coll) {
-            QAction *act = coll->action(QStringLiteral("edit_copy"));
-            if (act) {
-                act->trigger();
-                return;
-            }
-        }
+    if (TerminalSession *s = activeSession()) {
+        s->copySelection();
     }
 }
 
 void TerminalWindow::pasteText()
 {
-    TerminalSession *s = activeSession();
-    if (s && s->part()) {
-        KActionCollection *coll = s->part()->actionCollection();
-        if (coll) {
-            QAction *act = coll->action(QStringLiteral("edit_paste"));
-            if (act) {
-                act->trigger();
-                return;
-            }
-        }
-        // Fallback: send clipboard text directly
-        QClipboard *clipboard = QApplication::clipboard();
-        if (clipboard && clipboard->mimeData()->hasText()) {
-            s->sendInput(clipboard->text());
-        }
+    if (TerminalSession *s = activeSession()) {
+        s->requestPaste();
     }
 }
 
 void TerminalWindow::selectAllText()
 {
-    TerminalSession *s = activeSession();
-    if (s && s->part()) {
-        KActionCollection *coll = s->part()->actionCollection();
-        if (coll) {
-            QAction *act = coll->action(QStringLiteral("edit_select_all"));
-            if (act) act->trigger();
-        }
+    if (TerminalSession *s = activeSession()) {
+        s->selectAll();
     }
 }
 
@@ -409,37 +745,36 @@ void TerminalWindow::toggleFind()
 
 void TerminalWindow::zoomIn()
 {
-    TerminalSession *s = activeSession();
-    if (s && s->part()) {
-        KActionCollection *coll = s->part()->actionCollection();
-        if (coll) {
-            QAction *act = coll->action(QStringLiteral("enlarge-font"));
-            if (act) act->trigger();
-        }
-    }
+    zoomBy(1);
 }
 
 void TerminalWindow::zoomOut()
 {
-    TerminalSession *s = activeSession();
-    if (s && s->part()) {
-        KActionCollection *coll = s->part()->actionCollection();
-        if (coll) {
-            QAction *act = coll->action(QStringLiteral("shrink-font"));
-            if (act) act->trigger();
+    zoomBy(-1);
+}
+
+// The whole window shares one zoom level; new panes and tabs start with it.
+void TerminalWindow::zoomBy(int steps)
+{
+    bool changed = false;
+    const QList<TerminalPane *> panes = allPanes();
+    for (const TerminalPane *pane : panes) {
+        if (steps > 0 || pane->session()->canZoomOut()) {
+            pane->session()->zoom(steps);
+            changed = true;
         }
+    }
+    if (changed) {
+        m_zoomLevel += steps;
     }
 }
 
 void TerminalWindow::actualSize()
 {
-    TerminalSession *s = activeSession();
-    if (s && s->part()) {
-        KActionCollection *coll = s->part()->actionCollection();
-        if (coll) {
-            QAction *act = coll->action(QStringLiteral("reset-font-size"));
-            if (act) act->trigger();
-        }
+    m_zoomLevel = 0;
+    const QList<TerminalPane *> panes = allPanes();
+    for (const TerminalPane *pane : panes) {
+        pane->session()->zoom(0);
     }
 }
 
@@ -454,33 +789,27 @@ void TerminalWindow::toggleFullScreenMode()
 
 void TerminalWindow::clearScrollback()
 {
-    TerminalSession *s = activeSession();
-    if (s && s->part()) {
-        KActionCollection *coll = s->part()->actionCollection();
-        if (coll) {
-            QAction *act = coll->action(QStringLiteral("clear-history-and-reset"));
-            if (act) {
-                act->trigger();
-                return;
-            }
-        }
-        s->sendInput(QStringLiteral("clear\n"));
+    if (TerminalSession *s = activeSession()) {
+        s->clearScrollback();
     }
 }
 
-void TerminalWindow::resetTerminal()
+void TerminalWindow::clearScrollbackAndReset()
+{
+    if (TerminalSession *s = activeSession()) {
+        s->clearScrollbackAndReset();
+    }
+}
+
+void TerminalWindow::openCurrentFolder()
 {
     TerminalSession *s = activeSession();
-    if (s && s->part()) {
-        KActionCollection *coll = s->part()->actionCollection();
-        if (coll) {
-            QAction *act = coll->action(QStringLiteral("reset-terminal"));
-            if (act) {
-                act->trigger();
-                return;
-            }
-        }
-        s->sendInput(QStringLiteral("reset\n"));
+    if (!s) return;
+
+    const QString dir = s->currentWorkingDirectory();
+    const QString files = QStandardPaths::findExecutable(QStringLiteral("conjunction-files"));
+    if (files.isEmpty() || !QProcess::startDetached(files, {dir})) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
     }
 }
 
@@ -495,7 +824,13 @@ void TerminalWindow::switchProfile(const QString &name)
 
 void TerminalWindow::applyTheme()
 {
-    setStyleSheet(ThemeBridge::instance().windowStyleSheet());
+    const ThemeBridge &theme = ThemeBridge::instance();
+    setStyleSheet(theme.windowStyleSheet());
+    m_splitRightButton->setIcon(splitIcon(Qt::Horizontal, theme.textPrimaryColor()));
+    m_splitDownButton->setIcon(splitIcon(Qt::Vertical, theme.textPrimaryColor()));
+    for (int i = 0; i < m_tabWidget->count(); ++i) {
+        areaAt(i)->setAccentColor(theme.accentColor());
+    }
 }
 
 void TerminalWindow::dragEnterEvent(QDragEnterEvent *event)
@@ -531,34 +866,27 @@ void TerminalWindow::dropEvent(QDropEvent *event)
     }
 
     if (event->mimeData()->hasText()) {
-        QString text = event->mimeData()->text();
-        // Disallow dangerous newline execution from unvalidated dragged raw text
-        text.replace(QLatin1Char('\n'), QLatin1Char(' '));
-        text.replace(QLatin1Char('\r'), QLatin1Char(' '));
-        s->sendInput(text);
+        s->sendInput(flattenDroppedText(event->mimeData()->text()));
         event->acceptProposedAction();
     }
 }
 
 void TerminalWindow::closeEvent(QCloseEvent *event)
 {
-    for (int i = 0; i < m_sessions.size(); ++i) {
-        TerminalSession *s = m_sessions.at(i);
-        if (s->hasActiveForegroundProcess()) {
-            QString proc = s->foregroundProcessName();
-            int pid = s->foregroundProcessId();
-            auto res = QMessageBox::warning(this,
-                QStringLiteral("Terminate Processes and Close Window?"),
-                QStringLiteral("Closing this window will terminate running process '%1' (PID %2).\nAre you sure you want to close?").arg(proc).arg(pid),
-                QMessageBox::Yes | QMessageBox::Cancel,
-                QMessageBox::Cancel);
+    // Without tabs there is nothing left to keep: every shell has exited while we asked.
+    if (!confirmTermination(allPanes(), QStringLiteral("Terminate Processes and Close Window?"), QStringLiteral("this window"))
+        && m_tabWidget->count() > 0) {
+        event->ignore();
+        return;
+    }
 
-            if (res != QMessageBox::Yes) {
-                event->ignore();
-                return;
-            }
-            break;
-        }
+    // End the shells now: another window may keep the application, and with it this object, alive.
+    m_refreshTimer->stop();
+    m_tabWidget->disconnect(this);
+    while (m_tabWidget->count() > 0) {
+        QWidget *area = m_tabWidget->widget(0);
+        m_tabWidget->removeTab(0);
+        area->deleteLater();
     }
     event->accept();
 }
@@ -570,34 +898,11 @@ void TerminalWindow::onTabCloseRequested(int index)
 
 void TerminalWindow::onCurrentTabChanged(int index)
 {
-    if (index >= 0 && index < m_sessions.size()) {
-        TerminalSession *s = m_sessions.at(index);
-        setWindowTitle(QStringLiteral("%1 — Terminal").arg(s->sessionTitle()));
-        if (s->widget()) {
-            s->widget()->setFocus();
+    if (PaneArea *area = areaAt(index)) {
+        onActivePaneChanged(area);
+        if (TerminalSession *session = activeSession()) {
+            session->focusTerminal();
         }
-        populateProfilesMenu();
-    }
-}
-
-void TerminalWindow::onSessionTitleChanged(const QString &title)
-{
-    TerminalSession *senderSession = qobject_cast<TerminalSession *>(sender());
-    int idx = m_sessions.indexOf(senderSession);
-    if (idx >= 0) {
-        m_tabWidget->setTabText(idx, title);
-        if (idx == m_tabWidget->currentIndex()) {
-            setWindowTitle(QStringLiteral("%1 — Terminal").arg(title));
-        }
-    }
-}
-
-void TerminalWindow::onSessionFinished()
-{
-    TerminalSession *senderSession = qobject_cast<TerminalSession *>(sender());
-    int idx = m_sessions.indexOf(senderSession);
-    if (idx >= 0) {
-        closeTab(idx);
     }
 }
 
