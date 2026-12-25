@@ -113,7 +113,7 @@ fi
 
 title "Your account"
 name=""; password=""
-until [[ "$name" =~ ^[a-z][a-z0-9_-]{0,30}$ ]]; do name="$(ask "Pick a short sign-in name (small letters, no spaces):")"; done
+until [[ "$name" =~ ^[a-z][a-z0-9_-]{0,30}$ ]] && [ "$name" != root ]; do name="$(ask "Pick a short sign-in name (small letters, no spaces):")"; done
 while :; do
     printf '\n  Pick a password: '; IFS= read -r -s password; echo
     printf '  Type it again:   '; IFS= read -r -s again; echo
@@ -136,7 +136,7 @@ step "installing"
 # shellcheck disable=SC2086
 bash "$lib/install-conjunction-partition.sh" --root "$GUARD_ROOT_PART" --efi "$GUARD_EFI_PART" --yes \
     --source-imgref "$source_ref" --target-imgref "$target_ref" --lock-root --default-os windows \
-    --user "$name" --password "$password" --timezone "$zone" ${CONJ_REPLACE_ARGS:-} 2>&1 | tee -a "$log" | cut -c1-150
+    --user "$name" --password-stdin --timezone "$zone" ${CONJ_REPLACE_ARGS:-} <<< "$password" 2>&1 | tee -a "$log" | cut -c1-150
 result=${PIPESTATUS[0]}
 kill "$flusher"; sync
 if [ "$result" -ne 0 ]; then

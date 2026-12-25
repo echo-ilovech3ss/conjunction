@@ -4,6 +4,24 @@
 # without modifying GPT partition tables, Windows Dynamic Disk (LDM) volumes, or other drives.
 set -euo pipefail
 
+# Older callers (os/installer/replace/conjunction-replace) still pass --password. Start over
+# with the passwords in a pipe, so `ps` doesn't show them for the length of the install.
+hide_password_args() {
+    local user_pass="" root_pass="" found=0 fd kept=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --password) user_pass="${2:?--password needs a value}"; found=1; shift 2 ;;
+            --root-password) root_pass="${2:?--root-password needs a value}"; found=1; shift 2 ;;
+            *) kept+=("$1"); shift ;;
+        esac
+    done
+    [ "${found}" -eq 1 ] || return 0
+    echo "NOTE: --password and --root-password are deprecated; use --password-stdin." >&2
+    exec {fd}<<<"${user_pass}"$'\n'"${root_pass}"
+    exec bash "${BASH_SOURCE[0]}" ${kept[@]+"${kept[@]}"} --password-fd "${fd}"
+}
+hide_password_args "$@"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GUARD_PY="${SCRIPT_DIR}/conj_partition_guard.py"
 
@@ -17,9 +35,11 @@ ASSUME_YES=0
 ALLOW_NO_LDM=0
 ALLOW_LOOP=0
 DISABLE_SELINUX=0
-USERNAME="shreyas"
+PROFILE=""
+USERNAME=""
 USER_PASS=""
 ROOT_PASS=""
+PASSWORD_FD=""
 SSH_KEY_FILE=""
 ROOT_MIN_BYTES=""
 ROOT_MAX_BYTES=""
@@ -29,6 +49,7 @@ EXTRA_KARGS=()
 DEFAULT_OS="windows"
 RTC_MODE="auto"
 TIMEZONE=""
+TIMEZONE_FALLBACK="UTC"
 PODMAN_ROOT=""
 SOURCE_IMGREF=""
 LOCK_ROOT=0
@@ -42,54 +63,103 @@ Safely replaces ONLY a pre-existing Linux partition with Conjunction OS using
 `bootc install to-filesystem`, leaving GPT partition tables, Windows Dynamic
 Disk (LDM) partitions (e.g. B:/E:), and separate NVMe Windows drives untouched.
 
+Choose the target with --profile, with --auto, or with both --target-part and --esp-part.
+Try it with --dry-run first.
+
 Options:
-  --auto                     Auto-detect the unique 512 GiB root + 1 GiB EFI pair
-  --root <part>              Target Linux root partition (e.g. /dev/sda2)
-  --efi <part>               Target Linux EFI partition (e.g. /dev/sda1)
+  --profile <name>           Defaults for one known PC; any option given explicitly wins:
+                               shreyas-pc  auto-detected target, user shreyas, root 500-525 GiB,
+                                           EFI 900 MiB-1.3 GiB, Asia/Kolkata
+  --auto                     Auto-detect the one disk with a matching root + EFI pair
+  --target-part, --root <part>  Target Linux root partition, will be erased (e.g. /dev/sda2)
+  --esp-part, --efi <part>   Existing Linux EFI partition, not formatted (e.g. /dev/sda1)
+  --min-gib <n>              Smallest root partition to accept, in GiB (default: 500)
+  --max-gib <n>              Largest root partition to accept, in GiB (default: 525)
   --image <ref>              OCI image to install (default: ghcr.io/echo-ilovech3ss/conjunction:nvidia)
   --target-imgref <ref>      Update tracking image for future `bootc upgrade` (default: same as --image)
-  --user <name>              Admin user to create in group wheel (default: shreyas)
-  --password <pass>          Password for created user (if omitted, prompts interactively)
-  --root-password <pass>     Password for root (if omitted, prompts interactively)
+  --user <name>              Admin user to create in group wheel (required without --profile)
+  --password-stdin           Read passwords from standard input: line 1 is the user's, optional
+                             line 2 is root's (default: the same). Asks instead on a terminal.
+                             Unless --yes is given, the FORMAT question then uses the terminal.
+  --password-fd <n>          Same, from an already open file descriptor
+                             Without either, passwords are asked for on the terminal, hidden.
   --ssh-key <pubkey_file>    Authorize SSH public key for root and created user
   --karg <arg>               Extra kernel argument passed to bootc install (repeatable)
-  --root-min-bytes <bytes>   Override minimum root size guard (default: 500 GiB)
-  --root-max-bytes <bytes>   Override maximum root size guard (default: 525 GiB)
+  --root-min-bytes <bytes>   --min-gib in bytes
+  --root-max-bytes <bytes>   --max-gib in bytes
   --efi-min-bytes <bytes>    Override minimum EFI size guard (default: 900 MiB)
   --efi-max-bytes <bytes>    Override maximum EFI size guard (default: 1.3 GiB)
   --allow-no-ldm             Do not require sibling LDM Metadata+Data partitions on disk
+  --allow-loop               Accept loop devices (test images only)
   --disable-selinux          Pass --disable-selinux (only if needed on non-SELinux installer hosts)
   --default-os <os>          Firmware default when nobody touches the PC: windows (default) | conjunction
   --rtc <mode>               Hardware clock: auto (default; LOCAL if Windows found) | local | utc
-  --timezone <tz>            e.g. Asia/Kolkata (default: the live system's timezone, else Asia/Kolkata)
+  --timezone <tz>            e.g. Asia/Kolkata (default: the live system's timezone, else UTC)
   --podman-root <dir>        Container storage for the ~11 GB image pull (use a USB/external disk when
                              the live session's RAM overlay is too small; never a Windows volume)
   --source-imgref <ref>      Run this system's own bootc and read the image from <ref> while installing, e.g.
                              docker://ghcr.io/... or oci:/run/install/repo/conjunction-image. Needs no podman
                              and no space for a copy of the image. Use with --target-imgref.
   --lock-root                No root password; the created user has sudo
-  --dry-run                  Validate all partition guards & print plan without modifying disks
+  --dry-run                  Check the options and partition guards, print the planned actions and
+                             exit. Writes nothing to disks or firmware; never asks for a password.
   --yes                      Skip interactive "FORMAT <part>" typing prompt
   -h, --help                 Show this help
 EOF
 }
 
+die_usage() { echo "$1" >&2; exit 2; }
+
+whole_number() { # <option> <value>: at most 15 digits, so shell arithmetic cannot overflow
+    [[ "$2" =~ ^[0-9]{1,15}$ ]] || die_usage "$1 needs a whole number, not '$2'."
+    printf '%s' "$((10#$2))"
+}
+
+gib_to_bytes() {
+    local n
+    n="$(whole_number "$1" "$2")" || exit 2
+    [ "${n}" -le 1000000 ] || die_usage "$1 is too large: $2 GiB."
+    printf '%s' "$((n * 1024 * 1024 * 1024))"
+}
+
+# Everything that is only true for one PC lives here. Fills in what the command line left open.
+apply_profile() {
+    case "$1" in
+        "") ;;
+        shreyas-pc)
+            # 4 TB hard disk shared with Windows dynamic (LDM) volumes: 512 GiB Linux + 1 GiB EFI.
+            # No device names on purpose: sda/sdb can swap, so the guard finds the layout itself.
+            if [ -z "${ROOT_PART}${EFI_PART}" ]; then AUTO_DETECT=1; fi
+            USERNAME="${USERNAME:-shreyas}"
+            ROOT_MIN_BYTES="${ROOT_MIN_BYTES:-$((500 * 1024 * 1024 * 1024))}"
+            ROOT_MAX_BYTES="${ROOT_MAX_BYTES:-$((525 * 1024 * 1024 * 1024))}"
+            EFI_MIN_BYTES="${EFI_MIN_BYTES:-$((900 * 1024 * 1024))}"
+            EFI_MAX_BYTES="${EFI_MAX_BYTES:-$((1300 * 1024 * 1024 * 1024 / 1000))}"
+            TIMEZONE_FALLBACK="Asia/Kolkata"
+            ;;
+        *) die_usage "Unknown profile: $1 (available: shreyas-pc)" ;;
+    esac
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
+        --profile) PROFILE="${2:?}"; shift 2 ;;
         --auto) AUTO_DETECT=1; shift ;;
-        --root) ROOT_PART="${2:?}"; shift 2 ;;
-        --efi) EFI_PART="${2:?}"; shift 2 ;;
+        --root|--target-part) ROOT_PART="${2:?}"; shift 2 ;;
+        --efi|--esp-part) EFI_PART="${2:?}"; shift 2 ;;
         --image) IMAGE="${2:?}"; shift 2 ;;
         --target-imgref) TARGET_IMG="${2:?}"; shift 2 ;;
         --user) USERNAME="${2:?}"; shift 2 ;;
-        --password) USER_PASS="${2:?}"; shift 2 ;;
-        --root-password) ROOT_PASS="${2:?}"; shift 2 ;;
+        --password-stdin) PASSWORD_FD=0; shift ;;
+        --password-fd) PASSWORD_FD="$(whole_number "$1" "${2:?}")"; shift 2 ;;
         --ssh-key) SSH_KEY_FILE="${2:?}"; shift 2 ;;
         --karg) EXTRA_KARGS+=("${2:?}"); shift 2 ;;
-        --root-min-bytes) ROOT_MIN_BYTES="${2:?}"; shift 2 ;;
-        --root-max-bytes) ROOT_MAX_BYTES="${2:?}"; shift 2 ;;
-        --efi-min-bytes) EFI_MIN_BYTES="${2:?}"; shift 2 ;;
-        --efi-max-bytes) EFI_MAX_BYTES="${2:?}"; shift 2 ;;
+        --min-gib) ROOT_MIN_BYTES="$(gib_to_bytes "$1" "${2:?}")"; shift 2 ;;
+        --max-gib) ROOT_MAX_BYTES="$(gib_to_bytes "$1" "${2:?}")"; shift 2 ;;
+        --root-min-bytes) ROOT_MIN_BYTES="$(whole_number "$1" "${2:?}")"; shift 2 ;;
+        --root-max-bytes) ROOT_MAX_BYTES="$(whole_number "$1" "${2:?}")"; shift 2 ;;
+        --efi-min-bytes) EFI_MIN_BYTES="$(whole_number "$1" "${2:?}")"; shift 2 ;;
+        --efi-max-bytes) EFI_MAX_BYTES="$(whole_number "$1" "${2:?}")"; shift 2 ;;
         --allow-no-ldm) ALLOW_NO_LDM=1; shift ;;
         --allow-loop) ALLOW_LOOP=1; shift ;;
         --disable-selinux) DISABLE_SELINUX=1; shift ;;
@@ -102,9 +172,26 @@ while [ $# -gt 0 ]; do
         --dry-run) DRY_RUN=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
         -h|--help) usage; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        # Only the name: a mistyped --password=... must not end up in a log.
+        *) die_usage "Unknown option: ${1%%=*} (see --help)" ;;
     esac
 done
+
+apply_profile "${PROFILE}"
+if [ "${AUTO_DETECT}" -eq 1 ]; then
+    [ -z "${ROOT_PART}${EFI_PART}" ] || die_usage "Use either --auto or --target-part/--esp-part, not both."
+elif [ -z "${ROOT_PART}" ] || [ -z "${EFI_PART}" ]; then
+    die_usage "Specify --profile <name>, --auto, or both --target-part <part> and --esp-part <part>."
+fi
+if [ -n "${ROOT_MIN_BYTES}" ] && [ -n "${ROOT_MAX_BYTES}" ] && [ "${ROOT_MIN_BYTES}" -gt "${ROOT_MAX_BYTES}" ]; then
+    die_usage "The smallest accepted root size is larger than the largest."
+fi
+if [ -z "${USERNAME}" ]; then
+    [ "${DRY_RUN}" -eq 1 ] || die_usage "Choose the admin user with --user <name>."
+elif ! [[ "${USERNAME}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || [ "${USERNAME}" = root ]; then
+    # useradd would refuse it too, but only after the partition has been erased.
+    die_usage "--user must be a new name in small letters, digits, - and _ (at most 32)."
+fi
 
 [ -f "${GUARD_PY}" ] || { echo "Missing companion guard script: ${GUARD_PY}" >&2; exit 1; }
 [ -f "${DUALBOOT_PY}" ] || { echo "Missing companion script: ${DUALBOOT_PY}" >&2; exit 1; }
@@ -112,12 +199,12 @@ case "${DEFAULT_OS}" in windows|conjunction) ;; *) echo "--default-os must be wi
 case "${RTC_MODE}" in auto|local|utc) ;; *) echo "--rtc must be auto, local or utc" >&2; exit 2 ;; esac
 if [ -z "${TIMEZONE}" ]; then
     TIMEZONE="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
-    case "${TIMEZONE}" in ""|UTC|Etc/UTC) TIMEZONE="Asia/Kolkata" ;; esac
+    case "${TIMEZONE}" in ""|UTC|Etc/UTC) TIMEZONE="${TIMEZONE_FALLBACK}" ;; esac
 fi
 [ -e "/usr/share/zoneinfo/${TIMEZONE}" ] || { echo "Unknown timezone: ${TIMEZONE}" >&2; exit 2; }
 PODMAN=(podman)
 if [ -n "${PODMAN_ROOT}" ]; then
-    mkdir -p "${PODMAN_ROOT}"
+    [ "${DRY_RUN}" -eq 1 ] || mkdir -p "${PODMAN_ROOT}"
     PODMAN=(podman --root "${PODMAN_ROOT}")
 fi
 
@@ -139,6 +226,19 @@ if [ "${DRY_RUN}" -eq 0 ]; then
     if [ ! -d /sys/firmware/efi/efivars ]; then
         echo "SAFETY/BOOT ABORT: System is not booted in UEFI mode (/sys/firmware/efi/efivars missing)." >&2
         echo "Reboot your USB stick using the UEFI firmware entry so Conjunction can register its UEFI boot entry cleanly." >&2
+        exit 1
+    fi
+
+    if [ "${PASSWORD_FD}" = 0 ] && [ -t 0 ]; then PASSWORD_FD=""; fi # ask, hidden, further down
+    if [ -n "${PASSWORD_FD}" ]; then
+        { : <&"${PASSWORD_FD}"; } 2>/dev/null || die_usage "--password-fd ${PASSWORD_FD} is not open."
+        IFS= read -r USER_PASS <&"${PASSWORD_FD}" || true # no newline after the last line is fine
+        IFS= read -r ROOT_PASS <&"${PASSWORD_FD}" || true
+        if [ "${PASSWORD_FD}" -gt 2 ]; then exec {PASSWORD_FD}<&-; fi # not for mkfs, bootc or podman
+        [ -n "${USER_PASS}" ] || { echo "The first password line, for '${USERNAME}', is empty." >&2; exit 1; }
+        ROOT_PASS="${ROOT_PASS:-${USER_PASS}}"
+    elif [ ! -t 0 ]; then
+        echo "No terminal to ask for a password on; use --password-stdin." >&2
         exit 1
     fi
 fi
@@ -164,10 +264,6 @@ GUARD_ARGS=(--lsblk-json "${LSBLK_JSON}" --format shell)
 if [ "${AUTO_DETECT}" -eq 1 ]; then
     GUARD_ARGS+=(--auto)
 else
-    [ -n "${ROOT_PART}" ] && [ -n "${EFI_PART}" ] || {
-        echo "Specify --auto or both --root <part> and --efi <part>." >&2
-        exit 2
-    }
     GUARD_ARGS+=(--root "${ROOT_PART}" --efi "${EFI_PART}")
 fi
 [ -n "${ROOT_MIN_BYTES}" ] && GUARD_ARGS+=(--root-min-bytes "${ROOT_MIN_BYTES}")
@@ -189,12 +285,15 @@ echo "=== Conjunction Partition Guard Passed ==="
 echo "Parent disk : ${GUARD_DISK} (${GUARD_DISK_MODEL:-unknown})"
 echo "Target ROOT : ${GUARD_ROOT_PART} (PARTUUID=${GUARD_ROOT_PARTUUID}, size=${GUARD_ROOT_SIZE_BYTES} bytes, fs=${GUARD_ROOT_FSTYPE:-none}) -> WILL BE FORMATTED"
 echo "Target EFI  : ${GUARD_EFI_PART} (PARTUUID=${GUARD_EFI_PARTUUID}, size=${GUARD_EFI_SIZE_BYTES} bytes) -> MOUNT ONLY (NOT reformatted)"
-echo "Admin user  : ${USERNAME} (wheel)"
+echo "Admin user  : ${USERNAME:-(not chosen; add --user <name> to install)} (wheel)"
 echo "Image       : ${SOURCE_IMGREF:-${IMAGE}} (tracking docker://${TARGET_IMG})"
 echo "Default OS  : ${DEFAULT_OS} (firmware BootOrder; the other OS is reached via one-shot BootNext)"
 echo "Timezone    : ${TIMEZONE}"
 echo ""
-sfdisk -d "${GUARD_DISK}"
+sfdisk -d "${GUARD_DISK}" || {
+    [ "${DRY_RUN}" -eq 1 ] || exit 1
+    echo "(could not read the partition table of ${GUARD_DISK}; run as root to see it)"
+}
 echo ""
 python3 "${DUALBOOT_PY}" rtc --mode "${RTC_MODE}" --root "${TMPDIR}/rtc-preview" --lsblk-json "${LSBLK_JSON}" || true
 if command -v efibootmgr >/dev/null 2>&1 && [ -d /sys/firmware/efi ]; then
@@ -204,8 +303,20 @@ if command -v efibootmgr >/dev/null 2>&1 && [ -d /sys/firmware/efi ]; then
 fi
 
 if [ "${DRY_RUN}" -eq 1 ]; then
-    echo ""
-    echo "[DRY-RUN] No disk bytes written."
+    if [ "${LOCK_ROOT}" -eq 1 ]; then ROOT_LOGIN="root locked"; else ROOT_LOGIN="root password set"; fi
+    cat <<EOF
+
+[DRY-RUN] Planned actions, in this order:
+  1. Partition  : format ${GUARD_ROOT_PART} as ext4 (everything on it is erased)
+  2. ESP        : mount ${GUARD_EFI_PART} and add shim/GRUB; existing files stay, no formatting
+  3. Image      : install ${SOURCE_IMGREF:-${IMAGE}}, updates from docker://${TARGET_IMG}
+  4. User       : create ${USERNAME:-<name from --user>} with sudo; ${ROOT_LOGIN}
+  5. System     : timezone ${TIMEZONE}, hardware clock ${RTC_MODE}
+  6. Boot order : ${DEFAULT_OS} first, the other system second; no boot entry is deleted
+Not touched: every partition table, every other partition and every other disk.
+
+[DRY-RUN] No disk bytes written.
+EOF
     exit 0
 fi
 
@@ -227,7 +338,11 @@ WIN_ENTRY_PRE="$(python3 "${DUALBOOT_PY}" reboot-windows --check 2>/dev/null || 
 if [ "${ASSUME_YES}" -ne 1 ]; then
     echo ""
     echo "Type exactly 'FORMAT ${GUARD_ROOT_PART}' to continue (Ctrl+C to abort):"
-    read -r CONFIRM
+    if [ "${PASSWORD_FD}" = 0 ]; then # standard input was the passwords
+        read -r CONFIRM </dev/tty || { echo "No terminal to confirm on; add --yes to skip this question." >&2; exit 1; }
+    else
+        read -r CONFIRM
+    fi
     if [ "${CONFIRM}" != "FORMAT ${GUARD_ROOT_PART}" ]; then
         echo "Aborted by user." >&2
         exit 1
@@ -236,12 +351,12 @@ fi
 
 # Prompt passwords upfront if interactive & omitted, so install doesn't stall after formatting.
 if [ -z "${USER_PASS}" ]; then
-    read -r -s -p "Enter password for user '${USERNAME}': " USER_PASS; echo
-    read -r -s -p "Confirm password for '${USERNAME}': " USER_PASS2; echo
+    IFS= read -rsp "Enter password for user '${USERNAME}': " USER_PASS; echo
+    IFS= read -rsp "Confirm password for '${USERNAME}': " USER_PASS2; echo
     [ "${USER_PASS}" = "${USER_PASS2}" ] && [ -n "${USER_PASS}" ] || { echo "Passwords do not match or empty." >&2; exit 1; }
 fi
 if [ -z "${ROOT_PASS}" ] && [ "${LOCK_ROOT}" -eq 0 ]; then
-    read -r -s -p "Enter password for 'root' (leave empty to match '${USERNAME}'): " ROOT_PASS; echo
+    IFS= read -rsp "Enter password for 'root' (leave empty to match '${USERNAME}'): " ROOT_PASS; echo
     ROOT_PASS="${ROOT_PASS:-${USER_PASS}}"
 fi
 
@@ -349,6 +464,7 @@ if [ "${LOCK_ROOT}" -eq 1 ]; then
 else
     printf 'root:%s\n' "${ROOT_PASS}" | chroot "${DEPLOY_DIR}" /usr/sbin/chpasswd
 fi
+unset USER_PASS USER_PASS2 ROOT_PASS
 
 if [ -n "${SSH_KEY_FILE}" ]; then
     USER_HOME_REL="$(chroot "${DEPLOY_DIR}" getent passwd "${USERNAME}" | cut -d: -f6)"
