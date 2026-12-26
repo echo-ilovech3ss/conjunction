@@ -1,0 +1,362 @@
+#!/usr/bin/python3 -I
+"""conj-health-check: goes back to the previous system version when a new one does not work.
+
+Nobody needs a keyboard or the GRUB menu for this. Each deployment (image digest) has its own count
+of failed starts in /var/lib/conjunction/boot-health/state.json.
+
+  --check        decide whether this start worked; after MAX_FAILS bad starts in a row of a version
+                 that never worked, run `bootc rollback` (conj-health-check.service)
+  --boot-start   note that a start began, so one that hangs is counted next time (conj-boot-guard.service)
+  --boot-stop    forget that note on a normal shutdown; let GRUB count the starts of a waiting update
+  --status       show what is recorded
+  --dry-run      with --check: only say what would happen
+  --json         machine-readable output
+
+It never restarts the PC and never touches Windows: no firmware boot entries, no other disks.
+
+Works together with greenboot, which runs right after --check, restarts after a failed start and owns
+the GRUB counter. Two `bootc rollback` in a row cancel each other out, so after going back we clear
+greenboot's own rollback notes, and we never go back when a rollback is already waiting.
+"""
+import argparse
+import contextlib
+import datetime
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+MAX_FAILS = 3
+WAIT_SECONDS = 180      # slow hard disks, first start
+STABLE_SECONDS = 10     # a login screen that keeps crashing is "active" now and then
+POLL_SECONDS = 2
+STATE_DIR = "/var/lib/conjunction/boot-health"
+STATE_FILE = "state.json"
+GRUBENV = "/boot/grub2/grubenv"
+# Any one unit of each group must be active.
+CRITICAL = (
+    ("login screen", ("sddm.service", "plasmalogin.service", "display-manager.service")),
+    ("network", ("NetworkManager.service",)),
+    ("message bus", ("dbus-broker.service", "dbus.service")),
+)
+GREENBOOT_VARS = ("boot_counter", "greenboot_next_deployment_id", "greenboot_rollback_trigger", "fallback")
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def run(*args, timeout=120):
+    """Run a command. Returns (exit code, stdout); a missing command is a failure, not a crash."""
+    try:
+        out = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        log(f"{args[0]}: {err}")
+        return 127, ""
+    if out.returncode != 0 and out.stderr.strip():
+        log(f"{args[0]}: {out.stderr.strip()}")
+    return out.returncode, out.stdout
+
+
+def boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+# --- recorded state -----------------------------------------------------------
+
+def load():
+    try:
+        with open(os.path.join(STATE_DIR, STATE_FILE), encoding="utf-8") as handle:
+            data = json.load(handle)["deployments"]
+        return {k: v for k, v in data.items() if isinstance(v, dict)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def save(records):
+    """Written so that it survives the power being cut right afterwards."""
+    os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=".state")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"deployments": records}, handle, indent=1)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, os.path.join(STATE_DIR, STATE_FILE))
+    with contextlib.suppress(OSError):  # not possible on Windows (unit tests)
+        folder = os.open(STATE_DIR, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+
+
+def fails(record):
+    value = record.get("failures", 0)
+    return value if isinstance(value, int) else 0
+
+
+# --- bootc --------------------------------------------------------------------
+
+def bootc_status():
+    code, out = run("bootc", "status", "--json")
+    try:
+        status = json.loads(out)["status"] if code == 0 else None
+    except (ValueError, KeyError, TypeError):
+        status = None
+    return status if isinstance(status, dict) else {}
+
+
+def digest(entry):
+    return (((entry or {}).get("image")) or {}).get("imageDigest") or ""
+
+
+def current(status, records):
+    """Digest and record of the running version. Forgets versions that are no longer installed."""
+    booted = digest(status.get("booted"))
+    known = {digest(status.get(slot)) for slot in ("booted", "staged", "rollback")}
+    for old in set(records) - known:
+        del records[old]
+    return booted, records.setdefault(booted, {}) if booted else {}
+
+
+def why_not_roll_back(status, records):
+    """Empty when going back is possible and useful, else the reason it is not."""
+    booted, previous = digest(status.get("booted")), digest(status.get("rollback"))
+    if records.get(booted, {}).get("healthy"):
+        return "this version has worked before, so the update is not the cause"
+    if status.get("rollbackQueued"):
+        return "the previous version already starts next"
+    if not status.get("rollback"):
+        return "there is no previous version"
+    if previous == booted:
+        return "the previous version is the same one"
+    other = records.get(previous, {})
+    if fails(other) >= MAX_FAILS and not other.get("healthy"):
+        return "the previous version did not work either"
+    return ""
+
+
+def roll_back():
+    code, _ = run("bootc", "rollback", timeout=300)
+    if code != 0 or not bootc_status().get("rollbackQueued"):
+        log("bootc rollback did not work.")
+        return False
+    if not grubenv("unset", *GREENBOOT_VARS):
+        log("Could not clear greenboot's notes in grubenv; it may go forward again.")
+    run("/usr/bin/conj-update", "refresh")  # so Settings shows it
+    return True
+
+
+# --- GRUB environment ---------------------------------------------------------
+
+@contextlib.contextmanager
+def boot_writable():
+    """/boot can be mounted read-only."""
+    remount = not os.access(os.path.dirname(GRUBENV), os.W_OK)
+    if remount:
+        run("mount", "-o", "remount,rw", "/boot")
+    try:
+        yield
+    finally:
+        if remount:
+            run("mount", "-o", "remount,ro", "/boot")
+
+
+def grubenv(action, *args):
+    """`grub2-editenv set|unset`. False when this PC has no GRUB environment or writing failed."""
+    if not os.path.exists(GRUBENV):
+        return False
+    with boot_writable():
+        return run("grub2-editenv", GRUBENV, action, *args)[0] == 0
+
+
+# --- is this start healthy? ---------------------------------------------------
+
+def unit(name):
+    _, out = run("systemctl", "show", "-p", "ActiveState,NRestarts,Job", name, timeout=30)
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def graphical_boot():
+    return run("systemctl", "get-default", timeout=30)[1].strip() == "graphical.target"
+
+
+def probe():
+    """(problems, login screen restart count) right now."""
+    problems, restarts = [], None
+    target = unit("graphical.target")
+    # This check runs before graphical.target is reached, so a start that is still queued is fine.
+    if target.get("ActiveState") != "active" and target.get("Job", "0") in ("", "0"):
+        problems.append("the desktop target did not start")
+    for title, names in CRITICAL:
+        active = [u for u in map(unit, names) if u.get("ActiveState") == "active"]
+        if not active:
+            problems.append(f"the {title} is not running")
+        elif title == "login screen":
+            restarts = active[0].get("NRestarts")
+    return problems, restarts
+
+
+def wait_until_healthy():
+    """Problems left after WAIT_SECONDS; empty as soon as everything has stayed up."""
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
+        problems, before = probe()
+        if not problems:
+            time.sleep(STABLE_SECONDS)
+            problems, after = probe()
+            if not problems and before == after:
+                return []
+            problems = problems or ["the login screen keeps restarting"]
+        if time.monotonic() >= deadline:
+            return problems
+        time.sleep(POLL_SECONDS)
+
+
+# --- commands -----------------------------------------------------------------
+
+def give_up_on(status, records, dry_run):
+    """Called with MAX_FAILS reached: go back if that makes sense. Returns (action, reason)."""
+    reason = why_not_roll_back(status, records)
+    if reason:
+        return "none", reason
+    if dry_run:
+        return "would-roll-back", ""
+    if roll_back():
+        return "rolled-back", "the previous version starts next time"
+    return "none", "going back failed"
+
+
+def cancel_rollback():
+    code, _ = run("bootc", "rollback", timeout=300)
+    if code != 0 or bootc_status().get("rollbackQueued"):
+        log("Could not cancel the queued bootc rollback after this boot became healthy.")
+        return False
+    run("/usr/bin/conj-update", "refresh")
+    return True
+
+
+def check(dry_run=False):
+    if not graphical_boot():
+        return {"result": "skipped", "action": "none", "reason": "this start has no desktop"}
+    problems = wait_until_healthy()
+    status, records, boot = bootc_status(), load(), boot_id()
+    booted, record = current(status, records)
+    report = {"result": "unhealthy" if problems else "healthy", "digest": booted,
+              "problems": problems, "failures": 0, "action": "none", "reason": ""}
+    if not booted:
+        report["reason"] = "not a bootc system"
+        return report
+    queued_this_boot = bool(boot and record.get("rollback_boot_id") == boot)
+    if problems:
+        # Running the check twice in one start is still one failed start.
+        if not boot or record.get("failed_boot") != boot:
+            record["failures"] = fails(record) + 1
+        record.update(failed_boot=boot, problems=problems)
+    else:
+        record.update(failures=0, healthy=True)
+        record.pop("failed_boot", None)
+        record.pop("problems", None)
+        record.pop("rollback_boot_id", None)
+    record.update(pending=False, checked=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
+    report["failures"] = fails(record)
+    if not dry_run:
+        save(records)  # before anything that could hang
+    if not problems:
+        if queued_this_boot and status.get("rollbackQueued"):
+            if dry_run:
+                report["action"] = "would-cancel-rollback"
+            elif cancel_rollback():
+                report["action"] = "rollback-cancelled"
+                report["reason"] = "this start became healthy, so the queued rollback was cancelled"
+            else:
+                report["reason"] = "could not cancel queued rollback"
+        # greenboot, which runs next, may still set this back to 0. It also clears the counter.
+        if not dry_run:
+            grubenv("set", "boot_success=1")
+    elif fails(record) >= MAX_FAILS:
+        report["action"], report["reason"] = give_up_on(status, records, dry_run)
+    return report
+
+
+def boot_start():
+    status, records, boot = bootc_status(), load(), boot_id()
+    booted, record = current(status, records)
+    report = {"result": "started", "digest": booted, "failures": fails(record), "action": "none", "reason": ""}
+    if not booted or (boot and record.get("boot") == boot):
+        return report
+    if record.get("pending"):  # last time neither the check nor a normal shutdown happened
+        record["failures"] = fails(record) + 1
+        record["problems"] = ["the PC stopped before the desktop was ready"]
+    record.update(pending=True, boot=boot)
+    report["failures"] = fails(record)
+    save(records)
+    if fails(record) >= MAX_FAILS:
+        report["action"], report["reason"] = give_up_on(status, records, False)
+        if report["action"] == "rolled-back" and boot:
+            record["rollback_boot_id"] = boot
+            save(records)
+    return report
+
+
+def boot_stop():
+    status, records = bootc_status(), load()
+    booted, record = current(status, records)
+    report = {"result": "stopped", "digest": booted, "failures": fails(record), "action": "none", "reason": ""}
+    if booted:
+        record["pending"] = False
+        save(records)
+    # The first starts of an update may die before any of our code runs. Only GRUB can count those: it
+    # starts the previous version once the counter is used up, and greenboot then makes that permanent.
+    staged = digest(status.get("staged"))
+    if staged and staged != booted and grubenv("set", "boot_success=0", f"boot_counter={MAX_FAILS}"):
+        report["action"] = "counting"
+    return report
+
+
+def show_status():
+    status, records = bootc_status(), load()
+    return {"result": "status", "digest": digest(status.get("booted")), "max_failures": MAX_FAILS,
+            "rollback_available": bool(status.get("rollback")),
+            "rollback_queued": bool(status.get("rollbackQueued")), "deployments": records}
+
+
+def describe(report):
+    if report["result"] == "status":
+        lines = [f"Running version: {report['digest'] or 'unknown'}"]
+        for name, record in report["deployments"].items():
+            state = "works" if record.get("healthy") else "not confirmed yet"
+            lines.append(f"{name}: {state}, {fails(record)} of {report['max_failures']} failed starts")
+        return "\n".join(lines)
+    text = f"{report['result']}, {report.get('failures', 0)} of {MAX_FAILS} failed starts, action: {report['action']}"
+    detail = "; ".join([*report.get("problems", []), *([report["reason"]] if report["reason"] else [])])
+    return f"{text} ({detail})" if detail else text
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="conj-health-check", description="Conjunction boot health")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    for name in ("--check", "--boot-start", "--boot-stop", "--status"):
+        mode.add_argument(name, action="store_true")
+    parser.add_argument("--dry-run", action="store_true", help="with --check: change nothing")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    if args.dry_run and not args.check:
+        parser.error("--dry-run only goes with --check")
+    if args.check:
+        report = check(args.dry_run)
+    else:
+        report = boot_start() if args.boot_start else boot_stop() if args.boot_stop else show_status()
+    print(json.dumps(report) if args.json else describe(report))
+    return 1 if report["result"] == "unhealthy" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

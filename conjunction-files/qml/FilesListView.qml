@@ -7,13 +7,15 @@ import Conjunction.Controls 1.0
 Item {
     id: root
 
-    property int selectedIndex: -1
-    property var selectedItem: (selectedIndex >= 0 && selectedIndex < FilesModel.count) ? FilesModel.get(selectedIndex) : null
+    readonly property var selectedItem: FilesModel.selectedCount > 0 ? FilesModel.currentItem : null
 
     signal openRequested(var item)
     signal getInfoRequested(var item)
     signal quickLookRequested(var item)
     signal showPackageContentsRequested(var item)
+    signal renameRequested()
+    signal trashRequested()
+    signal duplicateRequested()
 
     ColumnLayout {
         anchors.fill: parent
@@ -194,13 +196,24 @@ Item {
             focus: true
             topMargin: 4
 
+            // Clicking below the last row clears the selection.
+            MouseArea {
+                parent: listView
+                anchors.fill: parent
+                z: -1
+                onClicked: {
+                    FilesModel.clearSelection();
+                    listView.forceActiveFocus();
+                }
+            }
+
             delegate: Rectangle {
                 id: rowDelegate
                 x: 10
                 width: listView.width - 20
                 height: 32
 
-                property bool isSelected: (root.selectedIndex === index)
+                property bool isSelected: model.selected
                 property bool isHovered: rowMouse.containsMouse
 
                 color: isSelected
@@ -236,6 +249,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             text: model.isAppBundle ? model.name.replace(/\.app$/i, "") : model.name
+                            textFormat: Text.PlainText
                             font: Typography.body
                             elide: Text.ElideRight
                             color: rowDelegate.isSelected ? "#FFFFFF" : Theme.labelColor
@@ -277,10 +291,15 @@ Item {
                     id: rowMouse
                     anchors.fill: parent
                     hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
 
                     onClicked: (mouse) => {
-                        root.selectedIndex = index;
+                        if (mouse.button === Qt.MiddleButton) {
+                            if (model.isDir && !model.isAppBundle) TabsModel.openTab(model.path, false);
+                            return;
+                        }
+                        // Right-clicking something already selected keeps the rest selected too.
+                        if (mouse.button === Qt.LeftButton || !model.selected) FilesModel.click(index, mouse.modifiers);
                         listView.forceActiveFocus();
                         if (mouse.button === Qt.RightButton) {
                             listContextMenu.popup();
@@ -304,6 +323,13 @@ Item {
                             var it = FilesModel.get(index);
                             root.openRequested(it);
                         }
+                    }
+
+                    QQC2.MenuItem {
+                        text: "Open in New Tab"
+                        visible: model.isDir && !model.isAppBundle
+                        height: visible ? implicitHeight : 0
+                        onTriggered: TabsModel.openTab(model.path)
                     }
 
                     QQC2.MenuItem {
@@ -339,15 +365,20 @@ Item {
                     }
 
                     QQC2.MenuItem {
+                        text: FilesModel.selectedCount > 1 ? "Rename " + FilesModel.selectedCount + " Items…" : "Rename…"
+                        onTriggered: root.renameRequested()
+                    }
+
+                    QQC2.MenuItem {
                         text: "Duplicate"
-                        onTriggered: FileOps.duplicateItem(model.path)
+                        onTriggered: root.duplicateRequested()
                     }
 
                     QQC2.MenuSeparator {}
 
                     QQC2.MenuItem {
                         text: "Move to Trash"
-                        onTriggered: FileOps.moveToTrash([model.path])
+                        onTriggered: root.trashRequested()
                     }
                 }
             }

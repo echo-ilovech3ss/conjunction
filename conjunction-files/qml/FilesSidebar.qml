@@ -22,7 +22,7 @@ Item {
         "user-home": "home", "user-desktop": "desktop", "folder-documents": "file",
         "folder-download": "download", "applications-other": "apps", "folder-pictures": "image",
         "folder-music": "music", "folder-videos": "video", "drive-harddisk": "computer",
-        "media-removable": "drive", "user-trash": "trash"
+        "media-removable": "drive", "drive-windows": "drive", "user-trash": "trash"
     })
 
     HeaderDragArea {
@@ -93,9 +93,26 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     text: model.name
+                    textFormat: Text.PlainText
                     font: rowItem.isCurrent ? Typography.bodyMedium : Typography.body
                     color: Theme.labelColor
                     elide: Text.ElideRight
+                }
+
+                // Nothing here can change this Windows drive.
+                Rectangle {
+                    visible: !!model.isReadOnly
+                    Layout.preferredWidth: badgeText.implicitWidth + 12
+                    Layout.preferredHeight: 17
+                    radius: height / 2
+                    color: Theme.controlFillHover
+                    Text {
+                        id: badgeText
+                        anchors.centerIn: parent
+                        text: "Read-Only"
+                        font: Typography.caption2
+                        color: Theme.secondaryLabelColor
+                    }
                 }
 
                 // Inline Eject button for mounted .cdmg / removable volumes (SPEC §5.2)
@@ -146,10 +163,24 @@ Item {
                 anchors.rightMargin: model.isMount ? 24 : 0
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: {
+                acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                Accessible.role: Accessible.ListItem
+                Accessible.name: model.name + (model.isReadOnly ? ", read-only Windows drive" : "")
+                onClicked: (mouse) => {
+                    if (mouse.button === Qt.MiddleButton) {
+                        TabsModel.openTab(model.path);
+                        return;
+                    }
                     FilesModel.setPath(model.path);
                     root.locationSelected(model.path);
                 }
+            }
+
+            C.ToolTip {
+                visible: rowItem.isHovered && model.section === "Windows Drives"
+                text: model.path + (model.isReadOnly ? "\nMounted read-only, so nothing on it can change."
+                                                     : "\nFiles never changes Windows drives.")
+                delay: 700
             }
         }
     }

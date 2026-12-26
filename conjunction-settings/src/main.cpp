@@ -22,6 +22,9 @@
 #include "audio_backend.h"
 #include "windows_backend.h"
 #include "updates_backend.h"
+#include "startup_disk_backend.h"
+#include "bt_sync_backend.h"
+#include "boot_health_backend.h"
 
 class AvatarImageProvider : public QQuickImageProvider {
 public:
@@ -159,6 +162,9 @@ int main(int argc, char *argv[])
     auto *audioBackend = new AudioBackend(&app);
     auto *windowsBackend = new WindowsBackend(&app);
     auto *updatesBackend = new UpdatesBackend(&app);
+    auto *startupDiskBackend = new StartupDiskBackend(&app);
+    auto *btSyncBackend = new BtSyncBackend(&app);
+    auto *bootHealthBackend = new BootHealthBackend(&app);
 
     if (parser.isSet(darkOption)) {
         settingsMgr->setAppearanceMode("dark");
@@ -181,6 +187,7 @@ int main(int argc, char *argv[])
             else if (setting.startsWith("sound.")) page = "sound";
             else if (setting.startsWith("network.")) page = "network";
             else if (setting.startsWith("bluetooth.")) page = "bluetooth";
+            else if (setting.startsWith("startup-disk.")) page = "startup-disk";
             else page = "about";
         }
         settingsMgr->navigateTo(!page.isEmpty() ? page : "about", setting);
@@ -212,6 +219,9 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("AudioBackend", audioBackend);
     engine.rootContext()->setContextProperty("WindowsBackend", windowsBackend);
     engine.rootContext()->setContextProperty("UpdatesBackend", updatesBackend);
+    engine.rootContext()->setContextProperty("StartupDiskBackend", startupDiskBackend);
+    engine.rootContext()->setContextProperty("BtSyncBackend", btSyncBackend);
+    engine.rootContext()->setContextProperty("BootHealthBackend", bootHealthBackend);
     engine.rootContext()->setContextProperty("initialRtl", reqRtl);
     engine.rootContext()->setContextProperty("initialFontScale", parser.value(fontScaleOption).toDouble());
     engine.rootContext()->setContextProperty("initialStressMode", parser.isSet(stressModeOption));
@@ -237,7 +247,7 @@ int main(int argc, char *argv[])
     if (parser.isSet(auditOverflowOption)) {
         const QString reqPage = parser.value(pageOption);
         QStringList pages = (reqPage.isEmpty() || reqPage == QLatin1String("all"))
-            ? QStringList{"about", "updates", "appearance", "dock", "displays", "sound", "network", "bluetooth", "windows", "shortcuts", "default-apps", "search"}
+            ? QStringList{"about", "updates", "startup-disk", "appearance", "dock", "displays", "sound", "network", "bluetooth", "windows", "shortcuts", "default-apps", "search"}
             : QStringList{reqPage};
         auto failures = std::make_shared<int>(0);
         auto runNext = std::make_shared<std::function<void(int)>>();

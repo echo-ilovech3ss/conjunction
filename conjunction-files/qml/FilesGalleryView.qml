@@ -33,6 +33,7 @@ Item {
 
         // Hero Preview Area
         Item {
+            id: hero
             Layout.fillWidth: true
             Layout.fillHeight: true
 
@@ -49,14 +50,16 @@ Item {
 
                     Image {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: 192
-                        Layout.preferredHeight: 192
+                        // Gives way in a short window so the name below stays visible.
+                        Layout.preferredHeight: Math.max(48, Math.min(192, hero.height - heroName.implicitHeight - heroKind.implicitHeight - 24))
+                        Layout.preferredWidth: Layout.preferredHeight
                         sourceSize: Qt.size(384, 384)
                         source: !root.selectedItem ? "" : root.picture(root.selectedItem)
                         fillMode: Image.PreserveAspectFit
                     }
 
                     Text {
+                        id: heroName
                         Layout.alignment: Qt.AlignHCenter
                         Layout.fillWidth: true
                         text: root.selectedItem ? (root.selectedItem.isAppBundle ? root.selectedItem.name.replace(/\.app$/i, "") : root.selectedItem.name) : ""
@@ -67,6 +70,7 @@ Item {
                     }
 
                     Text {
+                        id: heroKind
                         Layout.alignment: Qt.AlignHCenter
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0

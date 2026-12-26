@@ -51,4 +51,12 @@ QString escapeDroppedPaths(const QStringList &paths)
     return escapedList.join(QLatin1Char(' '));
 }
 
+QString flattenDroppedText(const QString &text)
+{
+    QString flat = text;
+    flat.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    flat.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    return flat;
+}
+
 } // namespace Conjunction

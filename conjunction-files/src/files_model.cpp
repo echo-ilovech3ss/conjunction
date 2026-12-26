@@ -48,6 +48,7 @@ QVariant FilesModel::data(const QModelIndex &index, int role) const
     case IconNameRole: return item.iconName;
     case KindRole: return item.kind;
     case CanShowPackageContentsRole: return item.canShowPackageContents;
+    case SelectedRole: return m_selected.contains(item.path);
     default: return QVariant();
     }
 }
@@ -72,6 +73,7 @@ QHash<int, QByteArray> FilesModel::roleNames() const
     roles[IconNameRole] = "iconName";
     roles[KindRole] = "kind";
     roles[CanShowPackageContentsRole] = "canShowPackageContents";
+    roles[SelectedRole] = "selected";
     return roles;
 }
 
@@ -98,70 +100,93 @@ void FilesModel::setPath(const QString &path)
     if (!QFileInfo::exists(clean)) return;
 
     if (m_currentPath != clean) {
-        // Record in history if navigating forward
-        if (m_historyIndex < 0 || m_history.value(m_historyIndex) != clean) {
-            // Truncate forward history
-            if (m_historyIndex >= 0 && m_historyIndex + 1 < m_history.size()) {
-                m_history = m_history.mid(0, m_historyIndex + 1);
-            }
-            m_history.append(clean);
-            m_historyIndex = m_history.size() - 1;
-            emit historyChanged();
-        }
+        if (m_history.visit(clean)) emit historyChanged();
 
         // A search belongs to the folder it was typed in.
         if (!m_searchFilter.isEmpty()) {
             m_searchFilter.clear();
             emit searchFilterChanged();
         }
-
-        m_currentPath = clean;
-        loadDirectory(clean);
-        emit currentPathChanged();
+        showCurrent();
     }
+}
+
+void FilesModel::showCurrent()
+{
+    m_currentPath = m_history.current();
+    m_selected.clear();
+    m_current.clear();
+    m_anchor.clear();
+    loadDirectory(m_currentPath);
+    emit selectionChanged();
+    emit currentPathChanged();
 }
 
 bool FilesModel::canGoBack() const
 {
-    return m_historyIndex > 0;
+    return m_history.canGoBack();
 }
 
 bool FilesModel::canGoForward() const
 {
-    return m_historyIndex >= 0 && m_historyIndex + 1 < m_history.size();
+    return m_history.canGoForward();
 }
 
 void FilesModel::goBack()
 {
-    if (canGoBack()) {
-        m_historyIndex--;
-        QString path = m_history.at(m_historyIndex);
-        m_currentPath = path;
-        loadDirectory(path);
+    if (m_history.back()) {
         emit historyChanged();
-        emit currentPathChanged();
+        showCurrent();
     }
 }
 
 void FilesModel::goForward()
 {
-    if (canGoForward()) {
-        m_historyIndex++;
-        QString path = m_history.at(m_historyIndex);
-        m_currentPath = path;
-        loadDirectory(path);
+    if (m_history.forward()) {
         emit historyChanged();
-        emit currentPathChanged();
+        showCurrent();
     }
+}
+
+FilesModel::State FilesModel::state() const
+{
+    return {m_history, m_searchFilter};
+}
+
+void FilesModel::restore(const State &state)
+{
+    m_history = state.history;
+    QString filter = state.searchFilter;
+    QString folder = m_history.current();
+    while (!folder.isEmpty() && folder != QLatin1String("/") && !QFileInfo(folder).isDir())
+        folder = QFileInfo(folder).path();
+    if (m_history.visit(folder.isEmpty() ? QDir::homePath() : folder)) filter.clear();
+    if (m_searchFilter != filter) {
+        m_searchFilter = filter;
+        emit searchFilterChanged();
+    }
+    emit historyChanged();
+    showCurrent();
 }
 
 QVariantList FilesModel::pathComponents() const
 {
+    return componentsFor(m_currentPath);
+}
+
+QString FilesModel::titleFor(const QString &path)
+{
+    const QVariantList components = componentsFor(path);
+    return components.isEmpty() ? QString() : components.constLast().toMap().value(QStringLiteral("name")).toString();
+}
+
+QVariantList FilesModel::componentsFor(const QString &path)
+{
     QVariantList list;
-    if (m_currentPath.isEmpty()) return list;
+    if (path.isEmpty()) return list;
 
     QString home = QDir::homePath();
-    if (m_currentPath == home) {
+    if (path == home) {
         QVariantMap map;
         map["name"] = QStringLiteral("Home");
         map["path"] = home;
@@ -170,9 +195,9 @@ QVariantList FilesModel::pathComponents() const
     }
 
     // Inside the home folder the trail starts at Home, not at the technical /home/name.
-    const bool inHome = m_currentPath.startsWith(home + QLatin1Char('/'));
+    const bool inHome = path.startsWith(home + QLatin1Char('/'));
     QString accumulated = inHome ? home : QString();
-    QStringList parts = m_currentPath.mid(accumulated.size()).split('/', Qt::SkipEmptyParts);
+    QStringList parts = path.mid(accumulated.size()).split('/', Qt::SkipEmptyParts);
 
     QVariantMap rootMap;
     rootMap["name"] = inHome ? QStringLiteral("Home") : QStringLiteral("Computer");
@@ -180,12 +205,12 @@ QVariantList FilesModel::pathComponents() const
     list.append(rootMap);
 
     const QString trash = home + QStringLiteral("/.local/share/Trash/files");
-    if (m_currentPath == trash || m_currentPath.startsWith(trash + QLatin1Char('/'))) {
+    if (path == trash || path.startsWith(trash + QLatin1Char('/'))) {
         rootMap["name"] = QStringLiteral("Trash");
         rootMap["path"] = trash;
         list = {rootMap};
         accumulated = trash;
-        parts = m_currentPath.mid(trash.size()).split('/', Qt::SkipEmptyParts);
+        parts = path.mid(trash.size()).split('/', Qt::SkipEmptyParts);
     }
 
     for (const QString &part : parts) {
@@ -308,6 +333,92 @@ void FilesModel::setSort(const QString &role, int order)
     applyFilterAndSort();
 }
 
+QStringList FilesModel::selectedPaths() const
+{
+    QStringList paths;
+    paths.reserve(m_selected.size());
+    // In the order they are shown, which is the order numbered names are given out in.
+    for (const FileItem &item : m_filteredItems) {
+        if (m_selected.contains(item.path)) paths.append(item.path);
+    }
+    return paths;
+}
+
+int FilesModel::selectedCount() const
+{
+    return m_selected.size();
+}
+
+QVariantMap FilesModel::currentItem() const
+{
+    return m_current.isEmpty() ? QVariantMap() : get(indexOfPath(m_current));
+}
+
+void FilesModel::setSelection(const QSet<QString> &paths, const QString &current)
+{
+    m_selected = paths;
+    m_current = current;
+    if (!m_filteredItems.isEmpty())
+        emit dataChanged(index(0), index(m_filteredItems.size() - 1), {SelectedRole});
+    emit selectionChanged();
+}
+
+void FilesModel::click(int row, int modifiers)
+{
+    if (row < 0 || row >= m_filteredItems.size()) return;
+    const QString path = m_filteredItems.at(row).path;
+
+    if (modifiers & Qt::ShiftModifier) {
+        const int anchor = indexOfPath(m_anchor);
+        if (anchor >= 0) {
+            QSet<QString> range = (modifiers & Qt::ControlModifier) ? m_selected : QSet<QString>();
+            for (int i = qMin(anchor, row); i <= qMax(anchor, row); ++i) range.insert(m_filteredItems.at(i).path);
+            setSelection(range, path);
+            return;
+        }
+    }
+    m_anchor = path;
+    if (modifiers & Qt::ControlModifier) {
+        QSet<QString> next = m_selected;
+        if (next.remove(path)) {
+            const QString left = m_current == path && !next.isEmpty() ? *next.constBegin() : m_current;
+            setSelection(next, next.isEmpty() ? QString() : left);
+        } else {
+            next.insert(path);
+            setSelection(next, path);
+        }
+        return;
+    }
+    setSelection({path}, path);
+}
+
+void FilesModel::selectAll()
+{
+    QStringList paths;
+    for (const FileItem &item : std::as_const(m_filteredItems)) paths.append(item.path);
+    selectPaths(paths);
+}
+
+void FilesModel::clearSelection()
+{
+    m_anchor.clear();
+    if (!m_selected.isEmpty()) setSelection({}, QString());
+}
+
+void FilesModel::selectPaths(const QStringList &paths)
+{
+    const QSet<QString> asked(paths.constBegin(), paths.constEnd());
+    QSet<QString> shown;
+    QString first;
+    for (const FileItem &item : std::as_const(m_filteredItems)) {
+        if (!asked.contains(item.path)) continue;
+        if (first.isEmpty()) first = item.path;
+        shown.insert(item.path);
+    }
+    m_anchor = first;
+    setSelection(shown, first);
+}
+
 void FilesModel::loadDirectory(const QString &path)
 {
     m_allItems.clear();
@@ -383,6 +494,18 @@ void FilesModel::applyFilterAndSort()
         return m_sortOrder == Qt::AscendingOrder ? (cmp < 0) : (cmp > 0);
     });
 
+    // Only what can be seen stays selected, so an action never reaches a file nobody is looking at.
+    const bool hadSelection = !m_selected.isEmpty();
+    if (hadSelection) {
+        QSet<QString> shown;
+        for (const FileItem &item : std::as_const(m_filteredItems)) {
+            if (m_selected.contains(item.path)) shown.insert(item.path);
+        }
+        m_selected = shown;
+        if (!m_selected.contains(m_current)) m_current = m_selected.isEmpty() ? QString() : *m_selected.constBegin();
+    }
+
     endResetModel();
     emit countChanged();
+    if (hadSelection) emit selectionChanged();
 }

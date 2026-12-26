@@ -12,6 +12,101 @@ ScrollView {
 
     property bool confirmRollback: false
 
+    Component.onCompleted: refreshHealth()
+
+    Connections {
+        target: UpdatesBackend
+        // Installing or going back changes what starts next.
+        function onActionChanged() { if (!UpdatesBackend.busy) BootHealthBackend.refresh() }
+    }
+
+    function refreshHealth() {
+        BootHealthBackend.refresh()
+        UpdatesBackend.refreshStatus()
+    }
+
+    function healthLabel() {
+        if (!BootHealthBackend.checked) return "Checking…"
+        switch (BootHealthBackend.status) {
+        case "healthy": return "Confirmed Healthy"
+        case "verifying":
+            return "Verifying New Update (" + BootHealthBackend.failures + "/" + BootHealthBackend.maxFailures + " failed starts)"
+        case "rollback-queued": return "Rollback Queued"
+        default: return "Not Available"
+        }
+    }
+
+    function healthColor() {
+        switch (BootHealthBackend.status) {
+        case "healthy": return BootHealthBackend.failures > 0 ? Theme.systemOrange : Theme.systemGreen
+        case "verifying": return BootHealthBackend.failures > 0 ? Theme.systemOrange : Theme.accent
+        case "rollback-queued": return Theme.systemOrange
+        default: return Theme.systemGray
+        }
+    }
+
+    function healthNote() {
+        if (!BootHealthBackend.checked) return ""
+        var problem = BootHealthBackend.failures > 0 && BootHealthBackend.lastProblem !== ""
+                      ? " Last problem: " + BootHealthBackend.lastProblem + "." : ""
+        switch (BootHealthBackend.status) {
+        case "healthy":
+            return BootHealthBackend.failures > 0
+                   ? "This version has worked before, but it didn't start properly last time." + problem
+                   : "The version you're using starts properly."
+        case "verifying": return "Conjunction hasn't seen this version start properly yet." + problem
+        case "rollback-queued": return "The previous version starts the next time you restart."
+        default: return "Startup health isn't tracked on this system."
+        }
+    }
+
+    function rollbackNote() {
+        switch (BootHealthBackend.rollback) {
+        case "queued": return "It takes over at the next restart. Your personal files stay as they are."
+        case "automatic":
+            return "If this version fails to start " + BootHealthBackend.maxFailures
+                   + " times in a row, Conjunction goes back by itself. You can also go back below."
+        case "manual": return "You can go back to it below at any time."
+        default: return "There's nothing to go back to until the first update is installed."
+        }
+    }
+
+    component HealthRow: ColumnLayout {
+        id: healthRow
+        property string label: ""
+        property string value: ""
+        property string note: ""
+        Layout.fillWidth: true
+        spacing: 1
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: healthRow.label
+                font: Typography.body
+                color: Theme.textPrimary
+                elide: Text.ElideRight
+            }
+            Text {
+                Layout.maximumWidth: healthRow.width / 2
+                text: healthRow.value
+                font: Typography.callout
+                color: Theme.textSecondary
+                elide: Text.ElideRight
+            }
+        }
+        Text {
+            Layout.fillWidth: true
+            text: healthRow.note
+            font: Typography.caption1
+            color: Theme.textSecondary
+            wrapMode: Text.Wrap
+        }
+    }
+
     function stateHeadline() {
         if (UpdatesBackend.busy && UpdatesBackend.activeTask !== "nvidia") {
             return UpdatesBackend.progressMessage || "Working…"
@@ -234,6 +329,130 @@ ScrollView {
                     font: Typography.caption1
                     color: Theme.textSecondary
                     wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        // System Health & Recovery
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: healthCol.implicitHeight + 32
+            radius: Geometry.radiusCard
+            color: Theme.controlFill
+            border.color: Theme.separator
+            border.width: 1
+
+            ColumnLayout {
+                id: healthCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: 16
+                spacing: 12
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredWidth: 40
+                        Layout.preferredHeight: 40
+                        radius: 10
+                        color: root.healthColor()
+                        Icon { anchors.centerIn: parent; name: "shield"; size: 22; color: "#FFFFFF" }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            text: "System Health & Recovery"
+                            font: Typography.headline
+                            color: Theme.textPrimary
+                            wrapMode: Text.Wrap
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: healthText.implicitWidth + 32
+                            implicitHeight: healthText.implicitHeight + 8
+                            radius: Math.min(height / 2, 12)
+                            color: Theme.controlFill
+                            border.color: Theme.separator
+                            border.width: 1
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 9
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: root.healthColor()
+                            }
+                            Text {
+                                id: healthText
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: 22
+                                anchors.rightMargin: 9
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.healthLabel()
+                                font: Typography.caption2
+                                color: Theme.textPrimary
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                        Text {
+                            visible: text !== ""
+                            Layout.fillWidth: true
+                            text: root.healthNote()
+                            textFormat: Text.PlainText
+                            font: Typography.callout
+                            color: Theme.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: BootHealthBackend.available
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: Theme.separator
+                }
+                HealthRow {
+                    visible: BootHealthBackend.available
+                    label: "Previous version"
+                    value: BootHealthBackend.rollback === "queued" ? "Starts next"
+                           : BootHealthBackend.rollback === "none" ? "None yet" : "Ready"
+                    note: root.rollbackNote()
+                }
+                Rectangle {
+                    visible: BootHealthBackend.available
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: Theme.separator
+                }
+                HealthRow {
+                    // conj-update also reports "staged" when it is the previous version that waits.
+                    readonly property bool staged: UpdatesBackend.updateState === "staged"
+                                                   && BootHealthBackend.rollback !== "queued"
+                    visible: BootHealthBackend.available
+                    label: "Waiting update"
+                    value: !staged ? "None" : UpdatesBackend.stagedVersion || "Ready"
+                    note: staged ? "Ready to install on next restart — Conjunction never restarts automatically."
+                                 : "Updates are prepared in the background and wait for you to restart."
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Controls.Button {
+                        text: "Refresh"
+                        enabled: !BootHealthBackend.busy
+                        onClicked: root.refreshHealth()
+                    }
                 }
             }
         }

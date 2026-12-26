@@ -202,6 +202,200 @@ ScrollView {
             }
         }
 
+        // Dual boot: copy the pairing keys from Windows
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: syncCol.implicitHeight + 32
+            radius: Geometry.radiusCard
+            color: Theme.controlFill
+            border.color: Theme.separator
+            border.width: 1
+
+            ColumnLayout {
+                id: syncCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: 16
+                spacing: 12
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredWidth: 40
+                        Layout.preferredHeight: 40
+                        radius: 10
+                        color: Theme.accent
+                        Icon { anchors.centerIn: parent; name: "key"; size: 22; color: "#FFFFFF" }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Sync Bluetooth Keys from Windows"
+                            font: Typography.headline
+                            color: Theme.textPrimary
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Use one keyboard or mouse in both systems without pairing it again after every switch. Pair it in Conjunction first, then in Windows, then copy the keys here."
+                            font: Typography.callout
+                            color: Theme.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Text {
+                    visible: !BtSyncBackend.toolAvailable
+                    Layout.fillWidth: true
+                    text: "This version of Conjunction can't copy Bluetooth keys yet."
+                    font: Typography.callout
+                    color: Theme.textSecondary
+                    wrapMode: Text.Wrap
+                }
+
+                Flow {
+                    visible: BtSyncBackend.toolAvailable
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Controls.Button {
+                        width: Math.min(implicitWidth, parent.width)
+                        text: BtSyncBackend.activity === "scan" ? "Scanning…" : "Scan Windows Drive"
+                        isDefault: BtSyncBackend.devices.length === 0
+                        enabled: !BtSyncBackend.busy
+                        onClicked: BtSyncBackend.scan()
+                    }
+                    Controls.Button {
+                        width: Math.min(implicitWidth, parent.width)
+                        text: "Choose File…"
+                        enabled: !BtSyncBackend.busy
+                        onClicked: BtSyncBackend.chooseFile()
+                    }
+                }
+
+                // Result of the last step
+                Rectangle {
+                    visible: BtSyncBackend.toolAvailable && BtSyncBackend.statusMessage !== ""
+                    Layout.fillWidth: true
+                    implicitHeight: syncMessage.implicitHeight + 20
+                    radius: Geometry.radiusSmall
+                    color: Theme.controlFill
+                    border.color: BtSyncBackend.statusKind === "error" ? Theme.systemOrange
+                                  : BtSyncBackend.statusKind === "success" ? Theme.systemGreen : Theme.separator
+                    border.width: 1
+                    Text {
+                        id: syncMessage
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: 12
+                        text: BtSyncBackend.statusMessage
+                        font: Typography.callout
+                        color: Theme.textPrimary
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                // Only when several Windows drives are mounted
+                Repeater {
+                    model: BtSyncBackend.windowsDrives
+                    delegate: RowLayout {
+                        required property string modelData
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: modelData
+                            textFormat: Text.PlainText
+                            font: Typography.callout
+                            color: Theme.textPrimary
+                            wrapMode: Text.WrapAnywhere
+                        }
+                        Controls.Button {
+                            text: "Use"
+                            Accessible.name: "Use " + modelData
+                            sizeClass: "small"
+                            enabled: !BtSyncBackend.busy
+                            onClicked: BtSyncBackend.scanFile(modelData)
+                        }
+                    }
+                }
+
+                Repeater {
+                    model: BtSyncBackend.devices
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Icon {
+                            Layout.alignment: Qt.AlignVCenter
+                            name: "bluetooth"
+                            size: 18
+                            color: Theme.textSecondary
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 1
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.address
+                                font: Typography.body
+                                color: Theme.textPrimary
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: (modelData.kind === "classic" ? "Bluetooth Classic"
+                                       : modelData.kind === "ble" ? "Bluetooth LE" : "Bluetooth Classic and LE")
+                                      + " · Adapter " + modelData.adapter
+                                font: Typography.caption1
+                                color: Theme.textSecondary
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                        Text {
+                            visible: modelData.result !== ""
+                            Layout.maximumWidth: 120
+                            text: modelData.result === "synced" ? "Synced" : "Not paired here"
+                            font: Typography.callout
+                            color: modelData.result === "synced" ? Theme.textPrimary : Theme.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Flow {
+                    visible: BtSyncBackend.devices.length > 0
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Controls.Button {
+                        width: Math.min(implicitWidth, parent.width)
+                        text: BtSyncBackend.activity === "sync" ? "Copying Keys…" : "Sync Keys to Conjunction"
+                        isDefault: !BtSyncBackend.needsRestart
+                        enabled: !BtSyncBackend.busy
+                        onClicked: BtSyncBackend.sync()
+                    }
+                    Controls.Button {
+                        visible: BtSyncBackend.needsRestart
+                        width: Math.min(implicitWidth, parent.width)
+                        text: "Restart Bluetooth"
+                        isDefault: true
+                        enabled: !BtSyncBackend.busy
+                        onClicked: BtSyncBackend.restartBluetooth()
+                    }
+                }
+            }
+        }
+
         Item { height: 20 }
     }
 }

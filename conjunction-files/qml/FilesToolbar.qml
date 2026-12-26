@@ -9,10 +9,13 @@ Item {
     implicitHeight: 52
     property int currentViewIndex: 0 // 0: Icons, 1: List, 2: Columns, 3: Gallery
     property bool inspectorOpen: false
-    property bool canEject: FilesModel.currentPath.indexOf("/mnt/conj-") === 0 || FilesModel.currentPath.indexOf("/run/media") === 0
+    // Drives from conj-ldm-mount need an administrator to put away, so there is no Eject for them.
+    property bool canEject: FilesModel.currentPath.indexOf("/mnt/conj-") === 0
+        || (FilesModel.currentPath.indexOf("/run/media") === 0 && FilesModel.currentPath.indexOf("/run/media/conjunction-ldm") !== 0)
 
     signal viewModeChanged(int mode)
     signal newFolderRequested()
+    signal renameRequested()
     signal ejectRequested()
     signal toggleInspectorRequested()
 
@@ -54,6 +57,7 @@ Item {
                 var c = FilesModel.pathComponents;
                 return (c && c.length > 0) ? c[c.length - 1].name : "Files";
             }
+            textFormat: Text.PlainText
             color: Theme.labelColor
             font: Typography.title3SemiBold
             elide: Text.ElideRight
@@ -81,7 +85,19 @@ Item {
             onClicked: root.ejectRequested()
         }
 
+        // With several items selected, renaming them takes the place of making a folder.
         ToolButton {
+            visible: FilesModel.selectedCount > 1 && root.currentViewIndex < 2
+            iconName: "edit"
+            sizeClass: "compact"
+            pillGlass: false
+            tooltipText: "Rename " + FilesModel.selectedCount + " Items"
+            onClicked: root.renameRequested()
+        }
+
+        ToolButton {
+            visible: !(FilesModel.selectedCount > 1 && root.currentViewIndex < 2)
+            enabled: !FileOps.isOnWindowsDrive(FilesModel.currentPath)
             iconName: "folder-add"
             sizeClass: "compact"
             pillGlass: false

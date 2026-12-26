@@ -14,6 +14,8 @@ add_executable(conj-shelld
     src/shell_state.cpp
     src/menu_registrar.cpp
     src/window_manager.cpp
+    src/spotlight_engine.cpp
+    src/spotlight_instant.cpp
 )
 
 target_link_libraries(conj-shelld PRIVATE
@@ -69,5 +71,29 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:test-panel-bus>")
         set_tests_properties(panel_bus PROPERTIES TIMEOUT 18
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    endif()
+
+    # Quick Search on the real ShellState. With no bus to talk to, nothing these tests
+    # do can lock, suspend or restart the PC they run on.
+    if(TARGET Qt6::Test)
+        set(NO_BUS "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent;DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent")
+        add_library(spotlight-under-test STATIC
+            src/shell_state.cpp src/menu_registrar.cpp src/window_manager.cpp
+            src/spotlight_engine.cpp src/spotlight_instant.cpp)
+        target_include_directories(spotlight-under-test PUBLIC src)
+        target_link_libraries(spotlight-under-test PUBLIC Qt6::Core Qt6::Gui Qt6::Quick Qt6::DBus Qt6::Concurrent)
+        add_executable(test-spotlight tests/test_spotlight.cpp)
+        target_link_libraries(test-spotlight PRIVATE spotlight-under-test Qt6::Test)
+        add_test(NAME spotlight_engine COMMAND test-spotlight)
+        set_tests_properties(spotlight_engine PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${NO_BUS}")
+        if(TARGET Qt6::QuickTest)
+            add_executable(test-spotlight-ui tests/spotlight_ui_test.cpp)
+            target_link_libraries(test-spotlight-ui PRIVATE spotlight-under-test Qt6::QuickTest)
+            add_test(NAME spotlight_panel COMMAND test-spotlight-ui
+                -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpotlightPanel.qml"
+                -import "${CMAKE_CURRENT_SOURCE_DIR}/../conjunction-design/qml")
+            set_tests_properties(spotlight_panel PROPERTIES TIMEOUT 40 ENVIRONMENT
+                "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1;${NO_BUS}")
+        endif()
     endif()
 endif()

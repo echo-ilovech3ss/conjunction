@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QPointer>
 #include <QWidget>
 #include <QLineEdit>
 #include <QPushButton>
@@ -18,10 +19,7 @@ public:
 
     void showForSession(TerminalSession *session);
     void hideAndReturnFocus();
-
-signals:
-    void findNextRequested(const QString &text);
-    void findPrevRequested(const QString &text);
+    void dismiss(); // ends the search but leaves the focus alone
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -31,7 +29,7 @@ private slots:
     void onPrevClicked();
 
 private:
-    TerminalSession *m_session = nullptr;
+    QPointer<TerminalSession> m_session;
     QLineEdit *m_findInput = nullptr;
     QPushButton *m_prevButton = nullptr;
     QPushButton *m_nextButton = nullptr;

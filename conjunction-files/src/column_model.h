@@ -24,6 +24,8 @@ public:
     Q_INVOKABLE void resetToPath(const QString &rootPath);
     Q_INVOKABLE void selectItem(int columnIndex, const QString &itemPath, bool isDir, bool isAppBundle);
     Q_INVOKABLE QString getColumnPath(int index) const;
+    // Opens the same columns again, as far as they still exist.
+    void restoreColumns(const QStringList &paths);
 
 signals:
     void columnsChanged();

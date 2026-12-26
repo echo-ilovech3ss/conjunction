@@ -1,11 +1,28 @@
 #include "sidebar_model.h"
+#include "windows_drives.h"
 #include <QDir>
+#include <QSet>
+#include <QSocketNotifier>
 #include <QStandardPaths>
 
-SidebarModel::SidebarModel(QObject *parent)
+SidebarModel::SidebarModel(QObject *parent, const QString &mountTable)
     : QAbstractListModel(parent)
+    , m_mountTable(mountTable)
 {
     populate();
+    watchMounts();
+}
+
+// The kernel flags the mount table whenever a drive is mounted, ejected or switched between
+// read-only and writable, so the list and its badges are never out of date.
+void SidebarModel::watchMounts()
+{
+    m_reload.setSingleShot(true);
+    m_reload.setInterval(200);
+    connect(&m_reload, &QTimer::timeout, this, &SidebarModel::refresh);
+    if (!m_mountTable.isOpen() || !m_mountTable.fileName().startsWith(QLatin1String("/proc/"))) return;
+    auto *notifier = new QSocketNotifier(m_mountTable.handle(), QSocketNotifier::Exception, this);
+    connect(notifier, &QSocketNotifier::activated, &m_reload, qOverload<>(&QTimer::start));
 }
 
 int SidebarModel::rowCount(const QModelIndex &parent) const
@@ -27,6 +44,7 @@ QVariant SidebarModel::data(const QModelIndex &index, int role) const
     case SectionRole: return item.section;
     case IsTrashRole: return item.isTrash;
     case IsMountRole: return item.isMount;
+    case IsReadOnlyRole: return item.isReadOnly;
     default: return QVariant();
     }
 }
@@ -40,6 +58,7 @@ QHash<int, QByteArray> SidebarModel::roleNames() const
     roles[SectionRole] = "section";
     roles[IsTrashRole] = "isTrash";
     roles[IsMountRole] = "isMount";
+    roles[IsReadOnlyRole] = "isReadOnly";
     return roles;
 }
 
@@ -58,6 +77,8 @@ QVariantMap SidebarModel::get(int index) const
         map["iconName"] = item.iconName;
         map["section"] = item.section;
         map["isTrash"] = item.isTrash;
+        map["isMount"] = item.isMount;
+        map["isReadOnly"] = item.isReadOnly;
         return map;
     }
     return QVariantMap();
@@ -121,6 +142,17 @@ void SidebarModel::populate()
     // Locations section
     m_items.append({QStringLiteral("Computer"), QStringLiteral("/"), QStringLiteral("drive-harddisk"), QStringLiteral("Locations"), false, false});
 
+    QByteArray table;
+    if (m_mountTable.isOpen() || m_mountTable.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) {
+        m_mountTable.seek(0);
+        table = m_mountTable.readAll();
+    }
+    const QList<WindowsDrives::Drive> windowsDrives = WindowsDrives::drives(table);
+    QSet<QString> mountPoints;
+    for (const WindowsDrives::Mount &mount : WindowsDrives::parseMounts(table)) mountPoints.insert(mount.mountPoint);
+    QSet<QString> listed;
+    for (const WindowsDrives::Drive &drive : windowsDrives) listed.insert(drive.mountPoint);
+
     // Removable media and mounted .cdmg images
     QStringList mountRoots = {
         QStringLiteral("/run/media/") + qgetenv("USER"),
@@ -132,9 +164,19 @@ void SidebarModel::populate()
         const QFileInfoList mounts = QDir(mr).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
         for (const QFileInfo &m : mounts) {
             if (mr == QStringLiteral("/mnt") && !m.fileName().startsWith(QStringLiteral("conj-"))) continue;
+            const QString folder = m.canonicalFilePath(); // /media can be a link to /run/media
+            if (listed.contains(folder)) continue;
+            // Folders like /run/media/<user> only hold drives; they are not drives themselves.
+            if (QFileInfo(folder).path() == QStringLiteral("/run/media") && !mountPoints.contains(folder)) continue;
+            listed.insert(folder);
             m_items.append({m.fileName(), m.absoluteFilePath(), QStringLiteral("media-removable"), QStringLiteral("Locations"), false, true});
         }
     }
 
     m_items.append({QStringLiteral("Trash"), trashPath, QStringLiteral("user-trash"), QStringLiteral("Locations"), true});
+
+    for (const WindowsDrives::Drive &drive : windowsDrives) {
+        m_items.append({drive.name, drive.mountPoint, QStringLiteral("drive-windows"),
+                        QStringLiteral("Windows Drives"), false, false, drive.readOnly});
+    }
 }

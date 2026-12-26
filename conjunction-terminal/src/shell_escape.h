@@ -14,4 +14,7 @@ QString escapeShellArg(const QString &arg);
 // Never appends a newline or Enter character.
 QString escapeDroppedPaths(const QStringList &paths);
 
+// Dropped raw text with its line breaks turned into spaces, so dropping it never runs a command.
+QString flattenDroppedText(const QString &text);
+
 } // namespace Conjunction

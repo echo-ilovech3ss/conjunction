@@ -81,6 +81,7 @@ RUN if [ "$(uname -m)" != "x86_64" ]; then \
 
 COPY os/nvidia/usr/lib/bootc/kargs.d/05-nvidia.toml /usr/lib/bootc/kargs.d/05-nvidia.toml
 COPY os/nvidia/usr/lib/modprobe.d/conjunction-nvidia-power.conf /usr/lib/modprobe.d/conjunction-nvidia-power.conf
+COPY os/nvidia/etc/profile.d/conjunction-nvidia-vaapi.sh /etc/profile.d/conjunction-nvidia-vaapi.sh
 COPY --from=kmod-builder /out/kmods /tmp/kmods
 
 RUN set -euo pipefail; \
@@ -94,7 +95,9 @@ RUN set -euo pipefail; \
       xorg-x11-drv-nvidia-power \
       libva-nvidia-driver; \
     rm -rf /tmp/kmods; \
+    sed -i 's/\r$//' /etc/profile.d/conjunction-nvidia-vaapi.sh; \
     # RPM presets do not fire without systemd during container builds; enable VRAM suspend/resume units explicitly.
+    # They skip themselves when the driver uses the kernel's own suspend support (595 and newer).
     systemctl enable \
       nvidia-suspend.service \
       nvidia-resume.service \

@@ -65,6 +65,7 @@ public:
     QString lastError() const { return m_lastError; }
 
     Q_INVOKABLE void refreshAll();
+    Q_INVOKABLE void refreshStatus(); // update status only, without blocking the window
     Q_INVOKABLE void checkForUpdates();
     Q_INVOKABLE void installUpdate();
     Q_INVOKABLE void rollbackUpdate();
@@ -80,6 +81,7 @@ Q_SIGNALS:
 
 private:
     void refreshUpdateStatus();
+    void applyUpdateStatus(bool ok, const QByteArray &json);
     void refreshHardwareStatus();
     void runPkexecAction(const QString &task, const QString &tool, const QString &subcmd, const QString &startMsg);
     void handleActionLine(const QByteArray &rawLine);
@@ -109,4 +111,5 @@ private:
     QString m_lastError;
     QByteArray m_stdoutBuf;
     QProcess *m_proc = nullptr;
+    QProcess *m_statusProc = nullptr;
 };

@@ -1,0 +1,18 @@
+[Unit]
+Description=Conjunction: count starts that never reach the desktop
+Documentation=https://github.com/echo-ilovech3ss/conjunction/blob/main/docs/daily-driver-readiness.md
+ConditionPathExists=/run/ostree-booted
+# The last one matters at shutdown, where the order is reversed: both write GRUB's environment.
+After=local-fs.target greenboot-set-rollback-trigger.service
+Before=conj-health-check.service greenboot-healthcheck.service
+RequiresMountsFor=/boot /var/lib/conjunction
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/conj-health-check --boot-start
+ExecStop=/usr/bin/conj-health-check --boot-stop
+PrivateMounts=yes
+
+[Install]
+WantedBy=multi-user.target

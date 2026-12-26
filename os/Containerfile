@@ -29,7 +29,7 @@ RUN set -euo pipefail; \
       kf6-kparts-devel kf6-kxmlgui-devel kf6-kcoreaddons-devel \
       kf6-ki18n-devel kf6-kwindowsystem-devel \
       kdecoration-devel kwin-devel libdrm-devel layer-shell-qt-devel kwayland-devel wayland-devel libepoxy-devel \
-      sassc glib2-devel gtk-murrine-engine \
+      sassc glib2-devel zlib-ng-compat-devel gtk-murrine-engine \
       git unzip curl binutils xz zstd; \
     dnf5 clean all
 
@@ -183,6 +183,9 @@ RUN set -euo pipefail; \
     install -Dm755 "${R}/scripts/dual-boot/conj-reboot-to.sh" /out/usr/bin/conj-reboot-to; \
     install -Dm755 "${R}/scripts/dual-boot/conj_dualboot.py" /out/usr/bin/conj-dualboot; \
     install -Dm755 "${R}/scripts/dual-boot/sync-bt-keys-from-windows.py" /out/usr/bin/conj-sync-bt-keys; \
+    install -Dm755 "${R}/scripts/dual-boot/conj-ntfs-check.sh" /out/usr/bin/conj-ntfs-check; \
+    install -Dm755 "${R}/scripts/dual-boot/conj-ldm-mount.sh" /out/usr/bin/conj-ldm-mount; \
+    install -Dm644 -t /out/usr/lib/conjunction "${R}/scripts/dual-boot/conj_ntfs_check.py" "${R}/scripts/dual-boot/conj_ldm_mount.py" "${R}/scripts/dual-boot/win_regf.py"; \
     install -Dm644 "${R}/scripts/system/conj_bootc.py" /out/usr/lib/conjunction/conj_bootc.py; \
     install -Dm755 "${R}/scripts/system/conj-hardware" /out/usr/bin/conj-hardware; \
     install -Dm755 "${R}/scripts/system/conj-update" /out/usr/bin/conj-update; \
@@ -272,7 +275,13 @@ RUN set -euo pipefail; \
       mesa-va-drivers-freeworld \
       gstreamer1-plugins-ugly \
       gstreamer1-plugins-bad-freeworld \
-      greenboot; \
+      greenboot \
+      qt6-qtvirtualkeyboard \
+      libldm \
+      ntfs-3g; \
+    # On-screen keyboard for the login screen, and Windows drives. libldm is the package that has ldmtool.
+    test -x /usr/bin/ldmtool; \
+    test -x /usr/bin/ntfs-3g; \
     ARCH="$(uname -m)"; \
     # Cross-arch boot/login theming, on-demand Waydroid Android runtime (disabled at boot!),
     # Windows compatibility helpers, metric-compatible Windows fonts, and optional hardware extras
@@ -351,7 +360,7 @@ RUN set -euo pipefail; \
     # Atomic writable /Applications backing directory
     ln -sfn var/Applications /Applications; \
     # Strip CRLF if present and fix permissions
-    sed -i 's/\r$//' /etc/xdg/plasma-workspace/env/conjunction-apps.sh /usr/bin/conj-dualboot /usr/bin/conj-reboot-windows /usr/bin/conj-reboot-to /usr/lib/conjunction/conj_bootc.py /usr/bin/conj-hardware /usr/bin/conj-update /usr/lib/greenboot/check/required.d/50-conjunction-display.sh; \
+    sed -i 's/\r$//' /etc/xdg/plasma-workspace/env/conjunction-apps.sh /usr/bin/conj-dualboot /usr/bin/conj-reboot-windows /usr/bin/conj-reboot-to /usr/lib/conjunction/conj_bootc.py /usr/bin/conj-hardware /usr/bin/conj-update /usr/bin/conj-health-check /usr/bin/conj-stage-update /usr/bin/conj-ntfs-check /usr/bin/conj-ldm-mount /usr/lib/conjunction/conj_ntfs_check.py /usr/lib/conjunction/conj_ldm_mount.py /usr/lib/greenboot/check/required.d/50-conjunction-display.sh; \
     chmod 0755 \
       /usr/bin/conjunction-session \
       /usr/bin/conjunction-session-init \
@@ -362,6 +371,8 @@ RUN set -euo pipefail; \
       /usr/bin/conj-sync-bt-keys \
       /usr/bin/conj-hardware \
       /usr/bin/conj-update \
+      /usr/bin/conj-health-check \
+      /usr/bin/conj-stage-update \
       /usr/lib/greenboot/check/required.d/50-conjunction-display.sh \
       /etc/xdg/plasma-workspace/env/conjunction-apps.sh \
       /usr/share/kio/servicemenus/conjunction-app.desktop \
@@ -370,8 +381,14 @@ RUN set -euo pipefail; \
     # Enable system & user units (SDDM Wayland with Conjunction theme + conj-appd/shelld/notificationd)
     # Zero-idle policy: keep Waydroid container disabled at boot; started strictly on demand.
     # Staged updates only: mask auto-apply+reboot timers so the PC never restarts by surprise.
-    systemctl enable conj-sysd.service conj-rtc-mode.service conj-boot-order.service conj-update-refresh.service conj-update.timer greenboot-healthcheck.service greenboot-set-rollback-trigger.service; \
+    systemctl enable conj-sysd.service conj-rtc-mode.service conj-boot-order.service conj-update-refresh.service conj-stage-update.timer greenboot-healthcheck.service greenboot-set-rollback-trigger.service; \
+    # Go back to the previous version by itself when an update does not start (needs greenboot's GRUB counter).
+    systemctl enable conj-boot-guard.service conj-health-check.service; \
+    test -f /usr/lib/bootupd/grub2-static/configs.d/08_greenboot.cfg; \
     systemctl mask bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service rpm-ostreed-automatic.timer 2>/dev/null || true; \
+    for unit in bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service; do \
+      test "$(readlink "/etc/systemd/system/${unit}")" = /dev/null; \
+    done; \
     systemctl disable waydroid-container.service 2>/dev/null || true; \
     # KDE's own first-boot wizard would take over the screen; Conjunction has its own.
     systemctl mask plasma-setup.service; \

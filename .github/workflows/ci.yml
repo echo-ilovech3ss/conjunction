@@ -5,6 +5,9 @@ on:
     branches:
       - main
   pull_request:
+  # Mondays 04:00 UTC: rebuild main on the newest Fedora packages, so security updates arrive without a commit.
+  schedule:
+    - cron: "0 4 * * 1"
   workflow_dispatch:
     inputs:
       build_iso:
@@ -95,9 +98,16 @@ jobs:
         run: |
           sudo podman run --rm "localhost/conjunction:45-${{ matrix.arch }}" /bin/bash -euo pipefail -c '
             bootc container lint --fatal-warnings
-            for bin in conj-appd conj-open conj-bundle conj-appctl conj-sysd conj-shelld conj-notificationd conjunction-files conjunction-settings conjunction-terminal conjunction-setup conj-reboot-windows; do
+            for bin in conj-appd conj-open conj-bundle conj-appctl conj-sysd conj-shelld conj-notificationd conjunction-files conjunction-settings conjunction-terminal conjunction-setup conj-reboot-windows conj-update conj-stage-update conj-health-check conj-ntfs-check conj-ldm-mount ldmtool ntfs-3g; do
               test -x "/usr/bin/${bin}"
             done
+            for unit in conj-boot-guard.service conj-health-check.service conj-stage-update.timer greenboot-healthcheck.service; do
+              systemctl is-enabled "${unit}"
+            done
+            for unit in bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service; do
+              test "$(readlink "/etc/systemd/system/${unit}")" = /dev/null
+            done
+            /usr/bin/conj-health-check --status --json
             test -L /Applications
             test -f /usr/share/wayland-sessions/conjunction.desktop
             test -f /etc/fonts/conf.d/99-conjunction-fonts.conf
@@ -114,9 +124,9 @@ jobs:
             fi
           '
 
-      - name: Log in to GHCR (main push only)
+      - name: Log in to GHCR (main only)
         if: >-
-          github.event_name == 'push' &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
           github.ref == 'refs/heads/main' &&
           github.event.pull_request == null
         uses: docker/login-action@v3
@@ -125,9 +135,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Copy auth to root Podman and push arch image (main push only)
+      - name: Copy auth to root Podman and push arch image (main only)
         if: >-
-          github.event_name == 'push' &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
           github.ref == 'refs/heads/main' &&
           github.event.pull_request == null
         run: |
@@ -150,10 +160,22 @@ jobs:
             -t "${{ steps.meta.outputs.image }}:nvidia" \
             .
 
-      - name: Push NVIDIA image (main push only)
+      - name: Verify NVIDIA image
+        if: matrix.arch == 'amd64'
+        run: |
+          sudo podman run --rm "${{ steps.meta.outputs.image }}:nvidia" /bin/bash -euo pipefail -c '
+            bootc container lint --fatal-warnings
+            rpm -q xorg-x11-drv-nvidia-power libva-nvidia-driver
+            for unit in nvidia-suspend nvidia-resume nvidia-hibernate nvidia-suspend-then-hibernate; do
+              systemctl is-enabled "${unit}.service"
+            done
+            grep -rq "^options nvidia NVreg_PreserveVideoMemoryAllocations=1" /usr/lib/modprobe.d
+          '
+
+      - name: Push NVIDIA image (main only)
         if: >-
           matrix.arch == 'amd64' &&
-          github.event_name == 'push' &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
           github.ref == 'refs/heads/main' &&
           github.event.pull_request == null
         run: |
@@ -202,7 +224,7 @@ jobs:
     name: Publish multi-arch GHCR manifest
     needs: build-image
     if: >-
-      github.event_name == 'push' &&
+      (github.event_name == 'push' || github.event_name == 'schedule') &&
       github.ref == 'refs/heads/main' &&
       github.event.pull_request == null
     runs-on: ubuntu-24.04

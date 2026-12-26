@@ -14,7 +14,8 @@ Pure functions are unit-tested in tests/test_dualboot.py; the CLI wraps them.
 
 Subcommands:
   status                         JSON summary of firmware entries + detection
-  boot-order [--default OS]      show/apply BootOrder policy (--apply to write)
+  boot-order [--default OS]      show/apply BootOrder policy (--apply to write,
+                                 --save to also make OS the saved default)
   reboot-windows                 BootNext -> Windows Boot Manager, then reboot
   others                         JSON list of the other installed systems
   reboot-to NUM                  BootNext -> one of those systems, then reboot
@@ -32,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Dict, Iterable, List, Optional
 
 GPT_MS_BASIC_DATA = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
@@ -43,9 +45,10 @@ WINDOWS_FSTYPES = {"ntfs", "bitlocker"}
 CONJUNCTION_LOADER_RE = re.compile(r"\\efi\\fedora\\(shim|grub)(x64|aa64)\.efi$", re.IGNORECASE)
 WINDOWS_LOADER_RE = re.compile(r"\\efi\\microsoft\\boot\\bootmgfw\.efi$", re.IGNORECASE)
 
+ADMIN_CONFIG = Path("/etc/conjunction/dual-boot.conf")
 CONFIG_PATHS = (
     Path("/usr/share/conjunction/dual-boot.conf"),  # image defaults
-    Path("/etc/conjunction/dual-boot.conf"),  # admin overrides
+    ADMIN_CONFIG,  # admin overrides
 )
 DEFAULT_CONFIG = {"DEFAULT_OS": "windows", "RTC_MODE": "auto", "ENFORCE_BOOT_ORDER": "yes"}
 RTC_MARKER = Path("/var/lib/conjunction/rtc-configured")
@@ -307,6 +310,73 @@ def load_config(paths: Iterable[Path] = CONFIG_PATHS) -> Dict[str, str]:
     return cfg
 
 
+def render_default_os(existing: Optional[str], default_os: str) -> str:
+    """`existing` with DEFAULT_OS set; comments and every other line are kept."""
+    if default_os not in ("windows", "conjunction"):
+        raise DualBootError(f"DEFAULT_OS must be 'windows' or 'conjunction', not {default_os!r}")
+    setting = f"DEFAULT_OS={default_os}"
+    if not (existing or "").strip():
+        return f"# Written by conj-dualboot; defaults in /usr/share/conjunction/dual-boot.conf\n{setting}\n"
+    lines = existing.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    out, written = [], False
+    for line in lines:
+        key, eq, _ = line.partition("=")
+        if eq and key.strip() == "DEFAULT_OS":
+            if not written:
+                out.append(setting)
+            written = True  # load_config takes the last value, so drop repeats
+            continue
+        out.append(line)
+    if not written:
+        out.append(setting)
+    return "\n".join(out) + "\n"
+
+
+class StagedConfig:
+    """The new config, fully written next to the old one and waiting to replace it.
+
+    Everything that is likely to fail (unreadable file, read-only or full disk) fails in
+    the constructor, before the caller touches the firmware. commit() is one rename.
+    """
+
+    def __init__(self, path: Path, default_os: str):
+        self.path, self._tmp = path, None
+        try:
+            existing = path.read_bytes().decode("utf-8", "surrogateescape") if path.exists() else None
+            data = render_default_os(existing, default_os).encode("utf-8", "surrogateescape")
+            missing = [p for p in (path.parent, *path.parent.parents) if not p.exists()]
+            for folder in reversed(missing):
+                folder.mkdir()
+                folder.chmod(0o755)  # readable by Settings whatever root's umask is
+            fd, self._tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(self._tmp, 0o644)
+        except OSError as exc:
+            self.discard()
+            raise DualBootError(f"cannot save {path}: {exc}") from exc
+
+    def commit(self) -> None:
+        try:
+            os.replace(self._tmp, self.path)
+        except OSError as exc:
+            self.discard()
+            raise DualBootError(f"cannot save {self.path}: {exc}") from exc
+        self._tmp = None
+
+    def discard(self) -> None:
+        if self._tmp:
+            try:
+                os.unlink(self._tmp)
+            except OSError:
+                pass
+            self._tmp = None
+
+
 # --------------------------------------------------------------------------- system access
 
 
@@ -389,23 +459,49 @@ def cmd_boot_order(args: argparse.Namespace) -> int:
         return 0 if args.from_config else 1
     if not conj:
         print("WARNING: no Conjunction (\\EFI\\fedora\\shimx64.efi) entry found.", file=sys.stderr)
+        if args.save and default_os == "conjunction":
+            raise DualBootError("Conjunction has no firmware entry, so it cannot be the default; nothing was changed")
     new = plan_boot_order(st, default_os, win, conj)
     print(f"Windows=Boot{win} Conjunction=Boot{conj} default={default_os}")
     print(f"current BootOrder: {','.join(st.order)}")
     if new is None:
         print("BootOrder already matches policy.")
-        return 0
-    print(f"new BootOrder:     {','.join(new)}")
+        if not args.save:
+            return 0
+    else:
+        print(f"new BootOrder:     {','.join(new)}")
     if not args.apply:
         print("(dry run; pass --apply to write)")
         return 0
     _require_root()
+    # Firmware first, config second: a failed firmware write must not leave a saved
+    # default that conj-boot-order.service would then apply at the next start.
+    staged = StagedConfig(args.config, default_os) if args.save else None
+    try:
+        if new is not None:
+            _write_boot_order(new, win)
+            print("BootOrder updated.")
+        if staged:
+            try:
+                staged.commit()
+            except DualBootError as exc:
+                raise DualBootError(
+                    f"{exc}. The firmware order is set to {default_os}, but the saved default is unchanged"
+                ) from exc
+            print(f"DEFAULT_OS={default_os} saved to {args.config}")
+    finally:
+        if staged:
+            staged.discard()
+    return 0
+
+
+def _write_boot_order(new: List[str], win: str) -> None:
     _run(["efibootmgr", "-q", "-o", ",".join(new)])
     after = read_efi_state()
     if win not in after.entries:
         raise DualBootError("Windows Boot Manager entry vanished after BootOrder write; investigate NOW")
-    print("BootOrder updated.")
-    return 0
+    if after.order[:1] != new[:1]:
+        raise DualBootError(f"the firmware ignored the new BootOrder (still {','.join(after.order)})")
 
 
 def cmd_reboot_windows(args: argparse.Namespace) -> int:
@@ -508,6 +604,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--esp-partuuid", help="PARTUUID of Conjunction's ESP (used by the installer)")
     p.add_argument("--apply", action="store_true")
     p.add_argument("--from-config", action="store_true", help="boot-time mode: honour ENFORCE_BOOT_ORDER, never fail")
+    p.add_argument("--save", action="store_true",
+                   help="also store --default as DEFAULT_OS once the firmware accepted it (needs --default and --apply)")
+    p.add_argument("--config", type=Path, default=ADMIN_CONFIG, metavar="PATH",
+                   help="file --save writes (default: %(default)s)")
     p.set_defaults(fn=cmd_boot_order)
 
     p = sub.add_parser("reboot-windows")
@@ -534,6 +634,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.set_defaults(fn=cmd_rtc)
 
     args = ap.parse_args(argv)
+    if getattr(args, "save", False) and (args.from_config or not (args.apply and args.default)):
+        ap.error("--save needs --default OS and --apply, and cannot be combined with --from-config")
     try:
         return args.fn(args)
     except DualBootError as exc:

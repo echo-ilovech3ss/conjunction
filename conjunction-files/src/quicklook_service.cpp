@@ -1,14 +1,48 @@
 #include "quicklook_service.h"
+#include "archive_inspector.h"
 #include "file_item.h"
+#include "image_metadata.h"
 #include <QDesktopServices>
 #include <QUrl>
 #include <QFile>
-#include <QImageReader>
 #include <QFileInfo>
 
 QuickLookService::QuickLookService(QObject *parent)
     : QObject(parent)
 {
+    m_pool.setMaxThreadCount(1);
+}
+
+QuickLookService::~QuickLookService()
+{
+    cancelDetails();
+}
+
+void QuickLookService::cancelDetails()
+{
+    ++m_request;
+}
+
+void QuickLookService::requestDetails(const QString &filePath)
+{
+    const int request = ++m_request;
+    m_pool.start([this, filePath, request] {
+        const auto outdated = [this, request] { return m_request != request; };
+        if (outdated()) return;
+        const QFileInfo info(filePath);
+        QVariantMap details;
+        if (ArchiveInspector::isArchive(info.fileName(), FileItem::detectMimeType(filePath))) {
+            ArchiveInspector::Limits limits;
+            limits.cancelled = outdated;
+            details[QStringLiteral("archive")] = ArchiveInspector::list(filePath, limits).toMap();
+        } else {
+            details[QStringLiteral("image")] = ImageMetadata::read(filePath);
+        }
+        // Back on the thread this object lives in.
+        QMetaObject::invokeMethod(this, [this, filePath, request, details] {
+            if (m_request == request) emit detailsReady(filePath, details);
+        }, Qt::QueuedConnection);
+    });
 }
 
 bool QuickLookService::isImageMime(const QString &mime)
@@ -41,7 +75,7 @@ QVariantMap QuickLookService::inspect(const QString &filePath) const
     result["valid"] = true;
     result["name"] = info.fileName();
     result["path"] = info.absoluteFilePath();
-    result["fileUrl"] = QUrl::fromLocalFile(info.absoluteFilePath()).toString();
+    result["fileUrl"] = QUrl::fromLocalFile(info.absoluteFilePath()).toString(QUrl::FullyEncoded);
 
     FileItem item = FileItem::fromPath(filePath);
     result["sizeFormatted"] = item.sizeFormatted;
@@ -73,16 +107,14 @@ QVariantMap QuickLookService::inspect(const QString &filePath) const
     } else if (item.isDir) {
         result["previewType"] = QStringLiteral("directory");
         metadata["Kind"] = QStringLiteral("Folder");
+    } else if (ArchiveInspector::isArchive(info.fileName(), item.mimeType)) {
+        result["previewType"] = QStringLiteral("archive");
+        result["loading"] = true;
+        metadata["Kind"] = QStringLiteral("Archive (%1)").arg(item.mimeType);
     } else if (isImageMime(item.mimeType) || ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "svg" || ext == "webp") {
         result["previewType"] = QStringLiteral("image");
+        result["loading"] = true;
         metadata["Kind"] = QStringLiteral("Image (%1)").arg(item.mimeType);
-
-        QImageReader reader(filePath);
-        QSize size = reader.size();
-        if (size.isValid()) {
-            metadata["Dimensions"] = QStringLiteral("%1 × %2 pixels").arg(size.width()).arg(size.height());
-            result["dimensions"] = QStringLiteral("%1 × %2").arg(size.width()).arg(size.height());
-        }
     } else if (item.mimeType == "application/pdf" || ext == "pdf") {
         result["previewType"] = QStringLiteral("pdf");
         metadata["Kind"] = QStringLiteral("PDF Document");

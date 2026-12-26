@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QFile>
 #include <QString>
+#include <QTimer>
 #include <QList>
 #include <QVariantMap>
 
@@ -9,9 +11,10 @@ struct SidebarItem {
     QString name;
     QString path;
     QString iconName;
-    QString section; // "Favorites" or "Locations"
+    QString section; // "Favorites", "Locations" or "Windows Drives"
     bool isTrash = false;
     bool isMount = false;
+    bool isReadOnly = false;
 };
 
 class SidebarModel : public QAbstractListModel {
@@ -25,10 +28,12 @@ public:
         IconNameRole,
         SectionRole,
         IsTrashRole,
-        IsMountRole
+        IsMountRole,
+        IsReadOnlyRole
     };
 
-    explicit SidebarModel(QObject *parent = nullptr);
+    // The mount table is a parameter so tests can bring their own.
+    explicit SidebarModel(QObject *parent = nullptr, const QString &mountTable = QStringLiteral("/proc/self/mounts"));
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
@@ -44,5 +49,9 @@ signals:
 
 private:
     void populate();
+    void watchMounts();
+
     QList<SidebarItem> m_items;
+    QFile m_mountTable;
+    QTimer m_reload;
 };
