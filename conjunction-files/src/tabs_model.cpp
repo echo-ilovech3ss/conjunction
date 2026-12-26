@@ -9,7 +9,7 @@ TabsModel::TabsModel(FilesModel *files, ColumnBrowserModel *columns, QObject *pa
     , m_files(files)
     , m_columns(columns)
 {
-    m_tabs.append({files->currentPath(), {}, {}});
+    m_tabs.append(Tab{files->currentPath(), {}, {}});
     connect(files, &FilesModel::currentPathChanged, this, &TabsModel::onPathChanged);
 }
 

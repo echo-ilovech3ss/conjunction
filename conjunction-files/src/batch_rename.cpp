@@ -175,7 +175,7 @@ Result execute(const QStringList &paths, const Options &options)
         const QString target = QFileInfo(row.path).absolutePath() + QLatin1Char('/') + row.newName;
         const int error = renameExclusive(row.path, target);
         if (error == 0) {
-            done.append({row.path, target});
+            done.append(qMakePair(row.path, target));
             result.paths[i] = target;
             continue;
         }
